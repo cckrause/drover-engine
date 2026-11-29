@@ -11,6 +11,7 @@
 const std = @import("std");
 
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 /// Selections may nest this deep on one instance. Callbacks run game code
 /// that selects again in the middle of a command, so nesting stays on the
@@ -338,13 +339,16 @@ pub const Playback = struct {
 };
 
 pub const Costume = struct {
-    arena: std.heap.ArenaAllocator,
+    allocator: std.mem.Allocator,
     scale: f32,
     secondary_scale: f32,
     cells: []Cell,
     frames: []Frame,
     choreographies: []Choreography,
 
+    /// Every piece comes straight from `allocator`, and `deinit` frees them in
+    /// the reverse order, so a costume parsed and freed in a level's arena
+    /// gives its space back.
     pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Costume {
         var r = Reader{ .bytes = bytes };
 
@@ -358,148 +362,20 @@ pub const Costume = struct {
         const cell_offset = try r.word();
         const frame_offset = try r.word();
         const choreography_offset = try r.word();
-        var arena = std.heap.ArenaAllocator.init(allocator);
-        errdefer arena.deinit();
-        const a = arena.allocator();
 
         try r.seek(cell_offset);
-        try r.tag("CELT");
-
-        const cells = try a.alloc(Cell, try r.checkedCount(20));
-        _ = try r.word();
-
-        for (cells, 0..) |*cell, i| {
-            if (try r.word() != i) return error.InvalidNwxCellIndex;
-
-            const size = try r.word();
-            const width = try r.word();
-            const height = try r.word();
-            const flags = bits.from(CellFlags, try r.word());
-            if (width > 0x7fff or height > 0x7fff) return error.InvalidNwxCellDimensions;
-
-            const source = try r.take(size);
-            const pixels = try a.alloc(u8, @as(usize, width) * height);
-
-            if (flags.columns) {
-                if (width > source.len / 4) return error.TruncatedNwx;
-
-                for (0..width) |x| {
-                    const offset = std.mem.readInt(u32, source[x * 4 ..][0..4], .little);
-                    if (offset < width * 4 or offset >= source.len) return error.InvalidNwxColumnOffset;
-                    try decodeColumn(source[offset..], pixels[x * height ..][0..height]);
-                }
-            } else {
-                if (height > source.len / 4) return error.TruncatedNwx;
-
-                const row = try a.alloc(u8, width);
-                defer a.free(row);
-
-                for (0..height) |y| {
-                    const offset = std.mem.readInt(u32, source[y * 4 ..][0..4], .little);
-                    if (offset < height * 4 or offset >= source.len) return error.InvalidNwxRowOffset;
-                    try decodeColumn(source[offset..], row);
-                    for (row, 0..) |pixel, x| pixels[x * height + (height - 1 - y)] = pixel;
-                }
-            }
-
-            cell.* = .{
-                .width = width,
-                .height = height,
-                .flags = flags,
-                .pixels = pixels,
-                .encoded = try a.dupe(u8, source),
-            };
-        }
+        const cells = try parseCells(allocator, &r);
+        errdefer freeCells(allocator, cells);
 
         try r.seek(frame_offset);
-        try r.tag("FRMT");
-
-        const frames = try a.alloc(Frame, try r.checkedCount(24));
-        _ = try r.word();
-
-        for (frames, 0..) |*frame, i| {
-            if (try r.word() != i) return error.InvalidNwxFrameIndex;
-
-            const x: f32 = @floatFromInt(try r.signed());
-            const y: f32 = @floatFromInt(try r.signed());
-
-            _ = try r.word();
-            _ = try r.word();
-
-            const count = try r.word();
-            if (count > 2) return error.UnsupportedNwxFrameParts;
-
-            const parts = try a.alloc(Part, count);
-
-            for (parts) |*part| {
-                const index = try r.word();
-                if (index >= cells.len) return error.InvalidNwxCellIndex;
-
-                const raw_x = try r.signed();
-                const raw_y = try r.signed();
-                const flags = bits.from(PartFlags, try r.word());
-                const cell = cells[index];
-                const unit: f64 = @as(f32, @bitCast(@as(u32, 0x3d924925)));
-                const denominator = 14.0 / @as(f64, scale);
-
-                part.* = .{
-                    .cell = index,
-                    .raw_x = raw_x,
-                    .raw_y = raw_y,
-                    .flags = flags,
-                    .offset_x = @floatCast(@as(f64, @floatFromInt(-%raw_x)) * scale * unit),
-                    .offset_y = @floatCast(
-                        (@as(
-                            f64,
-                            @floatFromInt(cell.height),
-                        ) * scale + @as(f64, @floatFromInt(raw_y))) * unit,
-                    ),
-                    .width = @floatCast(@as(f64, @floatFromInt(cell.width)) / denominator),
-                    .height = @floatCast(@as(f64, @floatFromInt(cell.height)) / denominator),
-                };
-            }
-
-            frame.* = .{ .offset_x = x, .offset_y = y, .parts = parts };
-        }
+        const frames = try parseFrames(allocator, &r, cells, scale);
+        errdefer freeFrames(allocator, frames);
 
         try r.seek(choreography_offset);
-        try r.tag("CHOT");
-
-        const choreographies = try a.alloc(Choreography, try r.checkedCount(32));
-        _ = try r.word();
-
-        for (choreographies, 0..) |*choreography, i| {
-            if (try r.word() != i) return error.InvalidNwxChoreographyIndex;
-
-            _ = try r.word();
-            var values: [4]u32 = undefined;
-
-            for (&values) |*value| value.* = try r.word();
-
-            const directions = try r.word();
-            const frames_per_direction = try r.word();
-            const count = std.math.mul(
-                usize,
-                directions,
-                frames_per_direction,
-            ) catch return error.InvalidNwxChoreographySize;
-
-            if (count > r.remaining() / 2) return error.TruncatedNwx;
-
-            const indices = try a.alloc(i16, count);
-
-            for (indices) |*index| index.* = @bitCast(try r.half());
-
-            choreography.* = .{
-                .values = values,
-                .directions = directions,
-                .frames_per_direction = frames_per_direction,
-                .frames = indices,
-            };
-        }
+        const choreographies = try parseChoreographies(allocator, &r);
 
         return .{
-            .arena = arena,
+            .allocator = allocator,
             .scale = scale,
             .secondary_scale = secondary_scale,
             .cells = cells,
@@ -509,7 +385,9 @@ pub const Costume = struct {
     }
 
     pub fn deinit(self: *Costume) void {
-        self.arena.deinit();
+        freeChoreographies(self.allocator, self.choreographies);
+        freeFrames(self.allocator, self.frames);
+        freeCells(self.allocator, self.cells);
         self.* = undefined;
     }
 
@@ -616,6 +494,209 @@ const Reader = struct {
     }
 };
 
+fn parseCells(a: std.mem.Allocator, r: *Reader) ![]Cell {
+    try r.tag("CELT");
+
+    const cells = try a.alloc(Cell, try r.checkedCount(20));
+    for (cells) |*cell| cell.* = .{ .width = 0, .height = 0, .flags = .{}, .pixels = &.{} };
+    errdefer freeCells(a, cells);
+    _ = try r.word();
+
+    for (cells, 0..) |*cell, i| {
+        if (try r.word() != i) return error.InvalidNwxCellIndex;
+
+        const size = try r.word();
+        const width = try r.word();
+        const height = try r.word();
+        const flags = bits.from(CellFlags, try r.word());
+        if (width > 0x7fff or height > 0x7fff) return error.InvalidNwxCellDimensions;
+
+        const source = try r.take(size);
+        const pixels = try a.alloc(u8, @as(usize, width) * height);
+
+        cell.* = .{ .width = width, .height = height, .flags = flags, .pixels = pixels };
+        try decodeCell(a, source, pixels, width, height, flags);
+
+        // Only row cells keep their packed bytes: the actor hit test reads
+        // them in place of pixels.
+        if (!flags.columns) cell.encoded = try a.dupe(u8, source);
+    }
+
+    return cells;
+}
+
+fn decodeCell(
+    a: std.mem.Allocator,
+    source: []const u8,
+    pixels: []u8,
+    width: u32,
+    height: u32,
+    flags: CellFlags,
+) !void {
+    std.debug.assert(pixels.len == @as(usize, width) * height);
+
+    if (flags.columns) {
+        if (width > source.len / 4) return error.TruncatedNwx;
+
+        for (0..width) |x| {
+            const offset = std.mem.readInt(u32, source[x * 4 ..][0..4], .little);
+            if (offset < width * 4 or offset >= source.len) return error.InvalidNwxColumnOffset;
+            try decodeColumn(source[offset..], pixels[x * height ..][0..height]);
+        }
+
+        return;
+    }
+
+    if (height > source.len / 4) return error.TruncatedNwx;
+
+    const row = try a.alloc(u8, width);
+    defer a.free(row);
+
+    for (0..height) |y| {
+        const offset = std.mem.readInt(u32, source[y * 4 ..][0..4], .little);
+        if (offset < height * 4 or offset >= source.len) return error.InvalidNwxRowOffset;
+        try decodeColumn(source[offset..], row);
+        for (row, 0..) |pixel, x| pixels[x * height + (height - 1 - y)] = pixel;
+    }
+}
+
+fn parseFrames(a: std.mem.Allocator, r: *Reader, cells: []const Cell, scale: f32) ![]Frame {
+    try r.tag("FRMT");
+
+    const frames = try a.alloc(Frame, try r.checkedCount(24));
+    for (frames) |*frame| frame.* = .{ .offset_x = 0, .offset_y = 0, .parts = &.{} };
+    errdefer freeFrames(a, frames);
+    _ = try r.word();
+
+    for (frames, 0..) |*frame, i| {
+        if (try r.word() != i) return error.InvalidNwxFrameIndex;
+
+        const x: f32 = @floatFromInt(try r.signed());
+        const y: f32 = @floatFromInt(try r.signed());
+
+        _ = try r.word();
+        _ = try r.word();
+
+        const count = try r.word();
+        if (count > 2) return error.UnsupportedNwxFrameParts;
+
+        const parts = try a.alloc(Part, count);
+
+        frame.* = .{ .offset_x = x, .offset_y = y, .parts = parts };
+        for (parts) |*part| part.* = try parsePart(r, cells, scale);
+    }
+
+    return frames;
+}
+
+fn parsePart(r: *Reader, cells: []const Cell, scale: f32) !Part {
+    const index = try r.word();
+    if (index >= cells.len) return error.InvalidNwxCellIndex;
+
+    const raw_x = try r.signed();
+    const raw_y = try r.signed();
+    const flags = bits.from(PartFlags, try r.word());
+    const cell = cells[index];
+    const unit: f64 = @as(f32, @bitCast(@as(u32, 0x3d924925)));
+    const denominator = 14.0 / @as(f64, scale);
+
+    return .{
+        .cell = index,
+        .raw_x = raw_x,
+        .raw_y = raw_y,
+        .flags = flags,
+        .offset_x = @floatCast(@as(f64, @floatFromInt(-%raw_x)) * scale * unit),
+        .offset_y = @floatCast(
+            (@as(
+                f64,
+                @floatFromInt(cell.height),
+            ) * scale + @as(f64, @floatFromInt(raw_y))) * unit,
+        ),
+        .width = @floatCast(@as(f64, @floatFromInt(cell.width)) / denominator),
+        .height = @floatCast(@as(f64, @floatFromInt(cell.height)) / denominator),
+    };
+}
+
+fn parseChoreographies(a: std.mem.Allocator, r: *Reader) ![]Choreography {
+    try r.tag("CHOT");
+
+    const choreographies = try a.alloc(Choreography, try r.checkedCount(32));
+    for (choreographies) |*choreography| choreography.* = .{
+        .values = .{ 0, 0, 0, 0 },
+        .directions = 0,
+        .frames_per_direction = 0,
+        .frames = &.{},
+    };
+    errdefer freeChoreographies(a, choreographies);
+    _ = try r.word();
+
+    for (choreographies, 0..) |*choreography, i| {
+        if (try r.word() != i) return error.InvalidNwxChoreographyIndex;
+
+        _ = try r.word();
+        var values: [4]u32 = undefined;
+
+        for (&values) |*value| value.* = try r.word();
+
+        const directions = try r.word();
+        const frames_per_direction = try r.word();
+        const count = std.math.mul(
+            usize,
+            directions,
+            frames_per_direction,
+        ) catch return error.InvalidNwxChoreographySize;
+
+        if (count > r.remaining() / 2) return error.TruncatedNwx;
+
+        const indices = try a.alloc(i16, count);
+
+        for (indices) |*index| index.* = @bitCast(try r.half());
+
+        choreography.* = .{
+            .values = values,
+            .directions = directions,
+            .frames_per_direction = frames_per_direction,
+            .frames = indices,
+        };
+    }
+
+    return choreographies;
+}
+
+fn freeCells(a: std.mem.Allocator, cells: []Cell) void {
+    var i = cells.len;
+
+    while (i != 0) {
+        i -= 1;
+        a.free(cells[i].encoded);
+        a.free(cells[i].pixels);
+    }
+
+    a.free(cells);
+}
+
+fn freeFrames(a: std.mem.Allocator, frames: []Frame) void {
+    var i = frames.len;
+
+    while (i != 0) {
+        i -= 1;
+        a.free(frames[i].parts);
+    }
+
+    a.free(frames);
+}
+
+fn freeChoreographies(a: std.mem.Allocator, choreographies: []Choreography) void {
+    var i = choreographies.len;
+
+    while (i != 0) {
+        i -= 1;
+        a.free(choreographies[i].frames);
+    }
+
+    a.free(choreographies);
+}
+
 fn fourViews(direction: u32, directions: u32) u32 {
     const q = directions >> 2;
     const e = q >> 2;
@@ -662,18 +743,8 @@ fn hashWords(hash: *std.crypto.hash.sha2.Sha256, words: []const u32) void {
 
 test "NWX cells, frames and choreography match the reference loader" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     const cases = .{
         .{ "SHRUB01.NWX", "0704cd6eeed59976df0f9ff4d4d369b21655d622e569ca0b981fbd5902bf3f90" },
         .{ "HOR1.NWX", "441f1c1384b94d0610b36ac906e5f15e54dd8dabcad6233b531d1b0872f909ea" },
@@ -744,18 +815,8 @@ test "NWX cells, frames and choreography match the reference loader" {
 
 test "NWX directional frame boundaries match the reference" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var costume = try Costume.parse(a, try archive.find("BGY3.NWX", 0));
     defer costume.deinit();
     const angles = [_]i16{
@@ -802,7 +863,7 @@ test "v1.1.1 snaps directions to four views while 3D is open" {
     };
 
     var costume: Costume = .{
-        .arena = undefined,
+        .allocator = undefined,
         .scale = 1,
         .secondary_scale = 1,
         .cells = &.{},
@@ -891,18 +952,7 @@ test "inventory and weapon NWX rows match pixels" {
     };
 
     inline for (cases) |case| {
-        const bytes = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            "inputs/OUTLAWS_CD1/OUTLAWS/" ++ case[0],
-            a,
-            .limited(128 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
-
-        defer a.free(bytes);
-        const archive = try @import("lab.zig").Archive.init(bytes);
+        const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/" ++ case[0]);
         var costume = try Costume.parse(a, try archive.find(case[1], 0));
         defer costume.deinit();
         var hash = std.crypto.hash.sha2.Sha256.init(.{});
@@ -920,18 +970,8 @@ test "inventory and weapon NWX rows match pixels" {
 
 test "NWX row offsets must address encoded payload" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     const original = try archive.find("IBULLIT.NWX", 0);
     const corrupt = try a.dupe(u8, original);
     defer a.free(corrupt);
@@ -946,18 +986,8 @@ test "NWX row offsets must address encoded payload" {
 
 test "unbound WAX playback matches 768 reference steps" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     const cases = .{
         .{ "COW1.NWX", 0 },
         .{ "COW1.NWX", 1 },
@@ -1023,18 +1053,8 @@ test "unbound WAX playback matches 768 reference steps" {
 
 test "bound WAX playback reads on when its logic ignores termination" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var costume = try Costume.parse(a, try archive.find("CHCKEN.NWX", 0));
     defer costume.deinit();
     const Recorder = struct {
@@ -1100,7 +1120,7 @@ test "a sequence that selects itself is refused before the stack runs out" {
     };
 
     var costume: Costume = .{
-        .arena = undefined,
+        .allocator = undefined,
         .scale = 1,
         .secondary_scale = 1,
         .cells = &.{},

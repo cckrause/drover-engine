@@ -12,6 +12,7 @@ const scene_module = @import("../render/scene.zig");
 const collision = @import("collision.zig");
 const Actor = @import("../render/objects.zig").Actor;
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn hashSample(
     hash: *std.crypto.hash.sha2.Sha256,
@@ -102,9 +103,7 @@ fn checkReference(path: []const u8) !void {
         parsed.value.executable_sha256,
     );
 
-    const archive = try @import(
-        "../assets/lab.zig",
-    ).Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
 
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     var initial = try initial_state.InfStartup.apply(a, &level, try archive.find("HIDEOUT.INF", 0));
@@ -214,9 +213,7 @@ test "Hideout collision corpus retains the pinned reference hash" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const archive = try @import(
-        "../assets/lab.zig",
-    ).Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
 
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     var initial = try initial_state.InfStartup.apply(a, &level, try archive.find("HIDEOUT.INF", 0));
@@ -321,9 +318,7 @@ test "double adjoin collision revisits the lower sector as the reference does" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const archive = try @import(
-        "../assets/lab.zig",
-    ).Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
 
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     var initial = try initial_state.InfStartup.apply(a, &level, try archive.find("HIDEOUT.INF", 0));
@@ -365,9 +360,7 @@ test "hinge-less sector contact uses the remembered wall or does not slide" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const archive = try @import(
-        "../assets/lab.zig",
-    ).Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
 
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     var initial = try initial_state.InfStartup.apply(a, &level, try archive.find("HIDEOUT.INF", 0));

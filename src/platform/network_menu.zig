@@ -19,6 +19,7 @@ const Runtime = @import("../audio/runtime.zig").Runtime;
 const Device = @import("audio.zig").Device;
 const c = sdl.c;
 const campaign = @import("../campaign.zig");
+const Archive = @import("ResourceStore.zig").Archive;
 
 pub const Result = union(enum) { choice: network_menu.Choice, quit, frame_limit };
 
@@ -68,8 +69,8 @@ pub fn hostChoice(selection: *const HostSelection) !campaign.HostChoice {
     };
 }
 
-pub fn bindPlayer(startup: *campaign.Startup, store: *settings.Store, archive: lab.Archive) !void {
-    const messages = try archive.find("LOCAL.MSG", 0);
+pub fn bindPlayer(startup: *campaign.Startup, store: *settings.Store, archive: Archive) !void {
+    const messages = try archive.keep("LOCAL.MSG", 0, .run);
     startup.bindRouterParts(messages);
 
     const name = (try store.read("", "Multiplayer", "Network Name")) orelse "Player";
@@ -97,7 +98,7 @@ pub fn bindPlayer(startup: *campaign.Startup, store: *settings.Store, archive: l
 pub fn run(
     a: std.mem.Allocator,
     io: std.Io,
-    archive: lab.Archive,
+    archive: Archive,
     window: sdl.Window,
     pixels: []u8,
     palette: *[256]u32,
@@ -111,7 +112,7 @@ pub fn run(
     defer _ = c.SDL_ShowCursor(c.SDL_ENABLE);
 
     const fonts = try dialog.Fonts.load(archive);
-    var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
+    var cursor = try archive.parsed("CURSOR.NWX", 0x57415846, nwx.Costume.parse, .{a});
     defer cursor.deinit();
     var shared = dialog.Shared{};
     var setup = try network_menu.Setup.init(archive, store, &fonts);
@@ -181,7 +182,7 @@ pub fn run(
 pub fn runHost(
     a: std.mem.Allocator,
     io: std.Io,
-    archive: lab.Archive,
+    archive: Archive,
     data_path: []const u8,
     window: sdl.Window,
     pixels: []u8,
@@ -200,7 +201,7 @@ pub fn runHost(
     defer _ = c.SDL_ShowCursor(c.SDL_ENABLE);
 
     const fonts = try dialog.Fonts.load(archive);
-    var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
+    var cursor = try archive.parsed("CURSOR.NWX", 0x57415846, nwx.Costume.parse, .{a});
     defer cursor.deinit();
     var shared = dialog.Shared{};
     var page = try network_menu.HostGame.init(store, &fonts, found);
@@ -368,7 +369,7 @@ pub fn runHost(
 pub fn runJoin(
     a: std.mem.Allocator,
     io: std.Io,
-    archive: lab.Archive,
+    archive: Archive,
     window: sdl.Window,
     pixels: []u8,
     palette: *[256]u32,
@@ -382,7 +383,7 @@ pub fn runJoin(
     defer _ = c.SDL_ShowCursor(c.SDL_ENABLE);
 
     const fonts = try dialog.Fonts.load(archive);
-    var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
+    var cursor = try archive.parsed("CURSOR.NWX", 0x57415846, nwx.Costume.parse, .{a});
     defer cursor.deinit();
     var shared = dialog.Shared{};
     var sessions = try enet_driver.listSessions(a, @import("../network/driver.zig").port, 1000);

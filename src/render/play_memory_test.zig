@@ -10,6 +10,7 @@ const lab = @import("../assets/lab.zig");
 const campaign = @import("../campaign.zig");
 const input = @import("../player/input.zig");
 const Session = @import("session.zig").Session;
+const fixtures = @import("../testing/fixtures.zig");
 
 fn press(packet: *input.Packet, slot: input.Slot, frame: usize, period: usize, offset: usize) void {
     const phase = (frame + period - offset) % period;
@@ -21,20 +22,9 @@ fn press(packet: *input.Packet, slot: input.Slot, frame: usize, period: usize, o
 test "memory budget: Hideout plays twelve thousand frames of walking, shooting and using without asking for memory" {
     var watch = std.testing.FailingAllocator.init(std.testing.allocator, .{});
     const a = watch.allocator();
-    const io = std.testing.io;
     const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const system_bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        data_path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(system_bytes);
-    const system = try lab.Archive.init(system_bytes);
+    const system = try fixtures.archive(data_path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -43,7 +33,6 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
-        io,
         data_path,
         system,
         &startup,
@@ -104,4 +93,95 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
     // Enemies found and hurt the player, and new actors came and went.
     try std.testing.expect(session.inventory.health != health);
     try std.testing.expect(session.actors.len > actors);
+}
+
+test "memory budget: every campaign level opens and plays in the original's resource store" {
+    const a = std.testing.allocator;
+    const ResourceStore = @import("../platform/ResourceStore.zig");
+    const limits = @import("../memory/limits.zig").current;
+    const mission = @import("../platform/mission.zig");
+    const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
+    const store = try ResourceStore.create(a, std.testing.io, .{
+        .block_bytes = @intCast(limits.resource_bytes),
+        .records = limits.resource_handles,
+    });
+
+    defer store.destroy(a);
+
+    store.mount(.system_1, data_path) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+
+    // The game starts with every patch by default.
+    @import("../platform/patches.zig").mount(store, .latest) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+
+    const system = store.archive(.system_1);
+    var mounts = mission.Mounts.init(a, data_path, system);
+    defer mounts.deinit();
+    const audio = try @import("../audio/runtime.zig").Runtime.open(a, data_path, system);
+    defer audio.deinit();
+    var levels: usize = 0;
+    var index: usize = 0;
+
+    while (true) : (index += 1) {
+        var startup = try campaign.Startup.prepare(a, system, .good);
+        defer startup.deinit(a);
+        const entry = nthLevel(&startup, index) orelse break;
+
+        try mission.select(&startup, entry.name);
+        const event = try startup.levelForDiagnostics();
+
+        mounts.selectDisc(event.disc) catch |err| switch (err) {
+            error.FileNotFound => break,
+            else => return err,
+        };
+
+        try audio.remount(mounts.path(), mounts.system());
+        try playLevel(a, &mounts, audio, &startup);
+        levels += 1;
+    }
+
+    try std.testing.expect(levels > 0);
+    try std.testing.expect(store.peak_bytes <= store.block.len);
+}
+
+fn nthLevel(startup: *const campaign.Startup, wanted: usize) ?@import("../assets/rcp.zig").Entry {
+    var seen: usize = 0;
+
+    for (startup.recipe.story) |entry| if (entry.kind == .level) {
+        if (seen == wanted) return entry;
+        seen += 1;
+    };
+
+    return null;
+}
+
+fn playLevel(
+    a: std.mem.Allocator,
+    mounts: *@import("../platform/mission.zig").Mounts,
+    audio: *@import("../audio/runtime.zig").Runtime,
+    startup: *campaign.Startup,
+) !void {
+    const session = try Session.open(a, @import("test_workspace.zig").get(), mounts.path(), mounts.system(), startup);
+    defer session.deinit(a);
+
+    try session.bindAudio(audio);
+    try audio.beginLevel(std.testing.io, &session.level, session.geometry_archive, 0);
+    defer audio.endLevel();
+
+    var frame: usize = 0;
+
+    while (frame < 600) : (frame += 1) {
+        var packet: input.Packet = .{};
+
+        packet.entries[@intFromEnum(input.Slot.forward)] = .{ .value = 2560, .flags = .{ .absolute = true } };
+        packet.entries[@intFromEnum(input.Slot.turn)] = .{ .value = if (frame % 300 < 40) 3000 else 0 };
+        press(&packet, .fire, frame, 20, 0);
+        press(&packet, .use, frame, 90, 0);
+        try session.advanceWithAudio(a, &packet, 16, audio);
+    }
 }

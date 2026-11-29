@@ -8,6 +8,7 @@ const std = @import("std");
 const lab = @import("../assets/lab.zig");
 const pcx = @import("../assets/pcx.zig");
 const menu = @import("mission_menu.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn hashEquals(bytes: []const u8, expected: []const u8) !void {
     var hash: [32]u8 = undefined;
@@ -61,18 +62,8 @@ test "popup keyboard and mouse ordering matches the reference" {
 
 test "CD1 popup pixels palettes and cursor match the reference" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const background = try pcx.decode(a, try archive.find("NMM.PCX", 0x50424d50));
     defer background.deinit(a);
     var screen = try menu.Popup.init(a, archive, background.pixels, background.palette, .{});

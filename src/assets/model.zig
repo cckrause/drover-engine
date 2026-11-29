@@ -12,6 +12,8 @@ const bits = @import("../util/bits.zig");
 
 const lab = @import("lab.zig");
 const texture = @import("texture.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 pub const Vec3 = @import("level.zig").Vec3;
 
 const Words = std.mem.TokenIterator(u8, .any);
@@ -56,7 +58,7 @@ pub const Model = struct {
     pub fn parse(
         allocator: std.mem.Allocator,
         bytes: []const u8,
-        archives: []const lab.Archive,
+        archives: []const Archive,
     ) !Model {
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
@@ -341,18 +343,14 @@ pub fn clampUv(value: f32) f32 {
 
 fn loadTexture(
     allocator: std.mem.Allocator,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     name: []const u8,
 ) !texture.Texture {
     for (archives) |archive| {
-        const data = archive.find(name, 0) catch |err| switch (err) {
-            error.ResourceNotFound => continue,
-            else => return err,
-        };
-
+        if (!try archive.contains(name, 0)) continue;
         if (!std.ascii.endsWithIgnoreCase(name, ".PCX")) return error.UnsupportedModelTextureFormat;
 
-        return texture.decode(allocator, data);
+        return texture.load(allocator, archive, name);
     }
 
     return error.UnsupportedSystemDefaultTexture;
@@ -550,21 +548,12 @@ test "3DO CD1 models match the reference loader and normal bits" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var archives: [2]lab.Archive = undefined;
+    var archives: [2]Archive = undefined;
 
     for ([_][]const u8{ "OLOBJ", "OLTEX" }, &archives) |name, *archive| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        const bytes = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(64 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
 
-        archive.* = try lab.Archive.init(bytes);
+        archive.* = try fixtures.archive(path);
     }
 
     const cases = .{

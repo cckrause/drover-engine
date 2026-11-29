@@ -10,6 +10,8 @@ const std = @import("std");
 const font_module = @import("../assets/font.zig");
 const lab = @import("../assets/lab.zig");
 const messages = @import("../assets/messages.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const Entry = extern struct {
     text: [256]u8 = @splat(0),
@@ -29,12 +31,12 @@ pub const HudMessages = struct {
     first_parameter: i32 = 0,
     restore_frames: u32 = 2,
 
-    pub fn init(system: lab.Archive, width: usize) !HudMessages {
+    pub fn init(system: Archive, width: usize) !HudMessages {
         return .{
             .font = try font_module.Font.init(
-                try system.find(if (width < 512) "INFOSM.LAF" else "INFO.LAF", 0x4e464e54),
+                try system.keep(if (width < 512) "INFOSM.LAF" else "INFO.LAF", 0x4e464e54, .run),
             ),
-            .source = try system.find("LOCAL.MSG", 0),
+            .source = try system.keep("LOCAL.MSG", 0, .run),
         };
     }
 
@@ -151,18 +153,8 @@ fn format(destination: *[256]u8, source: []const u8, parameter: i32) !void {
     destination[text.len] = 0;
 }
 
-fn testSystem(allocator: std.mem.Allocator) !lab.Archive {
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
-
-    return lab.Archive.init(data);
+fn testSystem() !Archive {
+    return fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
 }
 
 fn expectPixels(pixels: []const u8, expected: []const u8) !void {
@@ -195,7 +187,7 @@ test "CD1 HUD message pixels match the reference queue and font output" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const system = try testSystem(a);
+    const system = try testSystem();
 
     for ([_]usize{ 640, 320 }, [_]usize{ 480, 200 }, [_][]const u8{
         "299e2461f64ba967dc6976add1fadf1529c883d7e482fb4765318ba97300036f",
@@ -265,7 +257,7 @@ test "HUD reference preserves overflow timing formatting and font pixels" {
         .{ .ignore_unknown_fields = true },
     );
 
-    const system = try testSystem(a);
+    const system = try testSystem();
 
     for (document.value.cases) |case| {
         var hud = try HudMessages.init(system, case.width);

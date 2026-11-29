@@ -11,6 +11,7 @@ const Runtime = @import("../audio/runtime.zig").Runtime;
 const asset = @import("../audio/asset.zig");
 const sound = @import("../audio/engine.zig");
 const mix = @import("audio_mix.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const Device = struct {
     allocator: std.mem.Allocator,
@@ -76,6 +77,10 @@ pub const Device = struct {
     /// device lock: the callback only reads the device's own voice and music
     /// buffers, never the cache. The locked part just publishes the result.
     pub fn sync(self: *Device, runtime: *Runtime) !void {
+        if (runtime.dropped_samples_from) |first| self.dropConverted(runtime, first);
+
+        runtime.dropped_samples_from = null;
+
         for (&runtime.engine.voices) |*voice| {
             if (!voice.active) continue;
             _ = try self.converted(runtime, voice.asset, voice.controls.frequency_hz);
@@ -140,6 +145,30 @@ pub const Device = struct {
         }
 
         self.music.playing = runtime.music_wave != null and !runtime.musicPaused();
+    }
+
+    /// Forgets what was converted from samples the runtime dropped, whose
+    /// numbers the next level reuses. Host voices let go of them first, under
+    /// the lock, because the callback may still be reading them.
+    fn dropConverted(self: *Device, runtime: *const Runtime, first: usize) void {
+        c.SDL_LockAudioDevice(self.id);
+
+        for (&self.voices, &runtime.engine.voices) |*host, *voice| {
+            if (!voice.active or voice.asset >= first) host.* = .{};
+        }
+
+        c.SDL_UnlockAudioDevice(self.id);
+
+        var remaining = self.cache.count();
+
+        while (remaining > 0) : (remaining -= 1) {
+            var keys = self.cache.keyIterator();
+            const stale = while (keys.next()) |key| {
+                if (key.* >> 32 >= first) break key.*;
+            } else break;
+
+            self.allocator.free(self.cache.fetchRemove(stale).?.value);
+        }
     }
 
     /// The device-rate samples for one sound at one playback rate, converted
@@ -214,21 +243,10 @@ fn failure() error{SdlAudioFailure} {
 
 test "effects reach SDL PCM and completed buffers release engine voices" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("../assets/lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const runtime = try Runtime.open(
         a,
-        std.testing.io,
         "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
         archive,
     );
@@ -283,15 +301,7 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
 
     for (output) |sample| try std.testing.expectEqual(@as(f32, 0), sample);
 
-    const geometry_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    );
-
-    defer a.free(geometry_bytes);
-    const geometry = try @import("../assets/lab.zig").Archive.init(geometry_bytes);
+    const geometry = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try @import(
         "../assets/level.zig",
     ).Level.parse(a, try geometry.find("HIDEOUT.LVB", 0));

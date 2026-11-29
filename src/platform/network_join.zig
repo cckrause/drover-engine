@@ -18,6 +18,7 @@ const Session = @import("../render/session.zig").Session;
 const world = @import("../render/backends/software/world.zig");
 const Runtime = @import("../audio/runtime.zig").Runtime;
 const Device = @import("audio.zig").Device;
+const Archive = @import("ResourceStore.zig").Archive;
 const c = sdl.c;
 
 pub const Result = union(enum) {
@@ -77,7 +78,7 @@ pub fn run(
     a: std.mem.Allocator,
     render_workspace: *world.Workspace,
     io: std.Io,
-    archive: lab.Archive,
+    archive: Archive,
     data_path: []const u8,
     mounts: *mission.Mounts,
     window: sdl.Window,
@@ -142,7 +143,7 @@ fn joinGame(
     a: std.mem.Allocator,
     render_workspace: *world.Workspace,
     io: std.Io,
-    archive: lab.Archive,
+    archive: Archive,
     data_path: []const u8,
     mounts: *mission.Mounts,
     audio: *Runtime,
@@ -188,13 +189,12 @@ fn joinGame(
 
     while (try startup.joinPass(a, io, data_path, archive, &host.keys) != .story) c.SDL_Delay(1);
 
-    return openLevel(a, render_workspace, io, mounts, audio, startup, host, persistent);
+    return openLevel(a, render_workspace, mounts, audio, startup, host, persistent);
 }
 
 fn openLevel(
     a: std.mem.Allocator,
     render_workspace: *world.Workspace,
-    io: std.Io,
     mounts: *mission.Mounts,
     audio: *Runtime,
     startup: *campaign.Startup,
@@ -207,14 +207,13 @@ fn openLevel(
     const level_entry = startup.currentEvent() orelse return error.CampaignHasNoLevel;
     if (level_entry.kind != .level) return error.UnsupportedNetworkStoryEvent;
 
-    try mounts.selectDisc(io, level_entry.disc);
-    try audio.remount(io, mounts.path(), mounts.system());
+    try mounts.selectDisc(level_entry.disc);
+    try audio.remount(mounts.path(), mounts.system());
     try startup.beginJoinedLevel();
 
     const session = try Session.openWithState(
         a,
         render_workspace,
-        io,
         mounts.path(),
         mounts.system(),
         startup,

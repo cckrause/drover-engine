@@ -14,6 +14,7 @@ const Item = @import("../assets/item.zig").Item;
 const Actor = @import("../render/objects.zig").Actor;
 const controller = @import("controller.zig");
 const perception = @import("perception.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const Site = struct { source: usize, sector: usize, position: level.Vec3 };
 
@@ -21,7 +22,7 @@ pub fn placements(
     a: std.mem.Allocator,
     geometry: *const level.Level,
     objects: *const level.Objects,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     difficulty: Difficulty,
 ) ![]Site {
     var result: std.ArrayList(Site) = .empty;
@@ -33,18 +34,9 @@ pub fn placements(
         const sector = geometry.sectorIndex(object.sector_id) orelse continue;
         const path = try std.fmt.allocPrint(a, "{s}.ITM", .{std.fs.path.stem(object.name)});
         defer a.free(path);
-        var bytes: ?[]const u8 = null;
-
-        for (archives) |archive| {
-            bytes = archive.find(path, 0) catch |err| switch (err) {
-                error.ResourceNotFound => continue,
-                else => return err,
-            };
-
-            break;
-        }
-
-        var item = try Item.parse(a, bytes orelse continue);
+        var item = for (archives) |archive| {
+            if (try archive.contains(path, 0)) break try archive.parsed(path, 0, Item.parse, .{a});
+        } else continue;
         defer item.deinit();
 
         if (!std.mem.eql(

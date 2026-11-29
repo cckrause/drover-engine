@@ -12,6 +12,7 @@ const inventory_module = @import("../player/inventory.zig");
 const camera = @import("backends/software/camera.zig");
 const hud_module = @import("hud.zig");
 const weapon = @import("weapon.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 const Case = struct {
     name: []const u8,
@@ -56,10 +57,10 @@ test "first-person weapon views match the reference pixels" {
         fixture.executable_sha256,
     );
 
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     inline for (.{ "OUTLAWS.LAB", "OLOBJ.LAB", "OLWEAP.LAB" }, 0..) |name, i|
-        archives[i] = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/" ++ name));
+        archives[i] = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/" ++ name);
 
     const blend = try read(a, fixture.blend_file);
     const color_map = try read(a, fixture.color_map_file);

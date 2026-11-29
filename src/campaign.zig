@@ -24,6 +24,8 @@ pub const CompletionGate = @import("network/server.zig").CompletionGate;
 
 pub const Difficulty = @import("difficulty.zig").Difficulty;
 const LevelRules = @import("player/inventory.zig").LevelRules;
+const fixtures = @import("testing/fixtures.zig");
+const Archive = @import("platform/ResourceStore.zig").Archive;
 
 pub const StartRequest = extern struct {
     reserved: u32 = 0,
@@ -92,7 +94,7 @@ pub const FrameHost = struct {
     sound: *const fn (context: *anyopaque) anyerror!void,
     clock: *const fn (context: *anyopaque) u32,
     screen: loading_display.Screen,
-    archive: lab.Archive,
+    archive: Archive,
 };
 
 pub const Timeout = struct {
@@ -245,7 +247,7 @@ pub const Startup = struct {
 
     pub fn prepare(
         allocator: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         difficulty: Difficulty,
     ) !Startup {
         const filename = try singleStory(archive);
@@ -554,7 +556,7 @@ pub const Startup = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
         data_path: []const u8,
-        archive: lab.Archive,
+        archive: Archive,
     ) !void {
         if (!self.router.session_open or self.router.own_client != 1) return error.NetworkHostSessionNotOpen;
 
@@ -703,7 +705,7 @@ pub const Startup = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
         data_path: []const u8,
-        archive: lab.Archive,
+        archive: Archive,
         keys: *KeyQueue,
     ) !ScenarioResult {
         const host = self.frame_host orelse return error.FrameStepWithoutWindow;
@@ -737,7 +739,7 @@ pub const Startup = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
         data_path: []const u8,
-        archive: lab.Archive,
+        archive: Archive,
     ) !void {
         const now = self.router.now;
         const context: network_database.LevelContext = .{
@@ -778,14 +780,15 @@ pub const Startup = struct {
 
     pub fn restore(
         allocator: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         difficulty: Difficulty,
         filename: []const u8,
         ordinal: u32,
     ) !Startup {
         if (filename.len >= 24) return error.CampaignFilenameTooLong;
 
-        const data = try archive.find(filename, 0x52435042);
+        // The recipe keeps names that point into its bytes.
+        const data = try archive.keep(filename, 0x52435042, .run);
         const recipe = try rcp.Recipe.parse(allocator, data);
         errdefer recipe.deinit(allocator);
         if (ordinal == 0 or ordinal > recipe.story.len) return error.InvalidSaveCampaignPosition;
@@ -1119,7 +1122,7 @@ pub const Startup = struct {
         allocator: std.mem.Allocator,
         io: std.Io,
         data_path: []const u8,
-        archive: lab.Archive,
+        archive: Archive,
         record: *const network_message.GameRecord,
     ) !void {
         if (self.recipe_loaded) return error.SecondGameInfoNotPorted;
@@ -1180,13 +1183,14 @@ pub const Startup = struct {
     fn loadGameInfo(
         self: *Startup,
         allocator: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         record: *const network_message.GameRecord,
     ) !void {
         self.mode = record.mode;
-        const data = if (self.recipe_data) |external| external else archive.find(
+        const data = if (self.recipe_data) |external| external else archive.keep(
             record.name(),
             0x52435042,
+            .run,
         ) catch |err| switch (err) {
             error.ResourceNotFound => return error.CampaignNotFoundNotPorted,
             else => return err,
@@ -1278,16 +1282,18 @@ pub fn printStrings(template: []const u8, arguments: []const []const u8, out: []
     return out[0..length];
 }
 
-fn singleStory(archive: lab.Archive) ![]const u8 {
+fn singleStory(archive: Archive) ![]const u8 {
     var selected: ?[]const u8 = null;
-    for (archive.front) |patch| try storyCandidates(patch, &selected);
+    var buffer: [2]Archive = undefined;
+
+    for (archive.patches(&buffer)) |patch| try storyCandidates(patch, &selected);
     try storyCandidates(archive, &selected);
 
     return selected orelse error.NoStoryCampaign;
 }
 
-fn storyCandidates(archive: lab.Archive, selected: *?[]const u8) !void {
-    var entries = archive.iterator();
+fn storyCandidates(archive: Archive, selected: *?[]const u8) !void {
+    var entries = archive.directory().iterator();
 
     while (try entries.next()) |entry| {
         if (entry.name.len < 4 or !std.ascii.eqlIgnoreCase(
@@ -1425,15 +1431,8 @@ test "host router binds the ported player list and client number tables" {
 
 test "host game record opens the Dry Gulch multiplayer story" {
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        std.testing.allocator,
-        .limited(64 * 1024 * 1024),
-    );
 
-    defer std.testing.allocator.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive(path);
     var startup = try Startup.initHost(
         std.testing.allocator,
         .{
@@ -1482,18 +1481,8 @@ test "the reference END_LEVEL clock admission and unsigned wrapping" {
 
 test "CD1 campaign completion preserves all level and movie entries across discs" {
     const allocator = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer allocator.free(bytes);
-    var startup = try Startup.prepare(allocator, try lab.Archive.init(bytes), .good);
+    var startup = try Startup.prepare(allocator, try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"), .good);
     defer startup.deinit(allocator);
     const levels = [_][]const u8{
         "hideout",

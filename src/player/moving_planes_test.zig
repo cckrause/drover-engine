@@ -22,6 +22,7 @@ const input = @import("input.zig");
 const inventory_module = @import("inventory.zig");
 const movement = @import("movement.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 const Class = struct {
     kind: u32,
@@ -231,8 +232,8 @@ test "moving planes player transport jump and ceiling relative response" {
         try std.testing.expectEqual(case.impact_bits, @as(u32, @bitCast(impact)));
     }
 
-    const system = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"));
-    const objects = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var item = try Item.parse(a, try objects.find("CIDJAMES.ITM", 0));
     defer item.deinit();
     const air = try movement.Physics.parse(try system.find("AIR.PHY", 0));

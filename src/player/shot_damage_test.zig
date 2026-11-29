@@ -16,6 +16,7 @@ const shot_damage = @import("shot_damage.zig");
 const Item = @import("../assets/item.zig").Item;
 const lab = @import("../assets/lab.zig");
 const camera = @import("../render/backends/software/camera.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn read(a: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(
@@ -89,8 +90,8 @@ test "player bullets projectiles armor impulse blood and health feedback" {
         corpus.sha256,
     );
 
-    const system = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"));
-    const objects = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var item = try Item.parse(a, try objects.find("CIDJAMES.ITM", 0));
     defer item.deinit();
     const physics = try movement.Physics.parse(try system.find("AIR.PHY", 0));

@@ -19,6 +19,8 @@ const Actor = @import("../render/objects.zig").Actor;
 const Vec3 = @import("../assets/level.zig").Vec3;
 const script = @import("../script/runtime.zig");
 const ActorFlags = @import("../actor_flags.zig").ActorFlags;
+const Archive = @import("../platform/ResourceStore.zig").Archive;
+const fixtures = @import("../testing/fixtures.zig");
 
 const Bubble = struct { sector: usize, position: [3]u32, count: i32 };
 
@@ -169,15 +171,13 @@ test "projectile charged weapon callbacks and release match 400 reference frames
         corpus.results_sha256,
     );
 
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{
         "OUTLAWS",
         "OLOBJ",
         "OLWEAP",
-    }, &archives) |name, *archive| archive.* = try lab.Archive.init(
-        try read(a, try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name})),
-    );
+    }, &archives) |name, *archive| archive.* = try fixtures.archive(try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name}));
 
     var cid = try Item.parse(a, try archives[1].find("CIDJAMES.ITM", 0));
     const physics = try movement.Physics.parse(try archives[0].find("AIR.PHY", 0));

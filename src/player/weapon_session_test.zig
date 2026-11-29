@@ -9,22 +9,13 @@ const lab = @import("../assets/lab.zig");
 const campaign = @import("../campaign.zig");
 const Session = @import("../render/session.zig").Session;
 const input = @import("input.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 test "Hideout fires and reloads the installed pistol through the production frame phases" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -33,7 +24,6 @@ test "Hideout fires and reloads the installed pistol through the production fram
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,

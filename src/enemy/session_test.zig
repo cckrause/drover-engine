@@ -10,6 +10,7 @@ const Session = @import("../render/session.zig").Session;
 const enemy_session = @import("session.zig");
 const bits = @import("../util/bits.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const fixtures = @import("../testing/fixtures.zig");
 
 fn read(a: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(
@@ -133,7 +134,7 @@ test "live collision dispatch wakes every enemy wrapper and preserves Sanchez ga
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -142,7 +143,6 @@ test "live collision dispatch wakes every enemy wrapper and preserves Sanchez ga
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,
@@ -220,7 +220,7 @@ test "player noise preserves radii recipient masks and synchronous order" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -229,7 +229,6 @@ test "player noise preserves radii recipient masks and synchronous order" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,
@@ -363,7 +362,7 @@ test "live Hideout session schedules enemies and completes death playback" {
     defer arena.deinit();
     const a = arena.allocator();
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -372,7 +371,6 @@ test "live Hideout session schedules enemies and completes death playback" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,
@@ -458,7 +456,7 @@ test "left turn and strafe then walk toward Hideout road enemy keeps alerts live
     defer arena.deinit();
     const a = arena.allocator();
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -467,7 +465,6 @@ test "left turn and strafe then walk toward Hideout road enemy keeps alerts live
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,
@@ -562,7 +559,7 @@ test "map scenery and pickups receive sector removal before appended actors" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -571,7 +568,6 @@ test "map scenery and pickups receive sector removal before appended actors" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,
@@ -656,7 +652,7 @@ test "corpse construction follows independent outer resource after restore" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -666,7 +662,6 @@ test "corpse construction follows independent outer resource after restore" {
         const session = try Session.open(
             a,
             @import("../render/test_workspace.zig").get(),
-            std.testing.io,
             path,
             archive,
             &startup,

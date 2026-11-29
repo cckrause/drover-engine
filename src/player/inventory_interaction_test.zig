@@ -12,26 +12,19 @@ const inventory_module = @import("inventory.zig");
 const Session = @import("../render/session.zig").Session;
 const campaign = @import("../campaign.zig");
 const weapon = @import("weapon.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 test "inventory selection health use and drops match player/ execution" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OLOBJ", "OLWEAP", "OUTLAWS" }, &archives) |name, *archive| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        const bytes = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(64 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
 
-        archive.* = try lab.Archive.init(bytes);
+        archive.* = try fixtures.archive(path);
     }
 
     const data = std.Io.Dir.cwd().readFileAlloc(
@@ -114,7 +107,6 @@ test "inventory selection health use and drops match player/ execution" {
             const live = try Session.open(
                 a,
                 @import("../render/test_workspace.zig").get(),
-                std.testing.io,
                 "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
                 archives[2],
                 &startup.?,

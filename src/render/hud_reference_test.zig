@@ -12,6 +12,7 @@ const read = fixtures.read;
 const lab = @import("../assets/lab.zig");
 const inventory_module = @import("../player/inventory.zig");
 const hud_module = @import("hud.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 const Hud = hud_module.Hud;
 
 const ReferenceNode = struct {
@@ -135,10 +136,10 @@ test "HUD node transitions and indexed pixels match the reference" {
     try std.testing.expectEqual(@as(usize, 640), fixture.width);
     try std.testing.expectEqual(@as(usize, 480), fixture.height);
 
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     inline for (.{ "OUTLAWS.LAB", "OLOBJ.LAB", "OLWEAP.LAB" }, 0..) |name, i|
-        archives[i] = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/" ++ name));
+        archives[i] = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/" ++ name);
 
     var group: []const u8 = "";
     var hud: ?Hud = null;

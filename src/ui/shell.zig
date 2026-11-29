@@ -13,6 +13,8 @@ const MouseButtons = @import("../mouse_buttons.zig").MouseButtons;
 const lab = @import("../assets/lab.zig");
 const campaign = @import("../campaign.zig");
 const menu = @import("menu.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const MouseState = struct { x: i32 = 0, y: i32 = 0, buttons: MouseButtons = .{} };
 
@@ -25,7 +27,7 @@ pub const Shell = struct {
     options_requested: bool = false,
     multiplayer_requested: bool = false,
 
-    pub fn init(allocator: std.mem.Allocator, archive: lab.Archive) !Shell {
+    pub fn init(allocator: std.mem.Allocator, archive: Archive) !Shell {
         return .{ .screen = try menu.Menu.init(allocator, archive) };
     }
 
@@ -37,7 +39,7 @@ pub const Shell = struct {
     pub fn endGame(
         self: *Shell,
         allocator: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         now: u32,
         mouse: MouseState,
     ) !void {
@@ -55,7 +57,7 @@ pub const Shell = struct {
     pub fn accept(
         self: *Shell,
         allocator: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         result: i32,
         now: u32,
         mouse: MouseState,
@@ -130,7 +132,7 @@ pub const Shell = struct {
     pub fn returnFromOptions(
         self: *Shell,
         allocator: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         now: u32,
         mouse: MouseState,
     ) !void {
@@ -141,7 +143,7 @@ pub const Shell = struct {
     pub fn returnFromLoad(
         self: *Shell,
         allocator: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         now: u32,
         mouse: MouseState,
     ) !void {
@@ -152,7 +154,7 @@ pub const Shell = struct {
     pub fn returnFromMultiplayer(
         self: *Shell,
         allocator: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         now: u32,
         mouse: MouseState,
     ) !void {
@@ -163,7 +165,7 @@ pub const Shell = struct {
     fn open(
         self: *Shell,
         allocator: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         kind: menu.Kind,
         selected: i32,
         now: u32,
@@ -184,18 +186,8 @@ pub const Shell = struct {
 
 test "CD1 main-game transitions preserve descriptor selection and sample the current pointer" {
     const allocator = std.testing.allocator;
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer allocator.free(data);
-    const archive = try lab.Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     var shell = try Shell.init(allocator, archive);
     defer shell.deinit(allocator);
 
@@ -303,18 +295,8 @@ test "CD1 main-game transitions preserve descriptor selection and sample the cur
 
 test "1.1.1 multiplayer entry returns to the saved main selection" {
     const allocator = std.testing.allocator;
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer allocator.free(data);
-    const archive = try lab.Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     var shell = try Shell.init(allocator, archive);
     defer shell.deinit(allocator);
 

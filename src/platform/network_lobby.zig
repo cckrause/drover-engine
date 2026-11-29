@@ -18,13 +18,14 @@ const sdl = @import("sdl.zig");
 const Session = @import("../render/session.zig").Session;
 const Runtime = @import("../audio/runtime.zig").Runtime;
 const Device = @import("audio.zig").Device;
+const Archive = @import("ResourceStore.zig").Archive;
 const c = sdl.c;
 
 pub const Result = enum { playing, quit, frame_limit };
 
 pub fn run(
     a: std.mem.Allocator,
-    archive: lab.Archive,
+    archive: Archive,
     window: sdl.Window,
     pixels: []u8,
     palette: *[256]u32,
@@ -43,7 +44,7 @@ pub fn run(
     try startup.enterLobby();
 
     const fonts = try dialog.Fonts.load(archive);
-    var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
+    var cursor = try archive.parsed("CURSOR.NWX", 0x57415846, nwx.Costume.parse, .{a});
     defer cursor.deinit();
     var shared = dialog.Shared{};
     var page = network_lobby.Lobby{ .fonts = &fonts, .mode = startup.mode };

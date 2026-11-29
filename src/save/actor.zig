@@ -320,10 +320,8 @@ fn resourceName(map: anytype, pointer: anytype) ![]const u8 {
 }
 
 fn asset(session: anytype, name: []const u8) ![]const u8 {
-    for ([_]@import(
-        "../assets/lab.zig",
-    ).Archive{ session.object_archive, session.weapon_archive, session.system_archive }) |archive| {
-        return archive.find(name, 0) catch |err| switch (err) {
+    for ([_]@import("../platform/ResourceStore.zig").Archive{ session.object_archive, session.weapon_archive, session.system_archive }) |archive| {
+        return archive.keepForLevel(name, 0) catch |err| switch (err) {
             error.ResourceNotFound => continue,
             else => return err,
         };

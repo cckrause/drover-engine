@@ -18,6 +18,7 @@ const Font = @import("../assets/font.zig").Font;
 const messages = @import("../assets/messages.zig");
 const nwx = @import("../assets/nwx.zig");
 const hud = @import("../render/hud.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const width = 640;
 
@@ -129,7 +130,7 @@ pub const Popup = struct {
 
     pub fn init(
         a: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         pixels: []const u8,
         source_palette: [256]u32,
         mouse: Mouse,
@@ -147,10 +148,10 @@ pub const Popup = struct {
         return self;
     }
 
-    pub fn load(a: std.mem.Allocator, archive: lab.Archive, mouse: Mouse) !Popup {
-        const image = try pcx.decode(a, try archive.find("POP_PAL.PCX", 0x50435850));
+    pub fn load(a: std.mem.Allocator, archive: Archive, mouse: Mouse) !Popup {
+        const image = try archive.parsed("POP_PAL.PCX", 0x50435850, pcx.decode, .{a});
         defer image.deinit(a);
-        const text = try archive.find("LOCAL.MSG", 0);
+        const text = try archive.keep("LOCAL.MSG", 0, .run);
         var labels: [7][]const u8 = undefined;
 
         for (&labels, 0..) |*label, i| label.* = try messages.lookup(text, @intCast(6050 + i));
@@ -159,7 +160,7 @@ pub const Popup = struct {
 
         for (&quit_labels, 0..) |*label, i| label.* = try messages.lookup(text, @intCast(6030 + i));
 
-        var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
+        var cursor = try archive.parsed("CURSOR.NWX", 0x57415846, nwx.Costume.parse, .{a});
         errdefer cursor.deinit();
         var playback = nwx.Playback{};
 
@@ -169,8 +170,8 @@ pub const Popup = struct {
             .background = &.{},
             .palette = image.palette,
             .fonts = .{
-                try Font.init(try archive.find("mf3x.laf", 0x4e464e54)),
-                try Font.init(try archive.find("sf3.laf", 0x4e464e54)),
+                try Font.init(try archive.keep("mf3x.laf", 0x4e464e54, .run)),
+                try Font.init(try archive.keep("sf3.laf", 0x4e464e54, .run)),
             },
             .mission_labels = labels,
             .quit_labels = quit_labels,

@@ -513,7 +513,7 @@ test "INF actor transparency matches WAX hit testing" {
         };
 
         const costume = nwx.Costume{
-            .arena = undefined,
+            .allocator = undefined,
             .scale = 1,
             .secondary_scale = 1,
             .cells = &cells,

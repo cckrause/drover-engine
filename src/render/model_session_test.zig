@@ -9,23 +9,13 @@ const lab = @import("../assets/lab.zig");
 const campaign = @import("../campaign.zig");
 const Session = @import("session.zig").Session;
 const input = @import("../player/input.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 test "3DO real Hideout dynamite and Town knife render and collect through movement" {
     const a = std.testing.allocator;
-    const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive(path);
     const shown = try a.alloc(u8, 640 * 480);
     defer a.free(shown);
     const hidden = try a.alloc(u8, 640 * 480);
@@ -51,7 +41,6 @@ test "3DO real Hideout dynamite and Town knife render and collect through moveme
         const session = try Session.open(
             a,
             @import("test_workspace.zig").get(),
-            io,
             path,
             archive,
             &startup,

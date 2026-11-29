@@ -14,6 +14,7 @@ const blood = @import("blood.zig");
 const bubble = @import("bubble.zig");
 const physics = @import("physics.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 const Snapshot = struct {
     position_bits: [3]u32,
@@ -124,7 +125,7 @@ test "bubble batches preserve RNG construction drift and ceiling flags" {
         fixture.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var costume = try nwx.Costume.parse(a, try archive.find(bubble.costume_name, 0));
     defer costume.deinit();
     const angles = camera.Angles.init();
@@ -219,9 +220,7 @@ test "bubble batches preserve RNG construction drift and ceiling flags" {
 test "Hideout underwater bubbles grow live actor lists and preserve saved-next scheduling" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = try read(a, path);
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -232,7 +231,6 @@ test "Hideout underwater bubbles grow live actor lists and preserve saved-next s
     ).Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,

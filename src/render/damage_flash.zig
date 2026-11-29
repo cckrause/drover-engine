@@ -6,6 +6,7 @@
 //! heavy damage read as heavy.
 
 const std = @import("std");
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const Display = struct {
     context: *anyopaque,
@@ -115,19 +116,7 @@ fn hashFrame(hash: *std.crypto.hash.sha2.Sha256, state: State, base: [256]u32) v
 }
 
 test "damage flash matches health fade and archived Hideout palette" {
-    const a = std.testing.allocator;
-    const raw = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
-
-    defer a.free(raw);
-    const archive = try @import("../assets/lab.zig").Archive.init(raw);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const texture = @import("../assets/texture.zig");
     const base = texture.levelPalette(
         try texture.decodePalette(try archive.find("SYSPAL.PCX", 0x50435850)),

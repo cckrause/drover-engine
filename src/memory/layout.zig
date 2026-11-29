@@ -1,7 +1,7 @@
 //! Target-sized accounting for resource and movie budgets, sound state,
 //! decoder storage and frame buffers.
 //! TODO: Account for actor, queue, cache and workspace capacities.
-//! TODO: Reserve and enforce resource and movie input budgets separately.
+//! TODO: Reserve and enforce the movie input budget.
 
 const std = @import("std");
 
@@ -9,6 +9,7 @@ const sound = @import("../audio/engine.zig");
 const message_store = @import("../network/message_store.zig");
 const router = @import("../network/router.zig");
 const MemoryBudget = @import("../platform/MemoryBudget.zig");
+const ResourceStore = @import("../platform/ResourceStore.zig");
 const world = @import("../render/backends/software/world.zig");
 const session_queues = @import("../render/session_queues.zig");
 const inf = @import("../script/inf.zig");
@@ -17,8 +18,10 @@ const movie_audio = @import("../video/audio_stream.zig");
 const codec = @import("../video/smush_codec.zig");
 const limits = @import("limits.zig");
 
-// Native master pointers grow with the target ABI; encoded asset data does not.
-pub const resource_handles_bytes: u64 = limits.current.resource_handles * @as(u64, @sizeOf(?[*]u8));
+// One record per kept archive entry, made with the resource store at startup.
+pub const resource_handles_bytes: u64 = limits.current.resource_handles * @as(u64, @sizeOf(ResourceStore.Record));
+// The store itself: each mounted archive's directory and lookup table.
+pub const resource_store_bytes: u64 = @sizeOf(ResourceStore);
 pub const sound_state_bytes: u64 = @sizeOf(sound.Engine);
 pub const movie_audio_bytes: u64 = @sizeOf(movie_audio.Stream) + @sizeOf(pcm.Decoder);
 pub const movie_decoder_bytes: u64 = @sizeOf(codec.Decoder) + 3 * 640 * 480;
@@ -38,7 +41,7 @@ pub const router_storage_bytes: u64 = message_store.MessageStore.storageBytes(
     router.max_queued_messages,
 );
 
-pub const known_storage_bytes: u64 = limits.current.resource_bytes + resource_handles_bytes +
+pub const known_storage_bytes: u64 = limits.current.resource_bytes + resource_handles_bytes + resource_store_bytes +
     limits.current.movie_input_bytes + sound_state_bytes + movie_audio_bytes +
     movie_decoder_bytes + framebuffer_bytes + software_frame_bytes;
 

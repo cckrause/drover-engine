@@ -15,6 +15,8 @@ const nwx = @import("../assets/nwx.zig");
 const cmm = @import("../script/cmm.zig");
 const FixedList = @import("../util/fixed_list.zig").FixedList;
 const PlayerFlags = @import("flags.zig").PlayerFlags;
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 /// Messages and sounds one pass may collect before they are handed on: a
 /// sound for every shot a pass may hold, and 16 more. The test suite never
@@ -54,7 +56,7 @@ pub const Definition = struct {
     costume: []const u8 = "",
     weapon: ?@import("weapon_config.zig").Config = null,
 
-    pub fn load(a: std.mem.Allocator, archives: []const lab.Archive, name: []const u8) !Definition {
+    pub fn load(a: std.mem.Allocator, archives: []const Archive, name: []const u8) !Definition {
         var path: [128]u8 = undefined;
         var item = try Item.parse(
             a,
@@ -235,7 +237,7 @@ pub const Pickup = struct {
     function: cmm.Native,
     entries: []const Entry = &.{},
     allocator: std.mem.Allocator = undefined,
-    archives: []const lab.Archive = &.{},
+    archives: []const Archive = &.{},
     game_type: GameType = .campaign,
     flags: PickupFlags = .{},
     health_bonus: u8 = 0,
@@ -260,7 +262,7 @@ pub const Pickup = struct {
 
     pub fn parse(
         a: std.mem.Allocator,
-        archives: []const lab.Archive,
+        archives: []const Archive,
         item: *const Item,
         difficulty: Difficulty,
         game_type: GameType,
@@ -312,7 +314,7 @@ pub const Pickup = struct {
         }
 
         result.entries = entries;
-        result.archives = try a.dupe(lab.Archive, archives);
+        result.archives = try a.dupe(Archive, archives);
 
         return result;
     }
@@ -387,13 +389,13 @@ pub const Inventory = struct {
         resolve: ?*const fn (*anyopaque, []const u8) anyerror!Definition = null,
     };
 
-    pub fn init(a: std.mem.Allocator, archives: []const lab.Archive, cid: *const Item) !Inventory {
+    pub fn init(a: std.mem.Allocator, archives: []const Archive, cid: *const Item) !Inventory {
         return initAt(a, archives, cid, 0);
     }
 
     pub fn initAt(
         a: std.mem.Allocator,
-        archives: []const lab.Archive,
+        archives: []const Archive,
         cid: *const Item,
         now: u32,
     ) !Inventory {
@@ -407,7 +409,7 @@ pub const Inventory = struct {
     pub fn configureDefaultSound(
         self: *Inventory,
         a: std.mem.Allocator,
-        archives: []const lab.Archive,
+        archives: []const Archive,
         level_item: ?*const Item,
     ) !void {
         if (self.default_sound == null) {
@@ -434,7 +436,7 @@ pub const Inventory = struct {
     pub fn startItems(
         self: *Inventory,
         a: std.mem.Allocator,
-        archives: []const lab.Archive,
+        archives: []const Archive,
         cid: *const Item,
     ) !void {
         if (self.slots[1] == null) {
@@ -625,7 +627,7 @@ pub const Inventory = struct {
     pub fn applyLevelFlags(
         self: *Inventory,
         a: std.mem.Allocator,
-        archives: []const lab.Archive,
+        archives: []const Archive,
         cid: *const Item,
         flags: LevelRules,
     ) !void {
@@ -901,7 +903,7 @@ pub const Inventory = struct {
         }
     }
 
-    fn restoreFist(self: *Inventory, a: std.mem.Allocator, archives: []const lab.Archive) !void {
+    fn restoreFist(self: *Inventory, a: std.mem.Allocator, archives: []const Archive) !void {
         var config = try Item.parse(
             a,
             try resource(archives, "OUTLAWS.ITM") orelse return error.MissingInventoryConfiguration,
@@ -1088,8 +1090,8 @@ fn fieldName(buffer: []u8, stem: []const u8, index: usize) ![]const u8 {
     return if (index == 0) stem else std.fmt.bufPrint(buffer, "{s}{d}", .{ stem, index });
 }
 
-fn resource(archives: []const lab.Archive, name: []const u8) !?[]const u8 {
-    for (archives) |archive| return archive.find(name, 0) catch |err| switch (err) {
+fn resource(archives: []const Archive, name: []const u8) !?[]const u8 {
+    for (archives) |archive| return archive.keepForLevel(name, 0) catch |err| switch (err) {
         error.ResourceNotFound => continue,
         else => return err,
     };
@@ -1097,22 +1099,13 @@ fn resource(archives: []const lab.Archive, name: []const u8) !?[]const u8 {
     return null;
 }
 
-fn testArchives(a: std.mem.Allocator) ![3]lab.Archive {
-    var archives: [3]lab.Archive = undefined;
+fn testArchives(a: std.mem.Allocator) ![3]Archive {
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OUTLAWS", "OLOBJ", "OLWEAP" }, &archives) |name, *destination| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        const data = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(64 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
 
-        destination.* = try lab.Archive.init(data);
+        destination.* = try fixtures.archive(path);
     }
 
     return archives;
@@ -1239,7 +1232,7 @@ test "player bind flags and restart preparation preserve inventory branch order"
     defer cid.deinit();
     const Resources = struct {
         allocator: std.mem.Allocator,
-        archives: []const lab.Archive,
+        archives: []const Archive,
         acquisitions: usize = 0,
         releases: usize = 0,
 
@@ -1353,7 +1346,7 @@ test "inventory destruction releases sounds and returns loaded ammunition" {
     const archives = try testArchives(a);
     const Capture = struct {
         allocator: std.mem.Allocator,
-        archives: []const lab.Archive,
+        archives: []const Archive,
         names: [32][256]u8 = undefined,
         lengths: [32]usize = undefined,
         count: usize = 0,
@@ -1822,7 +1815,7 @@ test "a definition that fails part way through keeps none of its strings" {
     defer arena.deinit();
     const archives = try testArchives(arena.allocator());
     const Load = struct {
-        fn run(a: std.mem.Allocator, sources: []const lab.Archive, name: []const u8) !void {
+        fn run(a: std.mem.Allocator, sources: []const Archive, name: []const u8) !void {
             var definition = try Definition.load(a, sources, name);
             definition.deinit(a);
         }
@@ -1832,7 +1825,7 @@ test "a definition that fails part way through keeps none of its strings" {
         try std.testing.checkAllAllocationFailures(
             std.testing.allocator,
             Load.run,
-            .{ @as([]const lab.Archive, &archives), name },
+            .{ @as([]const Archive, &archives), name },
         );
     }
 }

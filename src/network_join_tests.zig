@@ -20,6 +20,8 @@ const loading_display = @import("ui/loading_display.zig");
 const Session = session_module.Session;
 const level_asset = @import("assets/level.zig");
 const cmm = @import("script/cmm.zig");
+const fixtures = @import("testing/fixtures.zig");
+const Archive = @import("platform/ResourceStore.zig").Archive;
 const testing = std.testing;
 
 const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
@@ -30,7 +32,7 @@ const Window = struct {
     now: *u32,
     presents: u32 = 0,
 
-    fn host(self: *Window, archive: lab.Archive) campaign.FrameHost {
+    fn host(self: *Window, archive: Archive) campaign.FrameHost {
         return .{
             .context = self,
             .pump = pump,
@@ -241,19 +243,12 @@ fn hostFrame(level: *Session, now: u32) !void {
 
 test "two games on local UDP: a joiner gets its client number, the game record and Dry Gulch" {
     const a = testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     const messages = try system.find("LOCAL.MSG", 0);
+    // Two machines in one process: the joiner reads through a store of its own.
+    const join_system = try fixtures.privateArchive(path);
+    defer fixtures.closeArchive(join_system);
     var now: u32 = 1000;
 
     var host = try campaign.Startup.initHost(
@@ -283,7 +278,6 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     const host_level_open = Session.open(
         a,
         @import("render/test_workspace.zig").get(),
-        testing.io,
         path,
         system,
         &host,
@@ -362,7 +356,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
         join_driver.service(1);
         try hostFrame(host_level, now);
 
-        if (try joiner.joinPass(a, testing.io, path, system, &keys) == .story) break;
+        if (try joiner.joinPass(a, testing.io, path, join_system, &keys) == .story) break;
     } else return error.NoGameRecord;
 
     try testing.expectEqualStrings("GETTING INFO", std.mem.sliceTo(&joiner.loading.text, 0));
@@ -379,9 +373,8 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     const join_level = try Session.open(
         a,
         @import("render/test_workspace.zig").get(),
-        testing.io,
         path,
-        system,
+        join_system,
         &joiner,
     );
 

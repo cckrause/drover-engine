@@ -12,6 +12,7 @@ const inventory = @import("../player/inventory.zig");
 const cmm = @import("../script/cmm.zig");
 const sound = @import("sound.zig");
 const stream = @import("stream.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const Entry = struct { name: []const u8, count: i16, slot: i16, message: i16 };
 
@@ -118,7 +119,7 @@ pub fn capture(a: std.mem.Allocator, audio: anytype, pickup: inventory.Pickup) !
 
 pub fn restore(
     a: std.mem.Allocator,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     audio: anytype,
     native: cmm.Native,
     game_type: GameType,
@@ -137,7 +138,7 @@ pub fn restore(
         .function = native,
         .entries = entries,
         .allocator = a,
-        .archives = try a.dupe(lab.Archive, archives),
+        .archives = try a.dupe(Archive, archives),
         .game_type = game_type,
         .sound = try sound.restore(audio, record.sound),
         .sound_names_resolved = true,

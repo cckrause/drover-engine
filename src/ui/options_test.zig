@@ -13,6 +13,7 @@ const view_box = @import("../render/view_box.zig");
 const settings = @import("../settings.zig");
 const dialog = @import("dialog.zig");
 const options = @import("options.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 const cases = [_]Case{
     .{
@@ -535,18 +536,8 @@ fn hashEquals(bytes: []const u8, expected: []const u8) !void {
 
 test "OPTIONS frames, focus, settings and sounds match the reference" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const fonts = try dialog.Fonts.load(archive);
     var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
     defer cursor.deinit();
@@ -682,18 +673,8 @@ const FailingPage = struct {
 
 test "a dialog that fails to open or close still frees its widgets and restores shared focus" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const fonts = try dialog.Fonts.load(archive);
     var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
     defer cursor.deinit();

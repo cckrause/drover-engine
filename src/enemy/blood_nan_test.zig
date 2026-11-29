@@ -14,6 +14,7 @@ const scene_module = @import("../render/scene.zig");
 const blood = @import("blood.zig");
 const physics = @import("physics.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 const Vec3 = level_module.Vec3;
 
 const Snapshot = struct {
@@ -146,7 +147,7 @@ test "NaN blood floor branch preserves payloads and removes before collision" {
     defer arena.deinit();
     const a = arena.allocator();
     const fixture = try loadFixture(a);
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var costume = try nwx.Costume.parse(a, try archive.find(blood.costume_name, 0));
     defer costume.deinit();
     const angles = camera.Angles.init();
@@ -248,7 +249,7 @@ test "NaN blood contact survives delivery and is removed on next live frame" {
     const a = arena.allocator();
     const fixture = try loadFixture(a);
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -259,7 +260,6 @@ test "NaN blood contact survives delivery and is removed on next live frame" {
     ).Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,

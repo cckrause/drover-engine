@@ -10,6 +10,7 @@ const campaign = @import("../campaign.zig");
 const Session = @import("session.zig").Session;
 const shooting = @import("../player/shooting.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn actors_source(session: *Session, number: u32) usize {
     return std.mem.indexOfScalar(u32, session.actor_numbers, number).?;
@@ -71,18 +72,8 @@ fn check(
 test "Hideout's object numbers follow the reference load order" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -91,7 +82,6 @@ test "Hideout's object numbers follow the reference load order" {
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
-        std.testing.io,
         path,
         system,
         &startup,

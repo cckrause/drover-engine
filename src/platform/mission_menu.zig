@@ -12,6 +12,7 @@ const popup = @import("../ui/mission_menu.zig");
 const sdl = @import("sdl.zig");
 const Runtime = @import("../audio/runtime.zig").Runtime;
 const Device = @import("audio.zig").Device;
+const Archive = @import("ResourceStore.zig").Archive;
 const c = sdl.c;
 
 pub const Result = enum { resume_game, restart, end_game, options, save, load, quit, frame_limit };
@@ -31,7 +32,7 @@ pub fn opens(event: *const c.SDL_Event) bool {
 
 pub fn run(
     a: std.mem.Allocator,
-    archive: lab.Archive,
+    archive: Archive,
     window: sdl.Window,
     pixels: []u8,
     palette: *[256]u32,

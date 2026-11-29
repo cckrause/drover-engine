@@ -15,6 +15,8 @@ const weapon = @import("../player/weapon.zig");
 const scene = @import("../render/scene.zig");
 const inf = @import("../script/inf.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 const Config = struct {
     pitch: i16 = 0,
@@ -269,7 +271,7 @@ test "wall impact flags positions actors RNG rate and mark replacement" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -278,7 +280,6 @@ test "wall impact flags positions actors RNG rate and mark replacement" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,
@@ -371,7 +372,7 @@ test "weapon pellets interleave actual impact RNG and actor creation" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -380,7 +381,6 @@ test "weapon pellets interleave actual impact RNG and actor creation" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,
@@ -440,7 +440,7 @@ test "weapon pellets interleave actual impact RNG and actor creation" {
     session.player.energy = 100;
 
     session.actor_links.move(@import("../render/actor_links.zig").player_id, 0);
-    const archives = [_]lab.Archive{
+    const archives = [_]Archive{
         session.system_archive,
         session.object_archive,
         session.weapon_archive,

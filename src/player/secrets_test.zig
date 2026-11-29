@@ -11,6 +11,7 @@ const Session = @import("../render/session.zig").Session;
 const lab = @import("../assets/lab.zig");
 const campaign = @import("../campaign.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 test "secret discovery matches player ticks and one-shot ordering" {
     const a = std.testing.allocator;
@@ -83,18 +84,8 @@ test "secret discovery matches player ticks and one-shot ordering" {
 test "Hideout secret discovery updates the live HUD once and retains primary flags" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -103,7 +94,6 @@ test "Hideout secret discovery updates the live HUD once and retains primary fla
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
-        std.testing.io,
         path,
         archive,
         &startup,

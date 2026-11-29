@@ -19,6 +19,8 @@ const Vec3 = @import("../assets/level.zig").Vec3;
 const Actor = @import("../render/objects.zig").Actor;
 const sound_registration = @import("../audio/registration.zig");
 const sound_save = @import("../save/sound.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const References = struct {
     actor_ids: []const u32,
@@ -281,7 +283,7 @@ pub fn writeEnemy(
 pub fn readEnemy(
     reader: *stream.Reader,
     allocator: std.mem.Allocator,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     difficulty: Difficulty,
     shared: *controller.Shared,
     refs: References,
@@ -465,7 +467,7 @@ fn writeFrame(
 fn readFrame(
     r: *stream.Reader,
     a: std.mem.Allocator,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     difficulty: Difficulty,
     shared: *controller.Shared,
     refs: References,
@@ -662,8 +664,8 @@ fn readFrame(
     return .{ .owner_id = owner, .target = target };
 }
 
-fn itemBytes(archives: []const lab.Archive, filename: []const u8) ![]const u8 {
-    for (archives) |archive| return archive.find(filename, 0) catch |err| switch (err) {
+fn itemBytes(archives: []const Archive, filename: []const u8) ![]const u8 {
+    for (archives) |archive| return archive.keepForLevel(filename, 0) catch |err| switch (err) {
         error.ResourceNotFound => continue,
         else => return err,
     };
@@ -751,13 +753,9 @@ test "generator logic and enemy save bytes match the reference" {
         fixture.results_sha256,
     );
 
-    const object_archive = try lab.Archive.init(
-        try fixtureRead(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"),
-    );
+    const object_archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
 
-    const weapon_archive = try lab.Archive.init(
-        try fixtureRead(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"),
-    );
+    const weapon_archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
 
     for (fixture.generators) |case| {
         errdefer std.debug.print("reference saved generator {s}\n", .{case.name});
@@ -1108,13 +1106,9 @@ test "enemy restore registers cached templates before callback sounds" {
         corpus.results_sha256,
     );
 
-    const objects = try lab.Archive.init(
-        try fixtureRead(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"),
-    );
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
 
-    const weapons = try lab.Archive.init(
-        try fixtureRead(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"),
-    );
+    const weapons = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
 
     for (corpus.restores) |case| {
         errdefer std.debug.print(

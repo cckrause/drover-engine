@@ -16,6 +16,8 @@ const input = @import("input.zig");
 const movement = @import("movement.zig");
 const bits = @import("../util/bits.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 const Bubble = struct { sector: usize, position: [3]u32, count: i32 };
 
@@ -57,7 +59,7 @@ fn shotWords(shot: weapon.Shot) [11]u32 {
 
 fn prepareInventory(
     a: std.mem.Allocator,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     cid: *const Item,
     slot: usize,
 ) !inventory_module.Inventory {
@@ -166,11 +168,11 @@ test "bound weapon input, shots and reload match the reference and assets" {
         .{ .ignore_unknown_fields = true },
     );
 
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OUTLAWS", "OLOBJ", "OLWEAP" }, &archives) |name, *archive| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        archive.* = try lab.Archive.init(try read(a, path));
+        archive.* = try fixtures.archive(path);
     }
 
     var cid = try Item.parse(a, try archives[1].find("CIDJAMES.ITM", 0));
@@ -572,16 +574,12 @@ test "menu reset cancels shot and reload WAX while retaining the reference scope
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OUTLAWS", "OLOBJ", "OLWEAP" }, &archives) |name, *archive| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        const bytes = read(a, path) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
 
-        archive.* = try lab.Archive.init(bytes);
+        archive.* = try fixtures.archive(path);
     }
 
     var cid = try Item.parse(a, try archives[1].find("CIDJAMES.ITM", 0));

@@ -19,6 +19,7 @@ pub const controller = @import("../enemy/controller.zig");
 const weapon = @import("weapon.zig");
 const bits = @import("../util/bits.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const Target = struct {
     native: cmm.Native = .enemy,
@@ -247,7 +248,7 @@ pub const Target = struct {
 
     pub fn load(
         a: std.mem.Allocator,
-        archives: []const lab.Archive,
+        archives: []const Archive,
         item: *const Item,
         difficulty: Difficulty,
     ) !?Target {

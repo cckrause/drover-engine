@@ -1,119 +1,127 @@
 //! LAB archives: the container every other asset is read out of.
 //!
-//! A directory of uppercase names with a type tag and a hash. Lookup walks
-//! the entries in archive order and takes the first match, so a duplicate
-//! name later in the archive is unreachable. Patch archives are searched
-//! before the base archive, highest patch number first.
+//! Only the header and the directory are parsed here; the resource store reads
+//! entry bytes from the file when they are asked for. Lookup walks the entries
+//! in archive order and takes the first match, so a duplicate name later in
+//! the archive is unreachable.
 
 const std = @import("std");
 
-pub const Archive = struct {
-    data: []const u8,
-    entries: []const u8,
-    strings: []const u8,
-    front: []const Archive = &.{},
+pub const header_bytes = 16;
 
-    pub const Entry = struct { name: []const u8, resource_type: u32, bytes: []const u8 };
+const record_bytes = 16;
+
+pub const Header = struct {
+    count: u32,
+    strings_bytes: u32,
+
+    pub fn parse(bytes: *const [header_bytes]u8) !Header {
+        if (!std.mem.eql(u8, bytes[0..4], "LABN")) return error.InvalidArchive;
+        if (read32(bytes, 4) > 0x10000) return error.UnsupportedArchiveVersion;
+
+        return .{ .count = read32(bytes, 8), .strings_bytes = read32(bytes, 12) };
+    }
+
+    /// Bytes from the start of the file to the end of the name strings.
+    pub fn directoryBytes(self: Header) u64 {
+        return header_bytes + @as(u64, self.count) * record_bytes + self.strings_bytes;
+    }
+};
+
+pub const Entry = struct {
+    index: u32,
+    name: []const u8,
+    resource_type: u32,
+    offset: u32,
+    size: u32,
+};
+
+/// A parsed directory. It borrows the bytes it was parsed from, and entry
+/// names point into them.
+pub const Directory = struct {
+    records: []const u8,
+    strings: []const u8,
 
     pub const Iterator = struct {
-        archive: Archive,
-        cursor: usize = 0,
+        directory: Directory,
+        index: u32 = 0,
 
         pub fn next(self: *Iterator) !?Entry {
-            if (self.cursor == self.archive.entries.len) return null;
+            if (self.index == self.directory.count()) return null;
 
-            const record = self.archive.entries[self.cursor..][0..16];
+            self.index += 1;
 
-            self.cursor += 16;
-
-            const offset: usize = read32(record, 4);
-            const size: usize = read32(record, 8);
-
-            return .{
-                .name = try self.archive.entryName(record),
-                .resource_type = read32(record, 12),
-                .bytes = self.archive.data[offset..][0..size],
-            };
+            return try self.directory.entry(self.index - 1);
         }
     };
 
-    pub fn iterator(self: Archive) Iterator {
-        return .{ .archive = self };
-    }
+    /// `bytes` is the start of the file: header, records and name strings.
+    /// Every entry must lie inside a file of `file_bytes`.
+    pub fn parse(bytes: []const u8, file_bytes: u64) !Directory {
+        if (bytes.len < header_bytes) return error.TruncatedArchive;
 
-    pub fn init(data: []const u8) !Archive {
-        if (data.len < 16) return error.TruncatedArchive;
-        if (!std.mem.eql(u8, data[0..4], "LABN")) return error.InvalidArchive;
-        if (read32(data, 4) > 0x10000) return error.UnsupportedArchiveVersion;
+        const header = try Header.parse(bytes[0..header_bytes]);
+        if (header.directoryBytes() > bytes.len or header.directoryBytes() > file_bytes)
+            return error.TruncatedArchive;
 
-        const count: usize = read32(data, 8);
-        const strings_size: usize = read32(data, 12);
-        const strings_start = 16 + count * 16;
-
-        if (count > (data.len - 16) / 16) return error.TruncatedArchive;
-
-        if (strings_size > data.len - strings_start) return error.TruncatedArchive;
-
-        const archive: Archive = .{
-            .data = data,
-            .entries = data[16..strings_start],
-            .strings = data[strings_start..][0..strings_size],
+        const strings_start = header_bytes + @as(usize, header.count) * record_bytes;
+        const directory: Directory = .{
+            .records = bytes[header_bytes..strings_start],
+            .strings = bytes[strings_start..][0..header.strings_bytes],
         };
 
-        var cursor: usize = 0;
+        var entries = directory.iterator();
 
-        while (cursor < archive.entries.len) : (cursor += 16) {
-            const entry = archive.entries[cursor..][0..16];
-            _ = try archive.entryName(entry);
-
-            const offset: usize = read32(entry, 4);
-            const size: usize = read32(entry, 8);
-
-            if (offset > data.len or size > data.len - offset)
+        while (try entries.next()) |found| {
+            if (found.offset > file_bytes or found.size > file_bytes - found.offset)
                 return error.TruncatedArchive;
         }
 
-        return archive;
+        return directory;
     }
 
-    pub fn find(self: Archive, name: []const u8, resource_type: u32) ![]const u8 {
-        for (self.front) |patch| return patch.findHere(
-            name,
-            resource_type,
-        ) catch |err| switch (err) {
-            error.ResourceNotFound => continue,
-            else => return err,
+    pub fn count(self: Directory) u32 {
+        return @intCast(self.records.len / record_bytes);
+    }
+
+    pub fn iterator(self: Directory) Iterator {
+        return .{ .directory = self };
+    }
+
+    pub fn entry(self: Directory, index: u32) !Entry {
+        std.debug.assert(index < self.count());
+
+        const record = self.records[index * record_bytes ..][0..record_bytes];
+
+        return .{
+            .index = index,
+            .name = try self.entryName(record),
+            .resource_type = read32(record, 12),
+            .offset = read32(record, 4),
+            .size = read32(record, 8),
         };
-
-        return self.findHere(name, resource_type);
     }
 
-    fn findHere(self: Archive, name: []const u8, resource_type: u32) ![]const u8 {
+    /// A zero type on either side matches any type.
+    pub fn find(self: Directory, name: []const u8, resource_type: u32) !?Entry {
         const wanted_hash = nameHash(name);
-        var cursor: usize = 0;
+        var entries = self.iterator();
 
-        while (cursor < self.entries.len) : (cursor += 16) {
-            const entry = self.entries[cursor..][0..16];
-            const stored_type = read32(entry, 12);
+        while (try entries.next()) |found| {
+            if (resource_type != 0 and found.resource_type != 0 and
+                found.resource_type != resource_type) continue;
 
-            if (resource_type != 0 and stored_type != 0 and stored_type != resource_type)
-                continue;
+            if (nameHash(found.name) != wanted_hash or
+                !std.ascii.eqlIgnoreCase(found.name, name)) continue;
 
-            const stored_name = try self.entryName(entry);
-
-            if (nameHash(stored_name) != wanted_hash or
-                !std.ascii.eqlIgnoreCase(stored_name, name)) continue;
-
-            const offset: usize = read32(entry, 4);
-            const size: usize = read32(entry, 8);
-            return self.data[offset..][0..size];
+            return found;
         }
 
-        return error.ResourceNotFound;
+        return null;
     }
 
-    fn entryName(self: Archive, entry: []const u8) ![]const u8 {
-        const offset: usize = read32(entry, 0);
+    fn entryName(self: Directory, record: []const u8) ![]const u8 {
+        const offset: usize = read32(record, 0);
         if (offset >= self.strings.len) return error.InvalidArchiveName;
 
         const tail = self.strings[offset..];
@@ -158,6 +166,12 @@ fn nameHash(name: []const u8) u32 {
     return hash;
 }
 
+fn payload(data: []const u8, found: ?Entry) ![]const u8 {
+    const entry = found orelse return error.ResourceNotFound;
+
+    return data[entry.offset..][0..entry.size];
+}
+
 test "lookup preserves duplicate order, case and optional resource type" {
     var data = [_]u8{0} ** 81;
     @memcpy(data[0..4], "LABN");
@@ -172,43 +186,17 @@ test "lookup preserves duplicate order, case and optional resource type" {
     @memcpy(data[64..78], "a.pcx\x00\x00b.pcx\x00\x00");
     @memcpy(data[78..81], "123");
 
-    const archive = try Archive.init(&data);
+    const directory = try Directory.parse(&data, data.len);
 
-    try std.testing.expectEqualStrings("1", try archive.find("A.PCX", 0));
-    try std.testing.expectEqualStrings("2", try archive.find("a.PcX", 2));
-    try std.testing.expectEqualStrings("3", try archive.find("B.PCX", 0x50424d50));
-    try std.testing.expectError(error.ResourceNotFound, archive.find("A.PCX", 3));
-    try std.testing.expectError(error.ResourceNotFound, archive.find("C.PCX", 0));
-}
+    try std.testing.expectEqualStrings("1", try payload(&data, try directory.find("A.PCX", 0)));
+    try std.testing.expectEqualStrings("2", try payload(&data, try directory.find("a.PcX", 2)));
+    try std.testing.expectEqualStrings(
+        "3",
+        try payload(&data, try directory.find("B.PCX", 0x50424d50)),
+    );
 
-test "patch archives in front are searched first, in their order" {
-    var patch_data = [_]u8{0} ** 39;
-    @memcpy(patch_data[0..4], "LABN");
-
-    std.mem.writeInt(u32, patch_data[8..12], 1, .little);
-    std.mem.writeInt(u32, patch_data[12..16], 6, .little);
-
-    @memcpy(patch_data[16..32], &[_]u8{ 0, 0, 0, 0, 38, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 });
-    @memcpy(patch_data[32..39], "a.pcx\x00p");
-
-    var data = [_]u8{0} ** 62;
-    @memcpy(data[0..4], "LABN");
-
-    std.mem.writeInt(u32, data[8..12], 2, .little);
-    std.mem.writeInt(u32, data[12..16], 12, .little);
-
-    @memcpy(data[16..32], &[_]u8{ 0, 0, 0, 0, 60, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 });
-    @memcpy(data[32..48], &[_]u8{ 6, 0, 0, 0, 61, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 });
-    @memcpy(data[48..62], "a.pcx\x00b.pcx\x0012");
-
-    const patch = try Archive.init(&patch_data);
-    var archive = try Archive.init(&data);
-
-    archive.front = &.{patch};
-
-    try std.testing.expectEqualStrings("p", try archive.find("A.PCX", 0));
-    try std.testing.expectEqualStrings("2", try archive.find("b.pcx", 0));
-    try std.testing.expectError(error.ResourceNotFound, archive.find("C.PCX", 0));
+    try std.testing.expectEqual(@as(?Entry, null), try directory.find("A.PCX", 3));
+    try std.testing.expectEqual(@as(?Entry, null), try directory.find("C.PCX", 0));
 }
 
 test "directory, string and payload extents are validated before lookup" {
@@ -219,21 +207,23 @@ test "directory, string and payload extents are validated before lookup" {
     std.mem.writeInt(u32, data[12..16], 2, .little);
 
     @memcpy(data[32..34], "a\x00");
-    _ = try Archive.init(&data);
+    _ = try Directory.parse(&data, data.len);
 
     std.mem.writeInt(u32, data[16..20], 2, .little);
-    try std.testing.expectError(error.InvalidArchiveName, Archive.init(&data));
+    try std.testing.expectError(error.InvalidArchiveName, Directory.parse(&data, data.len));
     std.mem.writeInt(u32, data[16..20], 0, .little);
     data[33] = 'b';
-    try std.testing.expectError(error.InvalidArchiveName, Archive.init(&data));
+    try std.testing.expectError(error.InvalidArchiveName, Directory.parse(&data, data.len));
     data[33] = 0;
 
     std.mem.writeInt(u32, data[20..24], 34, .little);
     std.mem.writeInt(u32, data[24..28], 1, .little);
 
-    try std.testing.expectError(error.TruncatedArchive, Archive.init(&data));
+    try std.testing.expectError(error.TruncatedArchive, Directory.parse(&data, data.len));
+    try std.testing.expectError(error.TruncatedArchive, Directory.parse(&data, 33));
+
     std.mem.writeInt(u32, data[8..12], 0xffffffff, .little);
-    try std.testing.expectError(error.TruncatedArchive, Archive.init(&data));
+    try std.testing.expectError(error.TruncatedArchive, Directory.parse(&data, data.len));
 }
 
 test "lookup names are built in a fixed buffer and refused when too long" {

@@ -15,6 +15,7 @@ const scene_module = @import("../render/scene.zig");
 const input = @import("input.zig");
 const movement = @import("movement.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 const Snapshot = struct {
     sector: usize,
@@ -111,15 +112,11 @@ test "rail mode angles slopes collision and sound timing" {
         .{ .ignore_unknown_fields = true },
     );
 
-    var archives: [3]@import("../assets/lab.zig").Archive = undefined;
+    var archives: [3]@import("../platform/ResourceStore.zig").Archive = undefined;
 
     for ([_][]const u8{ "OUTLAWS.LAB", "OLOBJ.LAB", "OLGEO.LAB" }, &archives) |name, *archive| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}", .{name});
-        archive.* = try @import(
-            "../assets/lab.zig",
-        ).Archive.init(
-            try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(64 * 1024 * 1024)),
-        );
+        archive.* = try fixtures.archive(path);
     }
 
     var item = try @import(
@@ -133,7 +130,7 @@ test "rail mode angles slopes collision and sound timing" {
     const config = try player_audio.Config.fromItem(&item);
     const runtime = try @import(
         "../audio/runtime.zig",
-    ).Runtime.open(a, std.testing.io, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB", archives[0]);
+    ).Runtime.open(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB", archives[0]);
 
     defer runtime.deinit();
     var effects_buffer: @import("inventory.zig").EffectBuffer = undefined;

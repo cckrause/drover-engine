@@ -14,6 +14,8 @@ const level = @import("../assets/level.zig");
 const nwx = @import("../assets/nwx.zig");
 const objects = @import("objects.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 const ActorFlags = objects.ActorFlags;
 const ActorKind = objects.ActorKind;
 
@@ -236,7 +238,7 @@ pub fn nativeName(name: []const u8) []const u8 {
 }
 
 fn testResource(
-    archives: []const @import("../assets/lab.zig").Archive,
+    archives: []const @import("../platform/ResourceStore.zig").Archive,
     name: []const u8,
 ) !?[]const u8 {
     for (archives) |archive| {
@@ -252,25 +254,14 @@ fn testResource(
 }
 
 test "Hideout visible object constructors match the reference factory execution" {
-    const lab = @import("../assets/lab.zig");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OLGEO", "OLOBJ", "OUTLAWS" }, &archives) |name, *destination| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        const bytes = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(64 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
-
-        destination.* = try lab.Archive.init(bytes);
+        destination.* = try fixtures.archive(path);
     }
 
     const geometry = try level.Level.parse(a, try archives[0].find("HIDEOUT.LVB", 0));
@@ -359,27 +350,17 @@ test "Hideout visible object constructors match the reference factory execution"
 }
 
 test "Train WOMAN1 civilian constructor and target match the reference" {
-    const lab = @import("../assets/lab.zig");
     const Target = @import("../player/target.zig").Target;
     const camera = @import("backends/software/camera.zig");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var archives: [2]lab.Archive = undefined;
+    var archives: [2]Archive = undefined;
 
     for ([_][]const u8{ "OLOBJ", "OLWEAP" }, &archives) |name, *destination| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        const bytes = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(64 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
 
-        destination.* = try lab.Archive.init(bytes);
+        destination.* = try fixtures.archive(path);
     }
 
     const definition = try item_module.Item.parse(a, try archives[0].find("WOMAN1.ITM", 0));

@@ -9,6 +9,7 @@
 const std = @import("std");
 const bits = @import("../util/bits.zig");
 const difficulty_module = @import("../difficulty.zig");
+const fixtures = @import("../testing/fixtures.zig");
 pub const Difficulty = difficulty_module.Difficulty;
 pub const Difficulties = difficulty_module.Difficulties;
 
@@ -903,19 +904,8 @@ fn validOptionalIndex(index: i32, count: usize) !void {
 
 test "CD1 binary level and object records preserve first-level geometry and spawn" {
     const allocator = std.testing.allocator;
-    const lab = @import("lab.zig");
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        allocator,
-        .limited(32 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer allocator.free(data);
-    const archive = try lab.Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try Level.parse(allocator, try archive.find("hideout.lvb", 0x4c565446));
     defer level.deinit();
     var objects = try Objects.parse(allocator, try archive.find("hideout.obb", 0x4f425446));
@@ -973,19 +963,8 @@ test "CD1 binary level and object records preserve first-level geometry and spaw
 
 test "LVT token checksum matches on Dry Gulch" {
     const a = std.testing.allocator;
-    const lab = @import("lab.zig");
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD2/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(data);
-    const archive = try lab.Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD2/OUTLAWS/OLGEO.LAB");
     var level = try Level.parse(a, try archive.find("DRYGULCH.LVB", 0x4c565446));
     defer level.deinit();
 
@@ -1014,18 +993,8 @@ test "binary level parsing rejects format errors and truncated data" {
 
 test "Miner text resources discard invalid player records before selecting spawn" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD2/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD2/OUTLAWS/OLGEO.LAB");
     var level = try Level.parse(a, try archive.find("MINER.LVT", 0));
     defer level.deinit();
     var objects = try Objects.parse(a, try archive.find("MINER.OBT", 0));
@@ -1040,18 +1009,8 @@ test "Miner text resources discard invalid player records before selecting spawn
 
 test "Dry Gulch network start markers use its mode and sector records" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try Level.parse(a, try archive.find("DRYGULCH.LVB", 0x4c565446));
     defer level.deinit();
     var objects = try Objects.parse(a, try archive.find("DRYGULCH.OBB", 0x4f425446));
@@ -1067,19 +1026,9 @@ test "Dry Gulch network start markers use its mode and sector records" {
 
 test "all shipped binary maps preserve both flag words and valid adjoin pairs" {
     const a = std.testing.allocator;
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(data);
-    const archive = try @import("lab.zig").Archive.init(data);
-    var entries = archive.iterator();
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
+    var entries = archive.directory().iterator();
     var names = std.StringHashMap(void).init(a);
     defer names.deinit();
     var sectors: usize = 0;
@@ -1094,7 +1043,7 @@ test "all shipped binary maps preserve both flag words and valid adjoin pairs" {
 
         errdefer std.debug.print("binary map validation failed: {s}\n", .{entry.name});
 
-        var level = try Level.parse(a, entry.bytes);
+        var level = try Level.parse(a, try archive.findEntry(entry));
         defer level.deinit();
 
         for (level.sectors) |sector| {

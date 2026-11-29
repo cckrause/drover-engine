@@ -15,6 +15,7 @@ const messages_module = @import("../assets/messages.zig");
 const ModeRules = @import("../network/message.zig").ModeRules;
 const router_module = @import("../network/router.zig");
 const dialog = @import("dialog.zig");
+const fixtures = @import("../testing/fixtures.zig");
 const Box = dialog.Box;
 
 pub const records = [_]dialog.Record{
@@ -265,20 +266,9 @@ fn box(top: i32, left: i32, height: i32, width: i32) Box {
 
 test "Death Match lobby: texts, enabled buttons, the player list and ENTER GAME" {
     const a = std.testing.allocator;
-    const lab = @import("../assets/lab.zig");
     const nwx = @import("../assets/nwx.zig");
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(256 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const fonts = try dialog.Fonts.load(archive);
     var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
     defer cursor.deinit();

@@ -10,6 +10,8 @@ const lab = @import("../assets/lab.zig");
 const level_module = @import("../assets/level.zig");
 const inventory = @import("../player/inventory.zig");
 const inf = @import("inf.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
+const fixtures = @import("../testing/fixtures.zig");
 
 fn read(a: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(
@@ -56,12 +58,10 @@ test "INF consumes the selected handle including mismatched USE_ID" {
         fixture.results_sha256,
     );
 
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OUTLAWS", "OLOBJ", "OLWEAP" }, &archives) |name, *archive| {
-        archive.* = try lab.Archive.init(
-            try read(a, try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name})),
-        );
+        archive.* = try fixtures.archive(try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name}));
     }
 
     var sectors = [_]level_module.Sector{std.mem.zeroes(level_module.Sector)};

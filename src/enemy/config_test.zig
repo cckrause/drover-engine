@@ -8,6 +8,7 @@ const Difficulty = @import("../difficulty.zig").Difficulty;
 const Config = @import("config.zig").Config;
 const lab = @import("../assets/lab.zig");
 const Item = @import("../assets/item.zig").Item;
+const fixtures = @import("../testing/fixtures.zig");
 
 fn read(a: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(
@@ -44,8 +45,8 @@ test "enemy templates and weapon descriptors match the reference" {
         root.get("results_sha256").?.string,
     );
 
-    const object = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
-    const weapon = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
+    const object = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
+    const weapon = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
 
     for (root.get("cases").?.array.items) |row| {
         const name = row.object.get("name").?.string;

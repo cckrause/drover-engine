@@ -10,6 +10,7 @@ const level_module = @import("../assets/level.zig");
 const camera = @import("../render/backends/software/camera.zig");
 const scene_module = @import("../render/scene.zig");
 const intersection = @import("../player/collision.zig").intersection;
+const fixtures = @import("../testing/fixtures.zig");
 const Vec2 = level_module.Vec2;
 const Vec3 = level_module.Vec3;
 
@@ -456,18 +457,8 @@ fn f(value: f64) f32 {
 
 test "Hideout audio fans and LOS match the reference traversal" {
     const allocator = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        allocator,
-        .limited(32 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer allocator.free(bytes);
-    const archive = try @import("../assets/lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(
         allocator,
         try archive.find("hideout.lvb", 0x4c565446),

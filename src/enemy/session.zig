@@ -46,12 +46,9 @@ pub fn preload(session: anytype, allocator: std.mem.Allocator) !void {
 
         const sector = session.level.sectorIndex(object.sector_id) orelse continue;
         const name = try std.fmt.allocPrint(a, "{s}.ITM", .{std.fs.path.stem(object.name)});
-        const bytes = session.object_archive.find(name, 0) catch |err| switch (err) {
-            error.ResourceNotFound => continue,
-            else => return err,
-        };
+        if (!try session.object_archive.contains(name, 0)) continue;
 
-        var item = try Item.parse(a, bytes);
+        var item = try session.object_archive.parsed(name, 0, Item.parse, .{a});
         defer item.deinit();
 
         if (!std.mem.eql(u8, item.function, "Node_New")) continue;
@@ -825,14 +822,13 @@ pub fn costume(session: anytype, animation: []const u8) !*nwx.Costume {
     const key = try lab.upperName(&key_buffer, animation);
     if (session.costumes.get(key)) |value| return value;
 
-    const bytes = session.object_archive.find(animation, 0) catch |err| switch (err) {
-        error.ResourceNotFound => try session.system_archive.find(animation, 0),
-        else => return err,
-    };
-
+    const archive = if (try session.object_archive.contains(
+        animation,
+        0,
+    )) session.object_archive else session.system_archive;
     const value = try a.create(nwx.Costume);
 
-    value.* = try nwx.Costume.parse(a, bytes);
+    value.* = try archive.parsed(animation, 0, nwx.Costume.parse, .{a});
     try session.costumes.put(try a.dupe(u8, key), value);
 
     return value;

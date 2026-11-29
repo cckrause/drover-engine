@@ -3,8 +3,8 @@
 //! fallback profile may expand storage after startup.
 
 /// `original_pc` is the shipping profile. `development` only has a bigger
-/// heap so the game runs while whole-file loading is still being replaced;
-/// it is not a shipping limit.
+/// heap so the game runs while music and movies still load whole; it is not
+/// a shipping limit.
 pub const Profile = enum { original_pc, development };
 
 pub const Limits = struct {
@@ -20,7 +20,7 @@ pub fn get(profile: Profile) Limits {
     return switch (profile) {
         .development => development: {
             var limits = get(.original_pc);
-            // TODO: Remove once archives, patches and movies load in bounded pieces.
+            // TODO: Remove once music and movies load in bounded pieces.
             limits.heap_bytes = 1024 * 1024 * 1024;
             break :development limits;
         },

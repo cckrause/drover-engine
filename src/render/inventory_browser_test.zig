@@ -10,6 +10,7 @@ const read = fixtures.read;
 const lab = @import("../assets/lab.zig");
 const inventory = @import("../player/inventory.zig");
 const hud = @import("hud.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 fn rect(value: hud.Rect) [4]i32 {
     return .{ value.x, value.y, value.width, value.height };
@@ -60,15 +61,13 @@ test "inventory browser layout timeout artwork and count pixels" {
         corpus.results_sha256,
     );
 
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{
         "OUTLAWS",
         "OLOBJ",
         "OLWEAP",
-    }, &archives) |name, *archive| archive.* = try lab.Archive.init(
-        try read(a, try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name})),
-    );
+    }, &archives) |name, *archive| archive.* = try fixtures.archive(try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name}));
 
     var host = try hud.Hud.init(a, &archives, 0, false);
     host.blend_table = try read(a, corpus.blend);

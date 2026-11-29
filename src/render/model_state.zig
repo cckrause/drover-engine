@@ -17,12 +17,14 @@ const inventory = @import("../player/inventory.zig");
 const cmm = @import("../script/cmm.zig");
 const objects = @import("objects.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const Constructed = struct { actor: objects.Actor, pickup: ?inventory.Pickup = null };
 
 pub fn init(
     allocator: std.mem.Allocator,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     object: level.Object,
     sector: usize,
     definition: ?*const Item,
@@ -161,14 +163,12 @@ pub fn tick(session: anytype, source: usize) !void {
     session.syncActor(source);
 }
 
-fn resource(archives: []const lab.Archive, name: []const u8) ![]const u8 {
+fn resource(archives: []const Archive, name: []const u8) ![]const u8 {
     for (archives) |archive| {
-        const data = archive.find(name, 0) catch |err| switch (err) {
+        return archive.keepForLevel(name, 0) catch |err| switch (err) {
             error.ResourceNotFound => continue,
             else => return err,
         };
-
-        return data;
     }
 
     return error.ResourceNotFound;
@@ -178,21 +178,12 @@ test "3DO constructors match GDYNAM GKNIFE and bare actor factories" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OLOBJ", "OLWEAP", "OUTLAWS" }, &archives) |name, *archive| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        const bytes = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(64 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
 
-        archive.* = try lab.Archive.init(bytes);
+        archive.* = try fixtures.archive(path);
     }
 
     const cases = .{

@@ -16,6 +16,7 @@ const math = @import("math.zig");
 const projection = @import("projection.zig");
 const raster = @import("raster.zig");
 const bits = @import("../../../util/bits.zig");
+const fixtures = @import("../../../testing/fixtures.zig");
 
 pub const Edge = extern struct {
     visited: u32 = 0,
@@ -1484,29 +1485,13 @@ test "wall raster paths match isolated reference routines" {
 
     for (&blend, 0..) |*value, i| value.* = @truncate((i / 256) * 7 + (i % 256) * 3);
 
-    const lab = @import("../../../assets/lab.zig");
-    const texture_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB",
-        allocator,
-        .limited(100 * 1024 * 1024),
-    );
-
-    defer allocator.free(texture_bytes);
-    const texture_archive = try lab.Archive.init(texture_bytes);
-    const asset_wall = try texture.decode(allocator, try texture_archive.find("GWBRWN2.PCX", 0));
+    const texture_archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB");
+    const asset_wall = try texture.load(allocator, texture_archive, "GWBRWN2.PCX");
     defer asset_wall.deinit(allocator);
-    const asset_fence = try texture.decode(allocator, try texture_archive.find("GWFENCE1.PCX", 0));
+    const asset_fence = try texture.load(allocator, texture_archive, "GWFENCE1.PCX");
     defer asset_fence.deinit(allocator);
-    const system_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        allocator,
-        .limited(100 * 1024 * 1024),
-    );
 
-    defer allocator.free(system_bytes);
-    const system_archive = try lab.Archive.init(system_bytes);
+    const system_archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const asset_cmap = try texture.decodeColorMap(
         allocator,
         try system_archive.find("HIDEOUT.PCX", 0),

@@ -12,6 +12,7 @@ const camera = @import("backends/software/camera.zig");
 const initial_state = @import("initial_state.zig");
 const scene_module = @import("scene.zig");
 const pose_module = @import("weapon_pose.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn vector(words: [3]u32) level_module.Vec3 {
     return .{ .x = @bitCast(words[0]), .y = @bitCast(words[1]), .z = @bitCast(words[2]) };
@@ -64,7 +65,7 @@ test "weapon recoil poses and sector probes match the reference" {
         fixture.executable_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     var initial = try initial_state.InfStartup.apply(a, &level, try archive.find("HIDEOUT.INF", 0));
     const angles = camera.Angles.init();

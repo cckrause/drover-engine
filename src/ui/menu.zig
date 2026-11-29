@@ -16,6 +16,8 @@ const lab = @import("../assets/lab.zig");
 const pcx = @import("../assets/pcx.zig");
 const Font = @import("../assets/font.zig").Font;
 const messages = @import("../assets/messages.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const width = 640;
 
@@ -71,20 +73,23 @@ pub const Menu = struct {
         return previous != null and previous.? != self.selected and self.selected != -1;
     }
 
-    pub fn init(allocator: std.mem.Allocator, archive: lab.Archive) !Menu {
+    pub fn init(allocator: std.mem.Allocator, archive: Archive) !Menu {
         return initKind(allocator, archive, .main);
     }
 
-    pub fn initKind(allocator: std.mem.Allocator, archive: lab.Archive, kind: Kind) !Menu {
+    pub fn initKind(allocator: std.mem.Allocator, archive: Archive, kind: Kind) !Menu {
         const background_name: []const u8 = switch (kind) {
             .main => "NMM.PCX",
             .difficulty => "MD220c.PCX",
         };
 
+        const background = try archive.borrow(background_name, 0x50424d50);
+        defer background.release();
+
         var self: Menu = .{
             .kind = kind,
             .item_defs = definitions(kind),
-            .background = try pcx.decode(allocator, try archive.find(background_name, 0x50424d50)),
+            .background = try pcx.decode(allocator, background.bytes),
             .palette = undefined,
             .fonts = undefined,
             .labels = .{""} ** items.len,
@@ -102,9 +107,9 @@ pub const Menu = struct {
             "mf3x.laf",
             "info.laf",
         }, &self.fonts) |name, *font|
-            font.* = try Font.init(try archive.find(name, 0x4e464e54));
+            font.* = try Font.init(try archive.keep(name, 0x4e464e54, .run));
 
-        const text = try archive.find("LOCAL.MSG", 0);
+        const text = try archive.keep("LOCAL.MSG", 0, .run);
 
         if (kind == .main) self.version_label = try readVersionLabel(allocator, archive);
 
@@ -293,13 +298,15 @@ pub fn menuPalette(original: [256]u32, selected_at: u32, now: u32) [256]u32 {
     return paletteAtPercent(original, @intCast(percent));
 }
 
-fn readVersionLabel(allocator: std.mem.Allocator, archive: lab.Archive) ![]u8 {
-    const version = archive.find("OL.VER", 0) catch |err| switch (err) {
+fn readVersionLabel(allocator: std.mem.Allocator, archive: Archive) ![]u8 {
+    const version = archive.borrow("OL.VER", 0) catch |err| switch (err) {
         error.ResourceNotFound => return versionLabel(allocator, null),
         else => return err,
     };
 
-    return versionLabel(allocator, version);
+    defer version.release();
+
+    return versionLabel(allocator, version.bytes);
 }
 
 fn versionLabel(allocator: std.mem.Allocator, version: ?[]const u8) ![]u8 {
@@ -538,10 +545,10 @@ test "version label uses archive line reading and absent-file build-date fallbac
     defer allocator.free(label);
 
     try std.testing.expectEqualStrings("Mar 14 1997 16:16:15 -- v. 1.0 Build 3\n", label);
-    var empty_lab = [_]u8{0} ** 16;
-    @memcpy(empty_lab[0..4], "LABN");
+    const empty_lab = try fixtures.emptyArchive(.system_1);
+    defer fixtures.closeArchive(empty_lab);
 
-    const fallback = try readVersionLabel(allocator, try lab.Archive.init(&empty_lab));
+    const fallback = try readVersionLabel(allocator, empty_lab);
     defer allocator.free(fallback);
 
     try std.testing.expectEqualStrings("Mar 14 1997 16:16:15", fallback);
@@ -565,18 +572,8 @@ test "version label uses archive line reading and absent-file build-date fallbac
 
 test "CD1 difficulty scene matches independently composed reference pixels" {
     const allocator = std.testing.allocator;
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer allocator.free(data);
-    var screen = try Menu.initKind(allocator, try lab.Archive.init(data), .difficulty);
+    var screen = try Menu.initKind(allocator, try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"), .difficulty);
     defer screen.deinit(allocator);
 
     try std.testing.expectEqualStrings("GOOD", screen.labels[0]);

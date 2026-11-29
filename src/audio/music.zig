@@ -5,6 +5,7 @@
 //! value.
 
 const std = @import("std");
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const default_volume: u7 = 28;
 
@@ -326,18 +327,8 @@ test "CD music completion timer retains frame rounding and strict comparison" {
 
 test "Hideout MSC plays CD1 tracks2 4 3 and jumps back to cue1" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("../assets/lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var script = try Script.parse(a, try archive.find("HIDEOUT.MSC", 0x4d534342));
     defer script.deinit(a);
     var player = Player{ .script = &script };
@@ -417,20 +408,10 @@ test "all six CD1 MSC loaders and playback sequences match the reference" {
         }
     }
 
-    var archive_bytes: [2][]u8 = undefined;
-    var archives: [2]@import("../assets/lab.zig").Archive = undefined;
-
-    for ([_][]const u8{
-        "OUTLAWS.LAB",
-        "OLGEO.LAB",
-    }, &archive_bytes, &archives) |name, *bytes, *archive| {
-        const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}", .{name});
-        defer a.free(path);
-        bytes.* = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(128 * 1024 * 1024));
-        archive.* = try @import("../assets/lab.zig").Archive.init(bytes.*);
-    }
-
-    defer for (archive_bytes) |bytes| a.free(bytes);
+    const archives = [2]@import("../platform/ResourceStore.zig").Archive{
+        try @import("../testing/fixtures.zig").archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"),
+        try @import("../testing/fixtures.zig").archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"),
+    };
 
     for (parsed.value.samples) |expected| {
         const data = archives[0].find(

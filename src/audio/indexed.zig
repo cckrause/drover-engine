@@ -8,6 +8,7 @@ const RequestFlags = @import("engine.zig").RequestFlags;
 
 const level = @import("../assets/level.zig");
 const Request = @import("request.zig").Request;
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const Entry = struct { basename: []const u8 = "", priority: u8 = 1 };
 
@@ -136,18 +137,8 @@ const Scanner = struct {
 
 test "indexed sound list maps bottle WAX sound zero to BOTTLE.WAV" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("../assets/lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const table = try Table.parse(a, try archive.find("SOUNDS.LST", 0));
     defer table.deinit(a);
 
