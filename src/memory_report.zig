@@ -4,6 +4,7 @@ const std = @import("std");
 
 const layout = @import("memory/layout.zig");
 const limits = @import("memory/limits.zig");
+const actor_slots = @import("render/actor_slots.zig");
 
 pub fn main() void {
     std.debug.print(
@@ -13,7 +14,7 @@ pub fn main() void {
             "movie input budget: {d} bytes; sound instances: {d}; voices: {d}\n" ++
             "software frame storage: {d} bytes\n" ++
             "session queue storage: {d} bytes per level session\n" ++
-            "actor slots: {d}, {d} bytes per level session\n" ++
+            "actor slots: {d} (level {d}, corpses {d}, bullet marks {d}, no limit {d}), {d} bytes per level session\n" ++
             "network router storage: {d} bytes per game\n" ++
             "known storage floor: {d} bytes\n" ++
             "TODO: Reserve and enforce resource and movie input budgets separately.\n" ++
@@ -38,7 +39,11 @@ pub fn main() void {
             limits.current.sound_voices,
             layout.software_frame_bytes,
             layout.session_queue_bytes,
-            @import("render/actor_slots.zig").capacity,
+            actor_slots.capacity,
+            actor_slots.level_actors,
+            actor_slots.corpses,
+            actor_slots.bullet_marks,
+            actor_slots.unlimited_actors,
             layout.session_actor_bytes,
             layout.router_storage_bytes,
             layout.known_storage_bytes,

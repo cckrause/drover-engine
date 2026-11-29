@@ -18,15 +18,28 @@ const projectile = @import("../projectile/runtime.zig");
 const actor_links = @import("actor_links.zig");
 const max_level_sectors = @import("backends/software/world.zig").max_level_sectors;
 const Actor = @import("objects.zig").Actor;
+const CorpsePool = @import("../enemy/lifecycle.zig").CorpsePool;
+const ImpactState = @import("../enemy/impact.zig").State;
 
-/// The most map objects in a shipped level (655, CANYON) plus the most
-/// actors made during play that were alive at once over the test suite
-/// (234).
-/// TODO: The original grows its actor pool without a limit, so this is a
-/// measured size, not one from the original program. Check it against
-/// custom maps too: shipped levels and the tests may not show the most a
-/// level ever needs. 1024 slots would cost about 470 KiB more per session.
-pub const capacity = 655 + 234;
+/// The original grows its actor pool without a limit, so the count is added
+/// up from what can exist at once.
+pub const capacity = level_actors + corpses + bullet_marks + unlimited_actors;
+
+/// A level's objects and what they can leave behind: one dropped item per
+/// enemy and each generator's MAX_GENERATEES. CANYON is the most of any
+/// shipped level, with 655 objects and 99 enemies; a test checks them all.
+pub const level_actors = 655 + 99;
+
+/// Both keep a fixed number; the oldest goes when a new one comes.
+pub const corpses = @typeInfo(@FieldType(CorpsePool, "actors")).array.len;
+pub const bullet_marks = @typeInfo(@FieldType(ImpactState, "marks")).array.len;
+
+/// TODO: Nothing in the original or the data limits blood, sparks, smoke,
+/// fragments, bubbles, shots in flight, thrown items left lying around or
+/// items dropped in network games. This is the most the test suite has in
+/// use at once (the weapon pellet impact test), counting slots of removed
+/// actors that wait for the next frame. Check it against custom maps too.
+pub const unlimited_actors = 229;
 
 /// Every per-actor array a session keeps, all indexed by slot. Lives inside
 /// the session, which stays at one address for its whole life.
