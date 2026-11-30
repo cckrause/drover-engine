@@ -19,10 +19,16 @@ const collision = @import("../player/collision.zig");
 const inventory = @import("../player/inventory.zig");
 const shooting = @import("../player/shooting.zig");
 const weapon = @import("../player/weapon.zig");
+const actor_slots = @import("../render/actor_slots.zig");
 const bits = @import("../util/bits.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
 
-const shot_targets = ActorKind{ .player = true, .takes_hits = true, .enemy = true, .bystander = true };
+const shot_targets = ActorKind{
+    .player = true,
+    .takes_hits = true,
+    .enemy = true,
+    .bystander = true,
+};
 
 fn Contact(comptime Session: type) type {
     return struct {
@@ -473,14 +479,22 @@ pub fn flushExplosions(
 ) !void {
     session.impact_state.count = 0;
 
-    for (session.projectile_slots, 0..) |optional, source| {
-        const state = optional orelse continue;
+    // Made order, not slot order: a reused slot holds a newer shot.
+    var order = actor_slots.Order.init(&session.made_actors, session.objects.entries.len);
+
+    for (0..actor_slots.capacity) |_| {
+        const source = order.next() orelse break;
+        const state = session.projectile_slots[source] orelse continue;
 
         if (!state.explode or session.removed_actors[source]) continue;
 
         const actor = session.actor_slots[source].?;
         try enemy_session.playerNoise(session, allocator, effects, 200, 0x82);
-        session.actor_slots[source].?.flags = bits.with(session.actor_slots[source].?.flags, .{ .not_solid = true, .changed = true });
+        session.actor_slots[source].?.flags = bits.with(
+            session.actor_slots[source].?.flags,
+            .{ .not_solid = true, .changed = true },
+        );
+
         session.syncActor(source);
 
         if (session.enemy_visibility.lists[actor.sector] == null and session.level.sectors.len > 1)
@@ -751,7 +765,11 @@ pub fn enemyThrow(
         }
     } else if (session.actor_slots[index].?.logic_name.len == 0) {
         session.actor_slots[index].?.logic_name = "Physics_Dispatch";
-        session.actor_slots[index].?.flags = bits.with(session.actor_slots[index].?.flags, .{ .has_logic = true, .changed = true });
+        session.actor_slots[index].?.flags = bits.with(
+            session.actor_slots[index].?.flags,
+            .{ .has_logic = true, .changed = true },
+        );
+
         session.general_slots[index] = .{ .velocity = velocity };
     }
 

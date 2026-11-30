@@ -150,6 +150,7 @@ pub fn context(
         .angles = &session.angles,
         .actors = actors,
         .actor_slots = session.actor_slots,
+        .slot_order = .init(&session.made_actors, session.objects.entries.len),
         .targets = session.targets,
         .player = playerSubject(session),
         .visibility = &session.enemy_visibility,
@@ -200,9 +201,9 @@ pub fn run(
 
     if (phase == .tick and source >= session.objects.entries.len) {
         ctx.contact_residue = &session.player.contact_residue;
-        ctx.contact_successor_present = false;
-
-        ctx.contact_successor_present = dynamic.nextActor(session, session.made_actors.after(source)) != null;
+        ctx.contact_successor_present = dynamic.nextActor(session, session.made_actors.after(
+            source,
+        )) != null;
     }
 
     const target = if (session.targets[source]) |*value| value else return false;
@@ -217,7 +218,10 @@ pub fn run(
 
     const removed = try execute(phase, target, actor, &ctx);
 
-    if (phase == .tick and !removed) actor.flags = bits.with(actor.flags, .{ .updated = true, .changed = true });
+    if (phase == .tick and !removed) actor.flags = bits.with(
+        actor.flags,
+        .{ .updated = true, .changed = true },
+    );
 
     session.targets[source] = target.*;
     session.actor_slots[source] = actor.*;
@@ -476,7 +480,11 @@ pub fn tick(
                         session.player.position,
                     );
 
-                    session.actor_slots[index].?.flags = bits.with(session.actor_slots[index].?.flags, .{ .updated = true, .changed = true });
+                    session.actor_slots[index].?.flags = bits.with(
+                        session.actor_slots[index].?.flags,
+                        .{ .updated = true, .changed = true },
+                    );
+
                     session.syncActor(index);
                 }
 
@@ -733,6 +741,7 @@ pub fn appendActor(session: anytype, actor: Actor, pickup: ?inventory.Pickup) !u
 
     session.splash_slots[index] = null;
     session.projectile_slots[index] = null;
+
     session.syncActor(index);
 
     return index;

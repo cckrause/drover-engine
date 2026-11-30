@@ -19,6 +19,7 @@ const player_module = @import("player_module.zig");
 const projectile_save = @import("projectile.zig");
 const stream = @import("stream.zig");
 const Actor = @import("../render/objects.zig").Actor;
+const actor_slots = @import("../render/actor_slots.zig");
 const player_source = @import("../player/shooting.zig").local_player;
 const object_numbers = @import("../render/object_numbers.zig");
 const bits = @import("../util/bits.zig");
@@ -318,6 +319,10 @@ fn readActors(
 ) !void {
     try reader.marker(0x42746341, 1, 0);
 
+    // Every actor slot and the player; checked before the current actors go.
+    const count = try reader.integer(u32);
+    if (count == 0 or count > actor_slots.capacity + 1) return error.InvalidSavedActorCount;
+
     const a = session.arena.allocator();
     const old_order = try orderedActors(session, scratch, true);
 
@@ -338,6 +343,7 @@ fn readActors(
 
     session.actor_links.player = .{};
     session.clearMadeActorSlots();
+
     session.actors = session.actor_storage[0..0];
     session.next_actor_id = 0;
     session.next_actor_order = 1;
@@ -345,9 +351,6 @@ fn readActors(
     session.corpse_pool = .{};
     session.corpse_sources = @splat(null);
     session.player_actor.logic_id = 0;
-
-    const count = try reader.integer(u32);
-    if (count == 0 or count > 1048576) return error.InvalidSavedActorCount;
 
     var loaded: std.ArrayList(usize) = .empty;
     var has_player = false;
@@ -452,7 +455,11 @@ fn restoreActor(
         _ = session.allocateActorId();
         actor.birth_order = session.next_actor_order;
         session.next_actor_order += 1;
-        actor.secondary_flags = bits.with(actor.secondary_flags, .{ .player = true, .takes_hits = true });
+        actor.secondary_flags = bits.with(
+            actor.secondary_flags,
+            .{ .player = true, .takes_hits = true },
+        );
+
         session.player_actor = actor;
         source = player_source;
         session.player.position = actor.position;

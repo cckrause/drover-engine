@@ -1,6 +1,6 @@
 //! Target-sized accounting for resource and movie budgets, sound state,
-//! decoder storage and frame buffers.
-//! TODO: Account for actor, queue, cache and workspace capacities.
+//! decoder storage, frame buffers and level session actor and queue storage.
+//! TODO: Account for cache capacities.
 //! TODO: Reserve and enforce resource and movie input budgets separately.
 
 const std = @import("std");
@@ -9,8 +9,8 @@ const sound = @import("../audio/engine.zig");
 const message_store = @import("../network/message_store.zig");
 const router = @import("../network/router.zig");
 const MemoryBudget = @import("../platform/MemoryBudget.zig");
-const world = @import("../render/backends/software/world.zig");
 const actor_slots = @import("../render/actor_slots.zig");
+const world = @import("../render/backends/software/world.zig");
 const session_queues = @import("../render/session_queues.zig");
 const inf = @import("../script/inf.zig");
 const pcm = @import("../video/audio.zig");
@@ -45,7 +45,8 @@ pub const router_storage_bytes: u64 = message_store.MessageStore.storageBytes(
 
 pub const known_storage_bytes: u64 = limits.current.resource_bytes + resource_handles_bytes +
     limits.current.movie_input_bytes + sound_state_bytes + movie_audio_bytes +
-    movie_decoder_bytes + framebuffer_bytes + software_frame_bytes;
+    movie_decoder_bytes + framebuffer_bytes + software_frame_bytes +
+    2 * (session_queue_bytes + session_actor_bytes);
 
 pub const reservation_bytes: u64 = MemoryBudget.reservationSize(limits.heap_bytes) catch
     @compileError("Memory profile reservation exceeds the target address space");

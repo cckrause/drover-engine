@@ -36,10 +36,12 @@ pub const bullet_marks = @typeInfo(@FieldType(ImpactState, "marks")).array.len;
 
 /// TODO: Nothing in the original or the data limits blood, sparks, smoke,
 /// fragments, bubbles, shots in flight, thrown items left lying around or
-/// items dropped in network games. This is the most the test suite has in
-/// use at once (the weapon pellet impact test), counting slots of removed
-/// actors that wait for the next frame. Check it against custom maps too.
-pub const unlimited_actors = 229;
+/// items dropped in network games. The most the test suite has in use at
+/// once is 229 (the weapon pellet impact test), counting slots of removed
+/// actors that wait for the next frame. Twice that leaves room for fights
+/// busier than any test, like the session queues. Check it against custom
+/// maps too.
+pub const unlimited_actors = 2 * 229;
 
 /// Every per-actor array a session keeps, all indexed by slot. Lives inside
 /// the session, which stays at one address for its whole life.
@@ -129,6 +131,48 @@ pub const Made = struct {
     }
 };
 
+/// Walks slots in the order their actors were made: the level's own objects
+/// by slot, then actors made during play. Actors made after the walk starts
+/// are left out, like a loop over the slots there were when it began.
+pub const Order = struct {
+    made: ?*const Made,
+    level_count: usize,
+    next_level: usize = 0,
+    cursor: ?usize,
+    last: ?usize,
+
+    pub fn init(made: *const Made, level_count: usize) Order {
+        std.debug.assert(level_count <= capacity);
+        std.debug.assert((made.first == null) == (made.last == null));
+
+        return .{
+            .made = made,
+            .level_count = level_count,
+            .cursor = made.first,
+            .last = made.last,
+        };
+    }
+
+    /// Slots 0 up to `count` by number, for actor lists with no made order.
+    pub fn byNumber(count: usize) Order {
+        return .{ .made = null, .level_count = count, .cursor = null, .last = null };
+    }
+
+    pub fn next(self: *Order) ?usize {
+        if (self.next_level < self.level_count) {
+            self.next_level += 1;
+
+            return self.next_level - 1;
+        }
+
+        const slot = self.cursor orelse return null;
+
+        self.cursor = if (slot == self.last) null else self.made.?.after(slot);
+
+        return slot;
+    }
+};
+
 test "freed slots come back last-freed first and keep the made order" {
     var made: Made = .{};
 
@@ -169,4 +213,30 @@ test "releasing the only slot empties the made order" {
     try std.testing.expectEqual(@as(?usize, null), made.first);
     try std.testing.expectEqual(@as(?usize, null), made.last);
     try std.testing.expectEqual(@as(usize, 1), made.free_count);
+}
+
+test "walking slots gives level slots by number, then made order, and leaves out later actors" {
+    var made: Made = .{};
+
+    for ([_]usize{ 4, 5, 6 }) |slot| made.append(slot);
+
+    made.release(4);
+    made.append(made.takeFree().?);
+
+    var walk = Order.init(&made, 3);
+
+    made.append(7);
+
+    var order: [8]usize = undefined;
+    var count: usize = 0;
+
+    while (walk.next()) |slot| : (count += 1) order[count] = slot;
+
+    try std.testing.expectEqualSlices(usize, &.{ 0, 1, 2, 5, 6, 4 }, order[0..count]);
+
+    var numbered = Order.byNumber(2);
+
+    try std.testing.expectEqual(@as(?usize, 0), numbered.next());
+    try std.testing.expectEqual(@as(?usize, 1), numbered.next());
+    try std.testing.expectEqual(@as(?usize, null), numbered.next());
 }

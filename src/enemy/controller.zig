@@ -18,12 +18,13 @@ const audio = @import("../audio/runtime.zig");
 const collision = @import("../player/collision.zig");
 const shooting = @import("../player/shooting.zig");
 const weapon = @import("../player/weapon.zig");
+const bits = @import("../util/bits.zig");
 const ballistics = @import("ballistics.zig");
 const lifecycle = @import("lifecycle.zig");
 const perception = @import("perception.zig");
 const physics = @import("physics.zig");
-const bits = @import("../util/bits.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const SlotOrder = @import("../render/actor_slots.zig").Order;
 pub const Subject = perception.Subject;
 
 pub const TargetId = union(enum) { player, actor: usize };
@@ -145,6 +146,8 @@ pub const Context = struct {
     actors: collision.Actors,
     targets: []?@import("../player/target.zig").Target = &.{},
     actor_slots: []?Actor = &.{},
+    /// The order `actor_slots` were made in; slot numbers alone are not.
+    slot_order: ?SlotOrder = null,
     player: ?Subject,
     visibility: *occlusion.Cache,
     random: *u32,
@@ -1246,9 +1249,10 @@ fn sense(target: anytype, actor: *Actor, ctx: *Context) !void {
             };
         } else {
             const count = if (ctx.actor_slots.len != 0) ctx.actor_slots.len else ctx.actors.all().len;
-            var i: usize = 0;
+            var order = if (ctx.actor_slots.len != 0) ctx.slot_order orelse SlotOrder.byNumber(count) else SlotOrder.byNumber(count);
 
-            while (i < count) : (i += 1) {
+            for (0..count) |_| {
+                const i = order.next() orelse break;
                 const other = if (ctx.actor_slots.len != 0) blk: {
                     if (ctx.actors.source_to_entry) |indices| if (indices[i] == null) continue;
                     break :blk ctx.actor_slots[i] orelse continue;

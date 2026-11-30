@@ -5,9 +5,9 @@
 //! object.
 
 const std = @import("std");
-const level_flags = @import("../assets/level.zig");
 
 const lab = @import("../assets/lab.zig");
+const level_flags = @import("../assets/level.zig");
 const Item = @import("../assets/item.zig").Item;
 const Object = @import("../assets/level.zig").Object;
 const Actor = @import("../render/objects.zig").Actor;
@@ -121,6 +121,8 @@ fn spawnWith(session: anytype, name: []const u8, place: lifecycle.Placement, giv
             return error.NetworkActorConstructorNotPorted;
     }
 
+    var sanchez_site: ?usize = null;
+
     if (item) |value| {
         if (std.ascii.eqlIgnoreCase(value.function, "Gen_New")) {
             try registerConstructor(session, value);
@@ -183,6 +185,9 @@ fn spawnWith(session: anytype, name: []const u8, place: lifecycle.Placement, giv
 
             @memcpy(sites[0..old.len], old);
 
+            // Freed slots are handed out first, so the real slot is filled in
+            // once the actor is made. Without an actor the old stand-in, the
+            // slot count, stays.
             sites[old.len] = .{
                 .source = session.actor_slots.len,
                 .position = place.position,
@@ -190,6 +195,7 @@ fn spawnWith(session: anytype, name: []const u8, place: lifecycle.Placement, giv
             };
 
             session.sanchez_sites = sites;
+            sanchez_site = old.len;
 
             for (session.targets) |entry| if (entry) |existing| if (existing.sanchez) {
                 _ = session.allocateActorId();
@@ -273,6 +279,8 @@ fn spawnWith(session: anytype, name: []const u8, place: lifecycle.Placement, giv
 
     const source = try session_module.appendActor(session, actor, pickup);
 
+    if (sanchez_site) |site| session.sanchez_sites.?[site].source = source;
+
     if (@hasField(
         @TypeOf(session.*),
         "actor_numbers",
@@ -319,7 +327,12 @@ fn registerConstructor(session: anytype, definition: *const Item) !void {
     if (session.active_audio) |sound| try session.sound_ledger.bind(sound);
 }
 
-fn descriptor(session: anytype, name: []const u8, place: lifecycle.Placement, flags: level_flags.ObjectFlags) Object {
+fn descriptor(
+    session: anytype,
+    name: []const u8,
+    place: lifecycle.Placement,
+    flags: level_flags.ObjectFlags,
+) Object {
     return .{
         .name = name,
         .id = 0,
