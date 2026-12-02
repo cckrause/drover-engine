@@ -125,6 +125,8 @@ test {
     _ = @import("render/network_actors.zig");
     _ = @import("render/texture_animation.zig");
     _ = @import("render/actor_links.zig");
+    _ = @import("render/actor_slots.zig");
+    _ = @import("render/actor_slots_test.zig");
     _ = @import("render/objects.zig");
     _ = @import("render/first_view_test.zig");
     _ = @import("render/toilet_test.zig");
