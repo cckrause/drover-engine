@@ -36,6 +36,7 @@ test "portable lamp commits input oil HUD lighting and restart state" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         io,
         path,
         archive,

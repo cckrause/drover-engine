@@ -142,6 +142,7 @@ test "live collision dispatch wakes every enemy wrapper and preserves Sanchez ga
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,
@@ -229,6 +230,7 @@ test "player noise preserves radii recipient masks and synchronous order" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,
@@ -372,6 +374,7 @@ test "live Hideout session schedules enemies and completes death playback" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,
@@ -467,6 +470,7 @@ test "left turn and strafe then walk toward Hideout road enemy keeps alerts live
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,
@@ -571,6 +575,7 @@ test "map scenery and pickups receive sector removal before appended actors" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,
@@ -666,6 +671,7 @@ test "corpse construction follows independent outer resource after restore" {
         const session = try Session.open(
             a,
             @import("../render/test_workspace.zig").get(),
+            @import("../render/test_workspace.zig").scratch(),
             std.testing.io,
             path,
             archive,

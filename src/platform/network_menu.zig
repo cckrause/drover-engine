@@ -385,10 +385,12 @@ pub fn runJoin(
     var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
     defer cursor.deinit();
     var shared = dialog.Shared{};
-    var sessions = try enet_driver.listSessions(a, @import("../network/driver.zig").port, 1000);
-    defer a.free(sessions);
-    var names = try a.alloc([]const u8, sessions.len);
-    defer a.free(names);
+    // The listed games and their names live here for the whole menu; a
+    // refresh fills them again in place.
+    var listed: [enet_driver.max_listed_sessions]enet_driver.SessionInfo = undefined;
+    var listed_names: [enet_driver.max_listed_sessions][]const u8 = undefined;
+    const sessions = try enet_driver.listSessions(&listed, @import("../network/driver.zig").port, 1000);
+    const names = listed_names[0..sessions.len];
 
     for (sessions, names) |*session, *name| name.* = session.sessionName();
 
@@ -442,24 +444,17 @@ pub fn runJoin(
         if (page.rescan) {
             page.rescan = false;
 
+            // Nothing draws between filling the list and handing it over.
             const fresh = try enet_driver.listSessions(
-                a,
+                &listed,
                 @import("../network/driver.zig").port,
                 1000,
             );
-
-            errdefer a.free(fresh);
-            const fresh_names = try a.alloc([]const u8, fresh.len);
-            errdefer a.free(fresh_names);
+            const fresh_names = listed_names[0..fresh.len];
 
             for (fresh, fresh_names) |*session, *name| name.* = session.sessionName();
 
             try page.updateSessions(&screen, fresh_names);
-            a.free(names);
-            a.free(sessions);
-
-            sessions = fresh;
-            names = fresh_names;
 
             continue;
         }
@@ -469,9 +464,12 @@ pub fn runJoin(
         if (!screen.running) break;
     }
 
+    // The page only picks from the names it was last given.
+    std.debug.assert(screen.result != 1 or page.selected < page.sessions.len);
+
     const selected = if (screen.result == 1) JoinSelection{
-        .name = sessions[page.selected].name,
-        .host = sessions[page.selected].host,
+        .name = listed[page.selected].name,
+        .host = listed[page.selected].host,
         .password = page.password,
     } else null;
 

@@ -191,6 +191,7 @@ test "Town and Train missions load actors and advance at every difficulty" {
         ).Session.open(
             allocator,
             @import("../render/test_workspace.zig").get(),
+            @import("../render/test_workspace.zig").scratch(),
             std.testing.io,
             path,
             archive,

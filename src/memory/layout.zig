@@ -1,5 +1,6 @@
 //! Target-sized accounting for resource and movie budgets, sound state,
-//! decoder storage, frame buffers and level session actor and queue storage.
+//! decoder storage, frame buffers, the scratch memory and level session actor
+//! and queue storage.
 //! TODO: Account for cache capacities.
 //! TODO: Reserve and enforce resource and movie input budgets separately.
 
@@ -16,6 +17,7 @@ const inf = @import("../script/inf.zig");
 const pcm = @import("../video/audio.zig");
 const movie_audio = @import("../video/audio_stream.zig");
 const codec = @import("../video/smush_codec.zig");
+const save_session = @import("../save/session.zig");
 const limits = @import("limits.zig");
 
 // Native master pointers grow with the target ABI; encoded asset data does not.
@@ -23,10 +25,16 @@ pub const resource_handles_bytes: u64 = limits.current.resource_handles * @as(u6
 pub const sound_state_bytes: u64 = @sizeOf(sound.Engine);
 pub const movie_audio_bytes: u64 = @sizeOf(movie_audio.Stream) + @sizeOf(pcm.Decoder);
 pub const movie_decoder_bytes: u64 = @sizeOf(codec.Decoder) + 3 * 640 * 480;
-pub const framebuffer_bytes: u64 = 640 * 480;
+// The window picture and the copy of the game a menu shows behind it, both
+// reserved once in main.
+pub const framebuffer_bytes: u64 = 2 * 640 * 480;
 // The software renderer's frame storage, reserved once in main, sized for a
 // 640-wide view and the largest shipped level.
 pub const software_frame_bytes: u64 = @sizeOf(world.Workspace);
+
+// The one scratch memory, reserved once in main and lent to each level.
+// Saving and loading are its biggest users.
+pub const scratch_bytes: u64 = save_session.scratch_bytes;
 
 // Queues each level session holds from frame to frame, allocated with the
 // session; two sessions overlap while a level changes.
@@ -45,7 +53,7 @@ pub const router_storage_bytes: u64 = message_store.MessageStore.storageBytes(
 
 pub const known_storage_bytes: u64 = limits.current.resource_bytes + resource_handles_bytes +
     limits.current.movie_input_bytes + sound_state_bytes + movie_audio_bytes +
-    movie_decoder_bytes + framebuffer_bytes + software_frame_bytes +
+    movie_decoder_bytes + framebuffer_bytes + software_frame_bytes + scratch_bytes +
     2 * (session_queue_bytes + session_actor_bytes);
 
 pub const reservation_bytes: u64 = MemoryBudget.reservationSize(limits.heap_bytes) catch

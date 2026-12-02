@@ -33,6 +33,7 @@ fn liveSaveRoundTrip(
     const old = try Session.openWithState(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         io,
         mounts.path(),
         mounts.system(),
@@ -150,6 +151,7 @@ fn liveSaveRoundTrip(
     const fresh = try Session.openForRestore(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         io,
         mounts.path(),
         mounts.system(),
@@ -314,6 +316,7 @@ test "campaign opens all nine levels across both discs" {
                 Session.openWithCampaignState(
                     a,
                     @import("../render/test_workspace.zig").get(),
+                    @import("../render/test_workspace.zig").scratch(),
                     io,
                     mounts.path(),
                     mounts.system(),
@@ -326,6 +329,7 @@ test "campaign opens all nine levels across both discs" {
                 Session.openWithState(
                     a,
                     @import("../render/test_workspace.zig").get(),
+                    @import("../render/test_workspace.zig").scratch(),
                     io,
                     mounts.path(),
                     mounts.system(),

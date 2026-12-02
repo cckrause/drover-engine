@@ -259,6 +259,7 @@ test "NaN blood contact survives delivery and is removed on next live frame" {
     ).Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,

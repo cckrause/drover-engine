@@ -88,6 +88,7 @@ test "player sector changes switch palettes as the reference relinks do" {
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         io,
         path,
         archive,

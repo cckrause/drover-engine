@@ -264,6 +264,7 @@ test "enemy rays preserve nested noise83 state and RNG while actors are added" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,
@@ -515,6 +516,7 @@ test "alternating player and enemy pellets share the shared random stream" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,

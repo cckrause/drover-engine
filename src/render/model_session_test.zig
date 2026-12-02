@@ -51,6 +51,7 @@ test "3DO real Hideout dynamite and Town knife render and collect through moveme
         const session = try Session.open(
             a,
             @import("test_workspace.zig").get(),
+            @import("test_workspace.zig").scratch(),
             io,
             path,
             archive,

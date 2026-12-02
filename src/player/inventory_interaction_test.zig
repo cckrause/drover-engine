@@ -114,6 +114,7 @@ test "inventory selection health use and drops match player/ execution" {
             const live = try Session.open(
                 a,
                 @import("../render/test_workspace.zig").get(),
+                @import("../render/test_workspace.zig").scratch(),
                 std.testing.io,
                 "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
                 archives[2],

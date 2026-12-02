@@ -103,6 +103,7 @@ test "Hideout secret discovery updates the live HUD once and retains primary fla
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,

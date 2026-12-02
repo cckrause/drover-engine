@@ -10,6 +10,7 @@ const GameType = @import("game_type.zig").GameType;
 
 test {
     _ = @import("memory/layout.zig");
+    _ = @import("memory/Scratch.zig");
     _ = @import("actor_flags.zig");
     _ = @import("util/bits.zig");
     _ = @import("util/fixed_list.zig");

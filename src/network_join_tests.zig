@@ -283,6 +283,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     const host_level_open = Session.open(
         a,
         @import("render/test_workspace.zig").get(),
+        @import("render/test_workspace.zig").scratch(),
         testing.io,
         path,
         system,
@@ -379,6 +380,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     const join_level = try Session.open(
         a,
         @import("render/test_workspace.zig").get(),
+        @import("render/test_workspace.zig").scratch(),
         testing.io,
         path,
         system,

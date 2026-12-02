@@ -856,6 +856,7 @@ test "generator sound allocation and driver failure match the reference" {
     ).Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,

@@ -158,6 +158,7 @@ test "session drains older WAX selections before queued enemy damage" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,

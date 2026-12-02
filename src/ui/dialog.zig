@@ -1093,8 +1093,14 @@ pub const Value = struct {
     }
 };
 
+/// The longest text `wrap` takes, set by the original's 200-byte buffer.
+pub const max_wrapped_text = 198;
+/// Each line `wrap` makes ends before a space it replaced, so a text breaks
+/// into at most this many lines.
+const max_wrapped_lines = max_wrapped_text / 2 + 1;
+
 pub fn wrap(font: *const Font, text: []u8, room: i32) !usize {
-    if (text.len >= 199) return error.WrappedLineTooLong;
+    if (text.len > max_wrapped_text) return error.WrappedLineTooLong;
 
     var measured = try font.width(text);
     if (measured <= room) return 1;
@@ -1179,6 +1185,9 @@ fn keyTable(comptime hex: *const [256]u8) [128]u8 {
     return table;
 }
 
+/// Replaces line `index` with the lines it wraps into. The new lines belong
+/// to `lines`; the text being wrapped is copied to the stack, which is
+/// enough because `wrap` refuses longer text.
 fn wrapInPlace(
     a: std.mem.Allocator,
     font: *const Font,
@@ -1187,41 +1196,47 @@ fn wrapInPlace(
     room: i32,
 ) !void {
     const line = lines.items.items[index];
-    const text = try a.dupe(u8, line[1..]);
-    defer a.free(text);
+
+    std.debug.assert(line.len >= 1);
+
+    if (line.len - 1 > max_wrapped_text) return error.WrappedLineTooLong;
+
+    var copy: [max_wrapped_text]u8 = undefined;
+    const text = copy[0 .. line.len - 1];
+
+    @memcpy(text, line[1..]);
     const count = try wrap(font, text, room);
     if (count < 2) return;
 
-    var parts: std.ArrayList([]const u8) = .empty;
-    defer parts.deinit(a);
+    std.debug.assert(count <= max_wrapped_lines);
+
+    // Part `made_count` of the text goes to place `at` among the new lines.
+    var made: [max_wrapped_lines][]u8 = undefined;
+    var made_count: usize = 0;
+    errdefer for (0..made_count) |part| a.free(made[placeOf(lines, count, part)]);
     var rest: []const u8 = text;
 
-    for (0..count) |_| {
+    while (made_count < count) : (made_count += 1) {
         const part = std.mem.sliceTo(rest, 0);
-        try parts.append(a, part);
+        const piece = try a.alloc(u8, part.len + 1);
+
+        piece[0] = line[0];
+        @memcpy(piece[1..], part);
+        made[placeOf(lines, count, made_count)] = piece;
         rest = if (part.len < rest.len) rest[part.len + 1 ..] else rest[rest.len..];
     }
 
-    const letter = line[0];
-    var made: std.ArrayList([]u8) = .empty;
-    defer made.deinit(a);
-    errdefer for (made.items) |piece| a.free(piece);
-
-    for (0..count) |i| {
-        const which = if (lines.bottom_up) count - 1 - i else i;
-        const piece = try a.alloc(u8, parts.items[which].len + 1);
-        errdefer a.free(piece);
-
-        piece[0] = letter;
-        @memcpy(piece[1..], parts.items[which]);
-        try made.append(a, piece);
-    }
-
-    try lines.items.insertSlice(a, index + 1, made.items[1..]);
+    try lines.items.insertSlice(a, index + 1, made[1..count]);
     a.free(line);
 
-    lines.items.items[index] = made.items[0];
-    made.clearRetainingCapacity();
+    lines.items.items[index] = made[0];
+}
+
+/// Where part `part` of a line wrapped into `count` lines goes.
+fn placeOf(lines: *const Lines, count: usize, part: usize) usize {
+    std.debug.assert(part < count);
+
+    return if (lines.bottom_up) count - 1 - part else part;
 }
 
 fn drawWidget(screen: draw.Surface, widget: *Widget, display: *const [256]u32) !void {

@@ -575,6 +575,11 @@ pub const Objects = struct {
     }
 };
 
+/// Reads a level's tokens. A text level is first turned into tokens in the
+/// level's own storage, and they stay for the whole level: the names read
+/// from them (level, music, textures, sounds, objects) point into them.
+/// Dropping them after reading means copying those names out first, which
+/// belongs with loading resources in pieces.
 const Tokens = struct {
     bytes: []const u8,
     cursor: usize = 8,

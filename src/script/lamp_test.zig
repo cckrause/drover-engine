@@ -97,6 +97,7 @@ test "shootable lamps retain callback order playback and fragments added on the 
         const session = try Session.open(
             a,
             @import("../render/test_workspace.zig").get(),
+            @import("../render/test_workspace.zig").scratch(),
             std.testing.io,
             path,
             system,
