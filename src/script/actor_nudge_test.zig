@@ -85,6 +85,7 @@ test "actor use rays preserve filters bounds and recipient ordering" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,

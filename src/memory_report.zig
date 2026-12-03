@@ -13,6 +13,7 @@ pub fn main() void {
             "resource budget: {d} bytes; handles: {d} ({d} target bytes)\n" ++
             "movie input budget: {d} bytes; sound instances: {d}; voices: {d}\n" ++
             "software frame storage: {d} bytes\n" ++
+            "scratch memory: {d} bytes, shared by every level\n" ++
             "session queue storage: {d} bytes per level session\n" ++
             "actor slots: {d} (level {d}, corpses {d}, bullet marks {d}, no limit {d}), {d} bytes per level session\n" ++
             "network router storage: {d} bytes per game\n" ++
@@ -38,6 +39,7 @@ pub fn main() void {
             limits.current.sound_instances,
             limits.current.sound_voices,
             layout.software_frame_bytes,
+            layout.scratch_bytes,
             layout.session_queue_bytes,
             actor_slots.capacity,
             actor_slots.level_actors,

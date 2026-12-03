@@ -57,6 +57,7 @@ test "campaign movie completion and cancellation gate the reference first level"
                 Session.open(
                     allocator,
                     @import("../render/test_workspace.zig").get(),
+                    @import("../render/test_workspace.zig").scratch(),
                     std.testing.io,
                     "missing/OUTLAWS.LAB",
                     archive,

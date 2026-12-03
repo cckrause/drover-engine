@@ -222,6 +222,7 @@ test "automap live Session combines explored walls weapon HUD and secret text li
     ).Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         data_path,
         system,

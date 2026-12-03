@@ -272,6 +272,7 @@ test "Hideout pistol routes ray hit through queued enemy damage" {
     ).Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,

@@ -19,6 +19,8 @@ const build_options = @import("build_options");
 
 const audio_runtime = @import("audio/runtime.zig");
 const memory_limits = @import("memory/limits.zig");
+const memory_layout = @import("memory/layout.zig");
+const Scratch = @import("memory/Scratch.zig");
 const MemoryBudget = @import("platform/MemoryBudget.zig");
 const asset_installer = @import("platform/asset_installer.zig");
 const audio_platform = @import("platform/audio.zig");
@@ -224,6 +226,10 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
     const pixels = try init.gpa.alloc(u8, menu.width * menu.height);
     defer init.gpa.free(pixels);
+    // The picture a menu shows behind it, reserved once here. A save runs
+    // while it is in use, so it cannot come from the scratch memory.
+    const behind_menu = try init.gpa.alloc(u8, pixels.len);
+    defer init.gpa.free(behind_menu);
 
     @memset(pixels, 0);
 
@@ -282,6 +288,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
     // Frame drawing storage for every level, reserved once here.
     const render_workspace = try world.Workspace.create(init.gpa);
     defer render_workspace.destroy(init.gpa);
+    // Scratch memory every level lends to saving and loading, reserved once here.
+    const scratch_storage = try init.gpa.alloc(u8, memory_layout.scratch_bytes);
+    defer init.gpa.free(scratch_storage);
+    var scratch_memory = Scratch.init(scratch_storage);
+    const scratch = &scratch_memory;
     var session: ?*Session = null;
     defer if (session) |loaded| loaded.deinit(init.gpa);
 
@@ -307,6 +318,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             session = try Session.openWithState(
                 init.gpa,
                 render_workspace,
+                scratch,
                 init.io,
                 mounts.path(),
                 mounts.system(),
@@ -492,6 +504,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 const next = try Session.openWithCampaignState(
                     init.gpa,
                     render_workspace,
+                    scratch,
                     init.io,
                     mounts.path(),
                     mounts.system(),
@@ -593,8 +606,9 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             menu_requested = false;
             try loaded.prepareMenu(init.gpa, audio);
 
-            const game_pixels = try init.gpa.dupe(u8, pixels);
-            defer init.gpa.free(game_pixels);
+            const game_pixels = behind_menu;
+
+            @memcpy(game_pixels, pixels);
             const game_palette = palette;
             const result = try mission_menu.run(
                 init.gpa,
@@ -743,6 +757,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                 const restored = try restoreGame(
                                     init.gpa,
                                     render_workspace,
+                                    scratch,
                                     init.io,
                                     bytes_in,
                                     &shell,
@@ -903,8 +918,9 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
                 var catalog = try saved_game.Catalog.open(init.gpa, init.io);
                 defer catalog.deinit();
-                const background = try init.gpa.dupe(u8, pixels);
-                defer init.gpa.free(background);
+                const background = behind_menu;
+
+                @memcpy(background, pixels);
                 const choice = try saved_game.run(
                     init.gpa,
                     archive,
@@ -941,6 +957,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                         const restored = try restoreGame(
                             init.gpa,
                             render_workspace,
+                            scratch,
                             init.io,
                             bytes_in,
                             &shell,
@@ -1053,6 +1070,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                     session = try Session.openWithState(
                                         init.gpa,
                                         render_workspace,
+                                        scratch,
                                         init.io,
                                         mounts.path(),
                                         mounts.system(),
@@ -1150,6 +1168,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                 switch (try network_join.run(
                                     init.gpa,
                                     render_workspace,
+                                    scratch,
                                     init.io,
                                     archive,
                                     data_path,
@@ -1272,6 +1291,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 session = try Session.openWithState(
                     init.gpa,
                     render_workspace,
+                    scratch,
                     init.io,
                     mounts.path(),
                     mounts.system(),
@@ -1503,6 +1523,7 @@ fn startRequest(session: *Session) void {
 fn restoreGame(
     a: std.mem.Allocator,
     render_workspace: *world.Workspace,
+    scratch: *Scratch,
     io: std.Io,
     bytes: []const u8,
     shell: *Shell,
@@ -1556,6 +1577,7 @@ fn restoreGame(
     const next = try Session.openForRestore(
         a,
         render_workspace,
+        scratch,
         io,
         mounts.path(),
         mounts.system(),

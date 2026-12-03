@@ -91,6 +91,7 @@ test "Hideout's object numbers follow the reference load order" {
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,

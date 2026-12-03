@@ -15,6 +15,7 @@ const enet_driver = @import("enet_driver.zig");
 const mission = @import("mission.zig");
 const sdl = @import("sdl.zig");
 const Session = @import("../render/session.zig").Session;
+const Scratch = @import("../memory/Scratch.zig");
 const world = @import("../render/backends/software/world.zig");
 const Runtime = @import("../audio/runtime.zig").Runtime;
 const Device = @import("audio.zig").Device;
@@ -76,6 +77,7 @@ const Window = struct {
 pub fn run(
     a: std.mem.Allocator,
     render_workspace: *world.Workspace,
+    scratch: *Scratch,
     io: std.Io,
     archive: lab.Archive,
     data_path: []const u8,
@@ -121,6 +123,7 @@ pub fn run(
     return joinGame(
         a,
         render_workspace,
+        scratch,
         io,
         archive,
         data_path,
@@ -141,6 +144,7 @@ pub fn run(
 fn joinGame(
     a: std.mem.Allocator,
     render_workspace: *world.Workspace,
+    scratch: *Scratch,
     io: std.Io,
     archive: lab.Archive,
     data_path: []const u8,
@@ -188,12 +192,13 @@ fn joinGame(
 
     while (try startup.joinPass(a, io, data_path, archive, &host.keys) != .story) c.SDL_Delay(1);
 
-    return openLevel(a, render_workspace, io, mounts, audio, startup, host, persistent);
+    return openLevel(a, render_workspace, scratch, io, mounts, audio, startup, host, persistent);
 }
 
 fn openLevel(
     a: std.mem.Allocator,
     render_workspace: *world.Workspace,
+    scratch: *Scratch,
     io: std.Io,
     mounts: *mission.Mounts,
     audio: *Runtime,
@@ -214,6 +219,7 @@ fn openLevel(
     const session = try Session.openWithState(
         a,
         render_workspace,
+        scratch,
         io,
         mounts.path(),
         mounts.system(),

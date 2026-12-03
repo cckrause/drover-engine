@@ -98,6 +98,7 @@ test "Hideout fall damage commits health audio HUD and lethal continuation" {
         const session = try Session.open(
             a,
             @import("../render/test_workspace.zig").get(),
+            @import("../render/test_workspace.zig").scratch(),
             io,
             data_path,
             system,

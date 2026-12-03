@@ -74,6 +74,7 @@ test "Hideout activation ray matches 320 reference traces" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
         archive,
@@ -143,6 +144,7 @@ test "Hideout nudge opens TOOLSEC through the live INF task" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,
@@ -216,6 +218,7 @@ test "Hideout automatic swinging door opens and closes through queued messages" 
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,
@@ -291,6 +294,7 @@ test "Hideout INF selected keys retain success and failure sound requests" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,
@@ -360,6 +364,7 @@ test "Train starting room door and first moving-ground gap work with audio" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,
@@ -470,6 +475,7 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,

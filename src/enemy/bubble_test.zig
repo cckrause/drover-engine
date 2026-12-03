@@ -232,6 +232,7 @@ test "Hideout underwater bubbles grow live actor lists and preserve saved-next s
     ).Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,

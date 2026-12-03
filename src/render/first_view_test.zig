@@ -73,6 +73,7 @@ test "all three campaign difficulties retain the full-viewport world rendering r
         const session = try Session.open(
             a,
             @import("test_workspace.zig").get(),
+            @import("test_workspace.zig").scratch(),
             io,
             data_path,
             system,
@@ -168,6 +169,7 @@ test "campaign HUD and weapon use the reference viewport and independently rende
         const session = try Session.open(
             a,
             @import("test_workspace.zig").get(),
+            @import("test_workspace.zig").scratch(),
             std.testing.io,
             data_path,
             system,
@@ -231,6 +233,7 @@ test "cleared slope flags retain renderer pointers and prepared wall caches" {
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         data_path,
         system,
@@ -347,6 +350,7 @@ test "Hideout wall texture messages execute independent ATX instances" {
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         data_path,
         system,
@@ -447,6 +451,7 @@ test "player input advances the loaded level and updates the software camera" {
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         data_path,
         system,
@@ -510,6 +515,7 @@ test "walking past adjoining Hideout sectors keeps collision and rendering activ
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         data_path,
         system,
@@ -564,6 +570,7 @@ test "backward walking and left strafing reveal animated decorations after turni
         const session = try Session.open(
             a,
             @import("test_workspace.zig").get(),
+            @import("test_workspace.zig").scratch(),
             std.testing.io,
             data_path,
             system,

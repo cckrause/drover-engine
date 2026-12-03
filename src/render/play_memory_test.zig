@@ -43,6 +43,7 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         io,
         data_path,
         system,
@@ -127,7 +128,7 @@ test "memory budget: Hideout hands blood's actor slots out again instead of taki
 
     _ = try startup.levelForDiagnostics();
 
-    const session = try Session.open(a, @import("test_workspace.zig").get(), io, data_path, system, &startup);
+    const session = try Session.open(a, @import("test_workspace.zig").get(), @import("test_workspace.zig").scratch(), io, data_path, system, &startup);
     defer session.deinit(a);
 
     const slots_before = session.actor_slots.ptr;

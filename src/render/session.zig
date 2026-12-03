@@ -34,6 +34,7 @@ const enemy_lifecycle = @import("../enemy/lifecycle.zig");
 const sanchez = @import("../enemy/sanchez.zig");
 const enemy_session = @import("../enemy/session.zig");
 const title = @import("../game/title.zig");
+const Scratch = @import("../memory/Scratch.zig");
 const network_database = @import("../network/database.zig");
 const network_dead_reckoning = @import("../network/dead_reckoning.zig");
 const network_message = @import("../network/message.zig");
@@ -162,6 +163,9 @@ pub const Session = struct {
     /// Borrowed from whoever opened the session; it outlives the session.
     /// The main and scope views share it, drawn one after the other.
     render_workspace: *world.Workspace,
+    /// Borrowed like the frame drawing storage; saving and loading lend it
+    /// out for as long as they run.
+    scratch: *Scratch,
     scope_pixels: []u8,
     frame_seconds: f32,
     actor_time: u32,
@@ -375,12 +379,13 @@ pub const Session = struct {
     pub fn open(
         allocator: std.mem.Allocator,
         render_workspace: *world.Workspace,
+        scratch: *Scratch,
         io: std.Io,
         data_path: []const u8,
         system: lab.Archive,
         startup: *campaign.Startup,
     ) !*Session {
-        return openWithState(allocator, render_workspace, io, data_path, system, startup, 0, .{});
+        return openWithState(allocator, render_workspace, scratch, io, data_path, system, startup, 0, .{});
     }
 
     pub fn campaignState(self: *Session, allocator: std.mem.Allocator) !CampaignState {
@@ -424,6 +429,7 @@ pub const Session = struct {
     pub fn openWithCampaignState(
         allocator: std.mem.Allocator,
         render_workspace: *world.Workspace,
+        scratch: *Scratch,
         io: std.Io,
         data_path: []const u8,
         system: lab.Archive,
@@ -435,6 +441,7 @@ pub const Session = struct {
         return openImpl(
             allocator,
             render_workspace,
+            scratch,
             io,
             data_path,
             system,
@@ -503,6 +510,7 @@ pub const Session = struct {
         return openImpl(
             allocator,
             self.render_workspace,
+            self.scratch,
             io,
             data_path,
             system,
@@ -518,6 +526,7 @@ pub const Session = struct {
     pub fn openWithState(
         allocator: std.mem.Allocator,
         render_workspace: *world.Workspace,
+        scratch: *Scratch,
         io: std.Io,
         data_path: []const u8,
         system: lab.Archive,
@@ -528,6 +537,7 @@ pub const Session = struct {
         return openImpl(
             allocator,
             render_workspace,
+            scratch,
             io,
             data_path,
             system,
@@ -543,6 +553,7 @@ pub const Session = struct {
     pub fn openForRestore(
         allocator: std.mem.Allocator,
         render_workspace: *world.Workspace,
+        scratch: *Scratch,
         io: std.Io,
         data_path: []const u8,
         system: lab.Archive,
@@ -553,6 +564,7 @@ pub const Session = struct {
         return openImpl(
             allocator,
             render_workspace,
+            scratch,
             io,
             data_path,
             system,
@@ -2648,6 +2660,7 @@ pub const Session = struct {
     fn openImpl(
         allocator: std.mem.Allocator,
         render_workspace: *world.Workspace,
+        scratch: *Scratch,
         io: std.Io,
         data_path: []const u8,
         system: lab.Archive,
@@ -3111,6 +3124,7 @@ pub const Session = struct {
         @memset(self.scope_pixels, 0);
 
         self.render_workspace = render_workspace;
+        self.scratch = scratch;
         self.view.bottom = 439;
 
         self.view.setParallax(self.level.parallax.x, self.level.parallax.z);
@@ -3200,11 +3214,12 @@ pub const Session = struct {
             @memset(self.loaded_actor_sectors, true);
             try sound_registration.restoreOpen(self, now);
         } else {
-            const every_sector = try allocator.alloc(bool, self.level.sectors.len);
-            defer allocator.free(every_sector);
+            // The level was checked against the drawing storage's sector limit.
+            var every_sector: [world.max_level_sectors]bool = undefined;
+            const sectors = every_sector[0..self.level.sectors.len];
 
-            @memset(every_sector, true);
-            _ = try self.loadActors(every_sector, true);
+            @memset(sectors, true);
+            _ = try self.loadActors(sectors, true);
             try self.loadEnemies(allocator);
             var startup_world: inf_geometry.World = .{
                 .level = &self.level,
@@ -4090,8 +4105,12 @@ pub const Session = struct {
 
     fn loadActorSector(raw: *anyopaque, sector: usize) anyerror!void {
         const self: *Session = @ptrCast(@alignCast(raw));
-        const sectors = try self.allocator.alloc(bool, self.level.sectors.len);
-        defer self.allocator.free(sectors);
+
+        std.debug.assert(sector < self.level.sectors.len);
+
+        // The level was checked against the drawing storage's sector limit.
+        var marked: [world.max_level_sectors]bool = undefined;
+        const sectors = marked[0..self.level.sectors.len];
 
         @memset(sectors, false);
 
@@ -4208,6 +4227,7 @@ test "Death Match host receives a Dry Gulch start from its server" {
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,
@@ -4341,6 +4361,7 @@ test "mission restart restores the current level with retained globals and const
     const old = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,
@@ -4551,6 +4572,7 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
         const old = try Session.openWithState(
             a,
             @import("test_workspace.zig").get(),
+            @import("test_workspace.zig").scratch(),
             io,
             path,
             system,
@@ -4611,6 +4633,7 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
     const fresh = try Session.openWithCampaignState(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         io,
         mounts.path(),
         mounts.system(),
@@ -4709,6 +4732,7 @@ test "bound Train restart registers its missing doubled door sound again" {
     const old = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         io,
         path,
         system,
@@ -4792,6 +4816,7 @@ test "campaign completion admits at SYS drain and retains its final frame" {
         const session = try Session.openWithState(
             a,
             @import("test_workspace.zig").get(),
+            @import("test_workspace.zig").scratch(),
             io,
             path,
             system,
@@ -4841,6 +4866,7 @@ test "SYS drain skips Train LAST_DOOR's TRIGGER and still admits END_LEVEL" {
     const session = try Session.openWithState(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         io,
         path,
         system,
@@ -4881,6 +4907,7 @@ test "INF audio captures pre-player message and post-player task listener phases
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,
@@ -4996,6 +5023,7 @@ test "queued sounds precede handcar admission and retain their captured listener
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,
@@ -5192,6 +5220,7 @@ test "live vertical tasks retain double-mirror wall heights" {
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,
@@ -5358,6 +5387,7 @@ test "live runtime flag clears survive unrelated light tasks" {
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
+        @import("test_workspace.zig").scratch(),
         std.testing.io,
         path,
         system,

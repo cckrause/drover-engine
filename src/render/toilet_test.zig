@@ -39,6 +39,7 @@ test "Hideout toilet seat jumps cross the dry opening and return with audio and 
         const session = try Session.open(
             a,
             @import("test_workspace.zig").get(),
+            @import("test_workspace.zig").scratch(),
             std.testing.io,
             path,
             system,

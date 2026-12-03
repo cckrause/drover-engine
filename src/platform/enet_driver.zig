@@ -697,7 +697,16 @@ pub fn idOf(address: *const Address) ?u32 {
     return if (id == 0) null else id;
 }
 
-pub fn listSessions(allocator: std.mem.Allocator, port: u16, wait_ms: u32) OpenError![]SessionInfo {
+/// The most games one search lists; answers after that are left unread.
+pub const max_listed_sessions = 16;
+
+/// Fills `found` with the games that answer within `wait_ms` and returns
+/// the filled part, which borrows `found`.
+pub fn listSessions(
+    found: *[max_listed_sessions]SessionInfo,
+    port: u16,
+    wait_ms: u32,
+) OpenError![]SessionInfo {
     if (port == std.math.maxInt(u16)) return error.CannotOpen;
 
     try start();
@@ -719,11 +728,10 @@ pub fn listSessions(allocator: std.mem.Allocator, port: u16, wait_ms: u32) OpenE
         _ = c.enet_socket_send(socket, &where, &request, 1);
     }
 
-    var found: std.ArrayList(SessionInfo) = .empty;
-    errdefer found.deinit(allocator);
+    var count: usize = 0;
     const began = c.enet_time_get();
 
-    while (c.enet_time_get() -% began < wait_ms and found.items.len < 16) {
+    while (c.enet_time_get() -% began < wait_ms and count < found.len) {
         var ready: c.enet_uint32 = c.ENET_SOCKET_WAIT_RECEIVE;
         const remain = wait_ms - (c.enet_time_get() -% began);
 
@@ -751,7 +759,7 @@ pub fn listSessions(allocator: std.mem.Allocator, port: u16, wait_ms: u32) OpenE
 
         var duplicate = false;
 
-        for (found.items) |*old| if (std.mem.eql(
+        for (found[0..count]) |*old| if (std.mem.eql(
             u8,
             old.sessionName(),
             info.sessionName(),
@@ -760,10 +768,15 @@ pub fn listSessions(allocator: std.mem.Allocator, port: u16, wait_ms: u32) OpenE
             break;
         };
 
-        if (!duplicate) try found.append(allocator, info);
+        if (duplicate) continue;
+
+        found[count] = info;
+        count += 1;
     }
 
-    return found.toOwnedSlice(allocator);
+    std.debug.assert(count <= found.len);
+
+    return found[0..count];
 }
 
 fn start() OpenError!void {
@@ -960,8 +973,8 @@ test "ListSessions finds an ENet host on local UDP and keeps its versioned name"
     }.run, .{&host});
 
     defer pump.join();
-    const found = try listSessions(testing.allocator, host.port(), 300);
-    defer testing.allocator.free(found);
+    var listed: [max_listed_sessions]SessionInfo = undefined;
+    const found = try listSessions(&listed, host.port(), 300);
 
     try testing.expectEqual(@as(usize, 1), found.len);
     try testing.expectEqualStrings(" (1.1) Dry Gulch", found[0].sessionName());

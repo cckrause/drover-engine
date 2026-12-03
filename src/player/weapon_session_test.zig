@@ -33,6 +33,7 @@ test "Hideout fires and reloads the installed pistol through the production fram
     const session = try Session.open(
         a,
         @import("../render/test_workspace.zig").get(),
+        @import("../render/test_workspace.zig").scratch(),
         std.testing.io,
         path,
         archive,

@@ -59,6 +59,9 @@ pub const Model = struct {
     }
 };
 
+/// How deep actors carrying actors may nest in a saved game.
+pub const max_nesting = 64;
+
 pub const Record = struct {
     id: u32,
     object_id: u32,
@@ -132,7 +135,7 @@ pub const Record = struct {
     }
 
     fn readDepth(reader: *stream.Reader, a: std.mem.Allocator, depth: usize) anyerror!Record {
-        if (depth >= 64) return error.UnsupportedSavedActorNesting;
+        if (depth >= max_nesting) return error.UnsupportedSavedActorNesting;
 
         var value: Record = undefined;
 
