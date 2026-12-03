@@ -22,7 +22,6 @@ const c = sdl.c;
 /// from the start of the file. A save's full body is read only when it is
 /// chosen.
 pub const Catalog = struct {
-    arena: std.heap.ArenaAllocator,
     directory: []const u8,
     slots: [9]native.Slot = @splat(.{}),
     present: [9]bool = @splat(false),
@@ -33,13 +32,13 @@ pub const Catalog = struct {
     /// Largest save file accepted when one is loaded.
     const max_save_bytes = 64 * 1024 * 1024;
 
-    pub fn open(a: std.mem.Allocator, io: std.Io) !Catalog {
-        var result: Catalog = .{ .arena = std.heap.ArenaAllocator.init(a), .directory = undefined };
-        errdefer result.deinit();
-        const arena = result.arena.allocator();
-        const executable_directory = try std.process.executableDirPathAlloc(io, arena);
+    /// Reads every slot's title and thumbnail into `memory`, which holds
+    /// them until the menu's step closes.
+    pub fn open(memory: std.mem.Allocator, io: std.Io) !Catalog {
+        var result: Catalog = .{ .directory = undefined };
+        const executable_directory = try std.process.executableDirPathAlloc(io, memory);
 
-        result.directory = try std.fs.path.join(arena, &.{ executable_directory, "SAVE" });
+        result.directory = try std.fs.path.join(memory, &.{ executable_directory, "SAVE" });
         var header: [header_bytes]u8 = undefined;
 
         for (0..9) |slot| {
@@ -63,7 +62,7 @@ pub const Catalog = struct {
                 continue;
             };
 
-            if (slot_value.thumbnail) |thumbnail| slot_value.thumbnail = try arena.dupe(
+            if (slot_value.thumbnail) |thumbnail| slot_value.thumbnail = try memory.dupe(
                 u8,
                 thumbnail,
             );
@@ -75,17 +74,16 @@ pub const Catalog = struct {
         return result;
     }
 
-    pub fn deinit(self: *Catalog) void {
-        self.arena.deinit();
-    }
-
-    /// Reads the whole save in `slot`; the caller frees it.
-    pub fn read(self: *const Catalog, a: std.mem.Allocator, io: std.Io, slot: usize) ![]u8 {
+    /// Where the save in `slot` is, written into `buffer` so it outlives
+    /// the catalog.
+    pub fn savePath(
+        self: *const Catalog,
+        buffer: *[std.fs.max_path_bytes]u8,
+        slot: usize,
+    ) ![]const u8 {
         if (slot >= 9 or !self.present[slot]) return error.EmptySaveSlot;
-        var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
-        const path = try self.filenameInto(&path_buffer, slot);
 
-        return std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_save_bytes));
+        return self.filenameInto(buffer, slot);
     }
 
     pub fn write(self: *const Catalog, io: std.Io, slot: usize, bytes: []const u8) !void {
@@ -113,6 +111,11 @@ pub const Catalog = struct {
         ) catch error.NameTooLong;
     }
 };
+
+/// Reads the whole save at `path` into `memory`.
+pub fn readSave(memory: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(io, path, memory, .limited(Catalog.max_save_bytes));
+}
 
 pub const Selection = struct { slot: u4, description: [15]u8, thumbnail: ?[]u8 };
 

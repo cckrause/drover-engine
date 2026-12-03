@@ -117,8 +117,11 @@ fn liveSaveRoundTrip(
 
     // A second save of the same level adds nothing to the level's storage.
     const level_storage = old.arena.held;
-    const again = try game.write(
-        a,
+    // As in the game, the save is written in a saving step above the
+    // level, so the level cannot grow while it is written.
+    const saving_step = old.arena.block.open(.saving);
+    const again = game.write(
+        saving_step.allocator(),
         old,
         &startup,
         audio,
@@ -128,7 +131,8 @@ fn liveSaveRoundTrip(
         .{ .width = 2, .height = 2, .pixels = &.{ 1, 2, 3, 4 } },
     );
 
-    a.free(again);
+    old.arena.block.close(saving_step);
+    _ = try again;
     try std.testing.expectEqual(level_storage, old.arena.held);
 
     var arena = std.heap.ArenaAllocator.init(a);
@@ -136,15 +140,24 @@ fn liveSaveRoundTrip(
     var reader: stream.Reader = .{ .bytes = encoded };
     const saved = try header.Header.read(arena.allocator(), &reader);
     const difficulty = try game.validate(saved);
+
+    // The restored game opens the way the game opens it: its campaign in a
+    // game step and the save read again into the scratch step above it, so
+    // reading the save cannot grow the game.
+    const restore_block = @import("../render/test_memory.zig").secondBlock();
+    var restore_scratch = @import("../memory/Scratch.zig").init(restore_block);
+    const game_step = restore_block.open(.game);
+    defer restore_block.close(game_step);
+
     var resumed = try campaign.Startup.restore(
-        a,
+        game_step.allocator(),
         archive,
         difficulty,
         saved.recipe.?.filename,
         saved.recipe.?.ordinal,
     );
 
-    defer resumed.deinit(a);
+    defer resumed.database.stopLinks();
 
     try old.closeSounds();
 
@@ -158,8 +171,8 @@ fn liveSaveRoundTrip(
 
     const fresh = try Session.openForRestore(
         a,
-        @import("../render/test_memory.zig").secondBlock(),
-        @import("../render/test_memory.zig").scratch(),
+        restore_block,
+        &restore_scratch,
         restore_mounts.path(),
         restore_mounts.system(),
         &resumed,
@@ -170,7 +183,17 @@ fn liveSaveRoundTrip(
     defer fresh.deinit();
 
     try fresh.bindAudio(audio);
-    try game.readBody(fresh, &resumed, audio, &reader, saved);
+
+    {
+        const memory = restore_scratch.take();
+        defer restore_scratch.give();
+
+        var body_reader: stream.Reader = .{ .bytes = try memory.dupe(u8, encoded) };
+        const body_header = try header.Header.read(memory, &body_reader);
+
+        try game.readBody(fresh, &resumed, audio, &body_reader, body_header);
+    }
+
     try expectRestoredNumbers(fresh);
 
     try std.testing.expectEqualStrings(level_name, fresh.level_name);
