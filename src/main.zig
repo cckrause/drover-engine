@@ -31,6 +31,9 @@ const memory_hooks = @import("platform/memory_hooks.zig");
 const mission = @import("platform/mission.zig");
 const mission_menu = @import("platform/mission_menu.zig");
 const movie_platform = @import("platform/movie.zig");
+const MovieWorkspace = @import("video/workspace.zig").Workspace;
+const memory_bar = @import("memory/bar.zig");
+const ResourceStore = @import("platform/ResourceStore.zig");
 const network_join = @import("platform/network_join.zig");
 const network_lobby_platform = @import("platform/network_lobby.zig");
 const network_menu_platform = @import("platform/network_menu.zig");
@@ -49,7 +52,6 @@ const save_menu = @import("save/menu.zig");
 const save_player_module = @import("save/player_module.zig");
 const save_stream = @import("save/stream.zig");
 const settings = @import("settings.zig");
-const ResourceStore = @import("platform/ResourceStore.zig");
 const Archive = ResourceStore.Archive;
 const c = platform.c;
 
@@ -102,6 +104,7 @@ pub fn main(init: std.process.Init) !void {
 
     run(bounded, memory) catch |err| {
         if (err == error.OutOfMemory or err == error.MemoryBudgetExceeded or c_memory.exhausted()) {
+            printMemoryUse(memory);
             const state = memory.stats();
             std.log.err("memory profile {s} exceeded: capacity {d} MiB, reserved {d} bytes, peak {d} bytes; fix residency or review the build profile", .{
                 @tagName(
@@ -118,7 +121,22 @@ pub fn main(init: std.process.Init) !void {
         return err;
     };
 
+    printMemoryUse(memory);
     try checkMemory(memory);
+}
+
+/// How much of the budget the run used at its busiest, as a bar.
+fn printMemoryUse(memory: *MemoryBudget) void {
+    const state = memory.stats();
+
+    std.debug.print("\nmemory at exit\n", .{});
+    memory_bar.print(
+        &.{.{ .letter = '#', .name = "peak use", .bytes = state.peak }},
+        state.capacity,
+    );
+
+    memory_bar.row("in use at exit", "{d:>6.1} MiB", .{memory_bar.mib(state.used)});
+    memory_bar.row("failed requests", "{d:>6}", .{state.failures});
 }
 
 fn checkMemory(memory: *MemoryBudget) error{MemoryBudgetExceeded}!void {
@@ -192,6 +210,10 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
     if (movie_path != null and (diagnostic_start != null or initial_menu != .main)) return error.IncompatibleMovieArguments;
 
+    // Storage for every movie, reserved once here.
+    const movie_workspace = try MovieWorkspace.create(init.gpa);
+    defer movie_workspace.destroy(init.gpa);
+
     if (movie_path) |path| {
         const pixels = try init.gpa.alloc(u8, menu.width * menu.height);
         defer init.gpa.free(pixels);
@@ -199,9 +221,9 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
         if (headless) {
             palette = try movie_platform.renderFrames(
-                init.gpa,
                 init.io,
                 path,
+                movie_workspace,
                 frame_limit orelse 1,
                 pixels,
             );
@@ -214,6 +236,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 init.gpa,
                 init.io,
                 path,
+                movie_workspace,
                 window,
                 pixels,
                 &palette,
@@ -470,6 +493,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     data_path,
                     &mounts,
                     startup,
+                    movie_workspace,
                     window,
                     pixels,
                     &palette,
@@ -814,6 +838,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 var movie_host = trigger_movie.Host{
                     .allocator = init.gpa,
                     .io = init.io,
+                    .workspace = movie_workspace,
                     .initial_data_path = data_path,
                     .disc = mounts.active,
                     .window = window,
@@ -1266,6 +1291,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     data_path,
                     &mounts,
                     startup,
+                    movie_workspace,
                     window,
                     pixels,
                     &palette,
@@ -1396,6 +1422,7 @@ fn playCampaignMovies(
     initial_data_path: []const u8,
     mounts: *mission.Mounts,
     startup: *campaign.Startup,
+    workspace: *MovieWorkspace,
     window: platform.Window,
     pixels: []u8,
     palette: *[256]u32,
@@ -1426,6 +1453,7 @@ fn playCampaignMovies(
             allocator,
             io,
             path,
+            workspace,
             window,
             pixels,
             palette,

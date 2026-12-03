@@ -287,25 +287,27 @@ pub const Decoder = struct {
     tiles8: [256]u64,
     smooth: [65536]u8 = @splat(0),
 
-    pub fn init(allocator: std.mem.Allocator, width: u16, height: u16) !Decoder {
+    /// The three images' storage for a `width` by `height` decoder.
+    pub fn storageBytes(width: u16, height: u16) usize {
+        return 3 * @as(usize, width) * ((@as(usize, height) + 7) & ~@as(usize, 7));
+    }
+
+    /// Borrows `storage`, which must be `storageBytes(width, height)` long and
+    /// outlive the decoder.
+    pub fn init(storage: []u8, width: u16, height: u16) !Decoder {
         if (width == 0 or height == 0 or width > 32767 or height > 32760 or width % 8 != 0)
             return error.UnsupportedSmushDimensions;
 
-        const capacity = @as(usize, width) * ((@as(usize, height) + 7) & ~@as(usize, 7));
-        const storage = try allocator.alloc(u8, capacity * 3);
+        std.debug.assert(storage.len == storageBytes(width, height));
 
         @memset(storage, 0);
 
         return .{
             .storage = storage,
-            .capacity = capacity,
+            .capacity = storage.len / 3,
             .tiles4 = makeTiles(4),
             .tiles8 = makeTiles(8),
         };
-    }
-
-    pub fn deinit(self: Decoder, allocator: std.mem.Allocator) void {
-        allocator.free(self.storage);
     }
 
     pub fn decode(self: *Decoder, fobj: []const u8) !?Frame {
@@ -684,8 +686,8 @@ fn setPixel(mask: *u64, comptime size: usize, x: i32, y: i32) void {
 }
 
 test "block decoder rejects unsupported and truncated objects before reading" {
-    var decoder = try Decoder.init(std.testing.allocator, 8, 8);
-    defer decoder.deinit(std.testing.allocator);
+    var storage: [Decoder.storageBytes(8, 8)]u8 = undefined;
+    var decoder = try Decoder.init(&storage, 8, 8);
 
     try std.testing.expectError(error.TruncatedSmushObject, decoder.decode(&.{}));
     var object = [_]u8{0} ** 104;
@@ -712,8 +714,8 @@ test "block decoder rejects unsupported and truncated objects before reading" {
 }
 
 test "RLE truncates the final run and buffer rotation retains key and delta history" {
-    var decoder = try Decoder.init(std.testing.allocator, 8, 8);
-    defer decoder.deinit(std.testing.allocator);
+    var storage: [Decoder.storageBytes(8, 8)]u8 = undefined;
+    var decoder = try Decoder.init(&storage, 8, 8);
     var object = [_]u8{0} ** 42;
 
     object[0] = 47;
@@ -745,8 +747,8 @@ test "RLE truncates the final run and buffer rotation retains key and delta hist
 }
 
 test "delta sequence gaps retain the last displayed frame and do not rotate" {
-    var decoder = try Decoder.init(std.testing.allocator, 8, 8);
-    defer decoder.deinit(std.testing.allocator);
+    var storage: [Decoder.storageBytes(8, 8)]u8 = undefined;
+    var decoder = try Decoder.init(&storage, 8, 8);
     var object = [_]u8{0} ** 104;
 
     object[0] = 47;
@@ -785,8 +787,8 @@ test "all 512 generated tile masks match the reference" {
 }
 
 test "frame skipping consumes sequence state but preserves referenced buffers" {
-    var decoder = try Decoder.init(std.testing.allocator, 8, 8);
-    defer decoder.deinit(std.testing.allocator);
+    var storage: [Decoder.storageBytes(8, 8)]u8 = undefined;
+    var decoder = try Decoder.init(&storage, 8, 8);
     var object = [_]u8{0} ** 104;
 
     object[0] = 47;

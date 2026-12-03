@@ -12,6 +12,7 @@ const fixtures = @import("testing/fixtures.zig");
 test {
     _ = @import("memory/layout.zig");
     _ = @import("memory/Scratch.zig");
+    _ = @import("memory/bar.zig");
     _ = @import("actor_flags.zig");
     _ = @import("util/bits.zig");
     _ = @import("util/fixed_list.zig");

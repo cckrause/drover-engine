@@ -1,13 +1,44 @@
-//! Movie files: the header and frame chunks, decoded one frame at a time.
+//! Movie files: the header and frame chunks, read and decoded one frame at a
+//! time.
 //!
 //! The decoder's storage is borrowed and only valid until the next frame is
 //! fetched, so a caller that needs to keep a frame copies it.
 
 const std = @import("std");
 
-const audio = @import("audio.zig");
 const bits = @import("../util/bits.zig");
+const audio = @import("audio.zig");
 const codec = @import("smush_codec.zig");
+const Workspace = @import("workspace.zig").Workspace;
+
+/// Where a movie's bytes come from: memory, or a reader the host provides.
+pub const Input = union(enum) {
+    bytes: []const u8,
+    reader: Reader,
+
+    pub const Reader = struct {
+        context: *anyopaque,
+        len: u64,
+        /// Fills all of `buffer` from `offset`.
+        read: *const fn (context: *anyopaque, offset: u64, buffer: []u8) anyerror!void,
+    };
+
+    pub fn len(self: Input) u64 {
+        return switch (self) {
+            .bytes => |bytes| bytes.len,
+            .reader => |reader| reader.len,
+        };
+    }
+
+    fn read(self: Input, offset: u64, buffer: []u8) !void {
+        std.debug.assert(offset <= self.len() and buffer.len <= self.len() - offset);
+
+        switch (self) {
+            .bytes => |bytes| @memcpy(buffer, bytes[@intCast(offset)..][0..buffer.len]),
+            .reader => |reader| try reader.read(reader.context, offset, buffer),
+        }
+    }
+};
 
 pub const Frame = struct {
     pixels: []const u8,
@@ -23,9 +54,11 @@ pub const Frame = struct {
 };
 
 pub const Movie = struct {
-    allocator: std.mem.Allocator,
-    data: []const u8,
-    offset: usize,
+    input: Input,
+    /// Holds the chunk last read: the header, then one frame at a time.
+    buffer: []u8,
+    len: u64,
+    offset: u64,
     frame_count: u16,
     frame_number: u16 = 0,
     rate: u16,
@@ -35,18 +68,25 @@ pub const Movie = struct {
     audio_chunks: u32 = 0,
     audio_bytes: u64 = 0,
     audio_decoder: audio.Decoder = .{},
-    pcm: std.ArrayList(u8) = .empty,
+    pcm: audio.Pcm,
     last_audio_frame: u16 = 0,
     ignored_fobjs: u32 = 0,
     failed: bool = false,
 
-    pub fn init(allocator: std.mem.Allocator, data: []const u8) !Movie {
-        if (data.len < 8) return error.TruncatedSan;
-        if (!std.mem.eql(u8, data[0..4], "ANIM")) return error.UnsupportedSanContainer;
-        if (read32be(data, 4) != data.len - 8) return error.InvalidSanContainerSize;
+    /// Borrows `workspace` until the movie is no longer used.
+    pub fn init(workspace: *Workspace, input: Input) !Movie {
+        const total = input.len();
+        if (total < 8) return error.TruncatedSan;
 
-        const header = try chunk(data, 8);
-        if (!std.mem.eql(u8, header.tag, "AHDR")) return error.MissingSanHeader;
+        var container: [8]u8 = undefined;
+
+        try input.read(0, &container);
+
+        if (!std.mem.eql(u8, container[0..4], "ANIM")) return error.UnsupportedSanContainer;
+        if (read32be(&container, 4) != total - 8) return error.InvalidSanContainerSize;
+
+        const header = try readChunk(input, &workspace.input, 8);
+        if (!std.mem.eql(u8, &header.tag, "AHDR")) return error.MissingSanHeader;
         if (header.payload.len < 774) return error.TruncatedSanHeader;
 
         const version = read16(header.payload, 0);
@@ -68,20 +108,16 @@ pub const Movie = struct {
         try colors.set(header.payload[6..774]);
 
         return .{
-            .allocator = allocator,
-            .data = data,
+            .input = input,
+            .buffer = &workspace.input,
+            .len = total,
             .offset = header.end,
             .frame_count = count,
             .rate = rate,
-            .decoder = try codec.Decoder.init(allocator, 640, 480),
+            .decoder = try codec.Decoder.init(&workspace.images, 640, 480),
             .colors = colors,
+            .pcm = .init(&workspace.pcm),
         };
-    }
-
-    pub fn deinit(self: *Movie, allocator: std.mem.Allocator) void {
-        self.pcm.deinit(allocator);
-        self.decoder.deinit(allocator);
-        self.* = undefined;
     }
 
     pub fn next(self: *Movie) !?Frame {
@@ -92,17 +128,21 @@ pub const Movie = struct {
         if (self.failed) return error.SanDecoderFailed;
 
         errdefer self.failed = true;
-        if (bits.word(bits.without(flags, .{ .skip = true })) != 0) return error.UnsupportedSanRenderFlags;
-        if (self.offset == self.data.len) {
+        if (bits.word(bits.without(
+            flags,
+            .{ .skip = true },
+        )) != 0) return error.UnsupportedSanRenderFlags;
+
+        if (self.offset == self.len) {
             if (self.frame_number != self.frame_count) return error.InvalidSanFrameCount;
             return null;
         }
 
         if (self.frame_number == self.frame_count) return error.InvalidSanFrameCount;
 
-        const frame = try chunk(self.data, self.offset);
-        if (!std.mem.eql(u8, frame.tag, "FRME")) return error.UnsupportedSanTopLevelChunk;
-        if (self.frame_number + 1 == self.frame_count and frame.end != self.data.len)
+        const frame = try readChunk(self.input, self.buffer, self.offset);
+        if (!std.mem.eql(u8, &frame.tag, "FRME")) return error.UnsupportedSanTopLevelChunk;
+        if (self.frame_number + 1 == self.frame_count and frame.end != self.len)
             return error.InvalidSanFrameCount;
 
         self.frame_number += 1;
@@ -187,7 +227,7 @@ pub const Movie = struct {
         if (read16(payload, 6) != 0) return error.UnsupportedSanPaletteCommand;
 
         self.last_audio_frame = self.frame_number - 1;
-        try self.audio_decoder.feed(self.allocator, payload[18..], &self.pcm);
+        try self.audio_decoder.feed(payload[18..], &self.pcm);
 
         self.audio_chunks += 1;
         self.audio_bytes += payload.len - 18;
@@ -195,6 +235,29 @@ pub const Movie = struct {
 };
 
 const Chunk = struct { tag: []const u8, payload: []const u8, end: usize };
+
+const FileChunk = struct { tag: [4]u8, payload: []const u8, end: u64 };
+
+/// Reads the chunk at `offset` into `buffer`. A chunk bigger than the buffer
+/// is refused rather than read in parts.
+fn readChunk(input: Input, buffer: []u8, offset: u64) !FileChunk {
+    const total = input.len();
+    if (offset > total or total - offset < 8) return error.TruncatedSanChunk;
+
+    var head: [8]u8 = undefined;
+
+    try input.read(offset, &head);
+
+    const size: u64 = read32be(&head, 4);
+    if (size > total - offset - 8) return error.TruncatedSanChunk;
+    if (size > buffer.len) return error.SanChunkTooLarge;
+
+    const payload = buffer[0..@intCast(size)];
+
+    try input.read(offset + 8, payload);
+
+    return .{ .tag = head[0..4].*, .payload = payload, .end = offset + 8 + size };
+}
 
 const Palette = struct {
     rgb: [768]u8 = @splat(0),
@@ -306,6 +369,9 @@ test "SAN XPAL retains delayed publication and 16-bit wrap" {
 }
 
 test "SAN rejects truncated chunks and palette records" {
+    const workspace = try Workspace.create(std.testing.allocator);
+    defer workspace.destroy(std.testing.allocator);
+
     try std.testing.expectError(error.TruncatedSanChunk, chunk("FRME\x00\x00\x00\x01", 0));
     try std.testing.expectError(error.TruncatedSanChunk, chunk("FOBJ", 0));
 
@@ -315,16 +381,19 @@ test "SAN rejects truncated chunks and palette records" {
     try std.testing.expectError(error.TruncatedSanPaletteDelta, palette.delta(&.{ 0, 0, 0, 2 }));
     try std.testing.expectError(
         error.UnsupportedSanContainer,
-        Movie.init(std.testing.allocator, "SAUD\x00\x00\x00\x00"),
+        Movie.init(workspace, .{ .bytes = "SAUD\x00\x00\x00\x00" }),
     );
 
     try std.testing.expectError(
         error.InvalidSanContainerSize,
-        Movie.init(std.testing.allocator, "ANIM\x00\x00\x00\x01"),
+        Movie.init(workspace, .{ .bytes = "ANIM\x00\x00\x00\x01" }),
     );
 }
 
 test "SAN final advertised frame rejects extra frames and trailing bytes before completion" {
+    const workspace = try Workspace.create(std.testing.allocator);
+    defer workspace.destroy(std.testing.allocator);
+
     var bytes: [918]u8 = @splat(0);
 
     @memcpy(bytes[0..4], "ANIM");
@@ -348,8 +417,7 @@ test "SAN final advertised frame rejects extra frames and trailing bytes before 
     for ([_]usize{ 910, 911, 918 }) |length| {
         std.mem.writeInt(u32, bytes[4..8], @intCast(length - 8), .big);
 
-        var movie = try Movie.init(std.testing.allocator, bytes[0..length]);
-        defer movie.deinit(std.testing.allocator);
+        var movie = try Movie.init(workspace, .{ .bytes = bytes[0..length] });
 
         if (length == 910) {
             const frame = (try movie.next()).?;
@@ -418,8 +486,9 @@ test "SAN intro frames and published palettes match the reference" {
         &std.fmt.bytesToHex(digest, .lower),
     );
 
-    var movie = try Movie.init(allocator, data);
-    defer movie.deinit(allocator);
+    const workspace = try Workspace.create(allocator);
+    defer workspace.destroy(allocator);
+    var movie = try Movie.init(workspace, .{ .bytes = data });
 
     try std.testing.expectEqual(@as(u16, 12), movie.rate);
     try std.testing.expectEqual(@as(u16, 4971), movie.frame_count);
@@ -548,8 +617,9 @@ test "SAN intro PCM matches the reference for every IACT and silent frame" {
     std.crypto.hash.sha2.Sha256.hash(data, &digest, .{});
     try std.testing.expectEqualStrings(reference.san_sha256, &std.fmt.bytesToHex(digest, .lower));
 
-    var movie = try Movie.init(allocator, data);
-    defer movie.deinit(allocator);
+    const workspace = try Workspace.create(allocator);
+    defer workspace.destroy(allocator);
+    var movie = try Movie.init(workspace, .{ .bytes = data });
 
     try std.testing.expectEqual(@as(u16, 4971), movie.frame_count);
     try std.testing.expectEqual(reference.frame_count, movie.frame_count);
@@ -621,6 +691,9 @@ test "SAN intro PCM matches the reference for every IACT and silent frame" {
 }
 
 test "SAN final frame rejects incomplete audio and unsupported IACT before completion" {
+    const workspace = try Workspace.create(std.testing.allocator);
+    defer workspace.destroy(std.testing.allocator);
+
     var bytes: [938]u8 = @splat(0);
 
     @memcpy(bytes[0..4], "ANIM");
@@ -667,10 +740,35 @@ test "SAN final frame rejects incomplete audio and unsupported IACT before compl
 
         bytes[936..938].* = case.packet;
 
-        var movie = try Movie.init(std.testing.allocator, bytes[0..length]);
-        defer movie.deinit(std.testing.allocator);
+        var movie = try Movie.init(workspace, .{ .bytes = bytes[0..length] });
 
         try std.testing.expectError(case.err, movie.next());
         try std.testing.expectError(error.SanDecoderFailed, movie.next());
     }
+}
+
+test "SAN refuses a frame bigger than the movie input buffer" {
+    const allocator = std.testing.allocator;
+    const workspace = try Workspace.create(allocator);
+    defer workspace.destroy(allocator);
+
+    const frame_bytes = workspace.input.len + 1;
+    const bytes = try allocator.alloc(u8, 790 + 8 + frame_bytes);
+    defer allocator.free(bytes);
+
+    @memset(bytes, 0);
+    @memcpy(bytes[0..4], "ANIM");
+
+    std.mem.writeInt(u32, bytes[4..8], @intCast(bytes.len - 8), .big);
+    @memcpy(bytes[8..12], "AHDR");
+
+    std.mem.writeInt(u32, bytes[12..16], 774, .big);
+    std.mem.writeInt(u16, bytes[16..18], 1, .little);
+    std.mem.writeInt(u16, bytes[18..20], 1, .little);
+
+    @memcpy(bytes[790..794], "FRME");
+    std.mem.writeInt(u32, bytes[794..798], @intCast(frame_bytes), .big);
+
+    var movie = try Movie.init(workspace, .{ .bytes = bytes });
+    try std.testing.expectError(error.SanChunkTooLarge, movie.next());
 }

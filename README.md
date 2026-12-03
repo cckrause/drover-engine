@@ -132,13 +132,13 @@ Needs [Zig](https://ziglang.org) 0.16 and SDL2. ENet is built in from
 
 ```sh
 brew install zig sdl2                                  # macOS
-zig build -Dmemory-profile=development                 # on macOS into zig-out/Drover.app
-zig build run -Dmemory-profile=development -- --data path/to/DATA.LAB
+zig build                                              # on macOS into zig-out/Drover.app
+zig build run -- --data path/to/DATA.LAB
 ```
 
-For now, play with `-Dmemory-profile=development`. The default profile,
-`original_pc`, is the fixed budget the engine is moving to; until archives
-and movies load in pieces, the game doesn't fit in it yet.
+The game runs in one fixed memory budget, picked at build time
+(`original_pc`, 64 MiB). Archives, movies and music are read in pieces, so
+it fits.
 
 `-Dsdl-prefix=` points at another SDL2 install. `-Dmission=town` skips the
 menus and starts that mission.
@@ -282,6 +282,10 @@ House rules on top:
   units, range, ownership or lifetime aren't obvious. `//` inside a function
   only for a quirk: a constant from a data format, an order that looks random
   but isn't, an overflow the code relies on.
+- **Flags** are packed structs of named bools, one name per bit for what it
+  does, never for which game uses it. Raw words appear only where files,
+  saves and network packets carry them; `src/util/bits.zig` converts and
+  tests several flags at once.
 - **Layers:** only `src/platform/` touches SDL, the OS, files, the clock or the
   socket. Nothing above `src/assets/` knows how a file is laid out on disk, and
   nothing in `src/assets/` knows what the data is for. Game-specific names,

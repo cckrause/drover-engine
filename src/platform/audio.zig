@@ -1,33 +1,50 @@
-//! The sound output device: takes mixed PCM from the engine and gives it to
-//! SDL, which converts and resamples it.
+//! The sound output device: mixes the engine's voices straight from their
+//! loaded samples and streams the music track, and gives the result to SDL.
 //!
 //! Only the main thread touches game state. Music and effects are separate
 //! streams because the effects device keeps playing while the in-level popup
 //! holds the music.
 
 const std = @import("std");
-const c = @import("sdl.zig").c;
-const Runtime = @import("../audio/runtime.zig").Runtime;
+
 const asset = @import("../audio/asset.zig");
 const sound = @import("../audio/engine.zig");
-const mix = @import("audio_mix.zig");
+const audio_runtime = @import("../audio/runtime.zig");
+const Runtime = audio_runtime.Runtime;
 const fixtures = @import("../testing/fixtures.zig");
+const mix = @import("audio_mix.zig");
+const c = @import("sdl.zig").c;
+
+/// About a second of music at up to 48 kHz. The game tops it up every frame,
+/// so only a longer stall of the game loop leaves a gap.
+const music_ring_samples = 48000 * 2;
+
+/// One read from the track file: whole stereo 16-bit frames.
+const music_read_bytes = 16 * 1024;
 
 pub const Device = struct {
     allocator: std.mem.Allocator,
     id: c.SDL_AudioDeviceID = 0,
     frequency: c_int = 44100,
-    cache: std.AutoHashMap(u64, []f32),
     voices: [sound.voice_count]Voice = @splat(.{}),
-    music: mix.Buffer = .{},
-    music_samples: ?[]f32 = null,
+    music: mix.Ring,
+    music_storage: [music_ring_samples]f32 = undefined,
+    music_stream: ?*c.SDL_AudioStream = null,
+    /// How far into the track the file has been read, and whether it all has.
+    music_read: u64 = 0,
+    music_flushed: bool = false,
     music_generation: u64 = 0,
+    music_bytes: [music_read_bytes]u8 = undefined,
+    music_converted: [music_read_bytes]f32 = undefined,
+    /// The runtime that may call `stopVoices`, so it can be told when the
+    /// device goes.
+    runtime: ?*Runtime = null,
 
     const Voice = struct {
         generation: u64 = 0,
         id: u32 = 0,
         frequency: u32 = 0,
-        buffer: mix.Buffer = .{},
+        sound: mix.Sound = .{},
     };
 
     pub fn open(allocator: std.mem.Allocator) !*Device {
@@ -37,7 +54,9 @@ pub const Device = struct {
         const self = try allocator.create(Device);
         errdefer allocator.destroy(self);
 
-        self.* = .{ .allocator = allocator, .cache = std.AutoHashMap(u64, []f32).init(allocator) };
+        self.* = .{ .allocator = allocator, .music = .{ .samples = &.{} } };
+        self.music.samples = &self.music_storage;
+
         var desired = std.mem.zeroes(c.SDL_AudioSpec);
 
         desired.freq = 44100;
@@ -61,164 +80,160 @@ pub const Device = struct {
 
     pub fn deinit(self: *Device) void {
         c.SDL_CloseAudioDevice(self.id);
-        var iterator = self.cache.valueIterator();
 
-        while (iterator.next()) |samples| self.allocator.free(samples.*);
+        if (self.runtime) |runtime| runtime.mixer = null;
 
-        self.cache.deinit();
-
-        if (self.music_samples) |samples| self.allocator.free(samples);
+        if (self.music_stream) |stream| c.SDL_FreeAudioStream(stream);
 
         c.SDL_QuitSubSystem(c.SDL_INIT_AUDIO);
         self.allocator.destroy(self);
     }
 
-    /// Converts what the engine's voices and music need first, without the
-    /// device lock: the callback only reads the device's own voice and music
-    /// buffers, never the cache. The locked part just publishes the result.
+    /// Hands the engine's voices to the callback and tops up the music. The
+    /// locked parts only publish; file reads and conversion happen outside.
     pub fn sync(self: *Device, runtime: *Runtime) !void {
-        if (runtime.dropped_samples_from) |first| self.dropConverted(runtime, first);
-
-        runtime.dropped_samples_from = null;
-
-        for (&runtime.engine.voices) |*voice| {
-            if (!voice.active) continue;
-            _ = try self.converted(runtime, voice.asset, voice.controls.frequency_hz);
-        }
+        self.runtime = runtime;
+        runtime.mixer = .{ .context = self, .stopAll = stopVoices };
 
         const music_changed = self.music_generation != runtime.music_generation;
-        const music_samples = if (music_changed) if (runtime.music_wave) |wave| try self.convert(
-            wave,
-            wave.sample_rate,
-        ) else null else null;
 
-        var replaced_music: ?[]f32 = null;
-        defer if (replaced_music) |samples| self.allocator.free(samples);
-        errdefer if (music_samples) |samples| self.allocator.free(samples);
+        if (music_changed) try self.startMusic(runtime);
+
+        {
+            c.SDL_LockAudioDevice(self.id);
+            defer c.SDL_UnlockAudioDevice(self.id);
+
+            for (&self.voices, &runtime.engine.voices) |*host, *voice| {
+                if (voice.active and voice.generation == host.generation and host.sound.complete)
+                    runtime.engine.complete(voice.id);
+
+                if (!voice.active) {
+                    host.* = .{};
+                    continue;
+                }
+
+                const hz = voice.controls.frequency_hz;
+
+                if (host.generation != voice.generation) {
+                    const wave = runtime.waves.items[voice.asset];
+
+                    host.* = .{
+                        .id = voice.id,
+                        .generation = voice.generation,
+                        .sound = mix.Sound.init(wave.pcm, wave.channels, wave.bits_per_sample),
+                    };
+                }
+
+                if (host.frequency != hz) {
+                    host.sound.setRate(hz, @intCast(self.frequency));
+                    host.frequency = hz;
+                }
+
+                host.sound.playing = voice.playing;
+                host.sound.loop = voice.params.flags.loop;
+                host.sound.gain = mix.gains(voice.controls.volume_db, voice.controls.pan_db);
+            }
+
+            self.music.playing = runtime.music_track != null and !runtime.musicPaused();
+        }
+
+        if (music_changed) runtime.musicStarted(c.SDL_GetTicks());
+
+        try self.fillMusic(runtime);
+    }
+
+    /// Lets go of every voice, before the samples they read can go.
+    fn stopVoices(context: *anyopaque) void {
+        const self: *Device = @ptrCast(@alignCast(context));
 
         c.SDL_LockAudioDevice(self.id);
         defer c.SDL_UnlockAudioDevice(self.id);
 
-        for (&self.voices, &runtime.engine.voices) |*host, *voice| {
-            if (voice.active and voice.generation == host.generation and host.buffer.complete)
-                runtime.engine.complete(voice.id);
-
-            if (!voice.active) {
-                host.* = .{};
-                continue;
-            }
-
-            const hz = voice.controls.frequency_hz;
-            const samples = try self.converted(runtime, voice.asset, hz);
-
-            if (host.generation != voice.generation) {
-                host.* = .{
-                    .id = voice.id,
-                    .generation = voice.generation,
-                    .frequency = hz,
-                    .buffer = .{ .samples = samples },
-                };
-            } else if (host.frequency != hz) {
-                const frames = host.buffer.cursor / 2;
-                host.buffer.cursor = @min(samples.len, (frames * host.frequency / hz) * 2);
-                host.buffer.samples = samples;
-                host.frequency = hz;
-            }
-
-            host.buffer.playing = voice.playing;
-            host.buffer.loop = voice.params.flags.loop;
-            host.buffer.gain = mix.gains(voice.controls.volume_db, voice.controls.pan_db);
-        }
-
-        if (music_changed) {
-            replaced_music = self.music_samples;
-            self.music_samples = music_samples;
-            self.music = .{
-                .samples = music_samples orelse &.{},
-                .playing = true,
-                .gain = @splat(0x3838 / @as(f32, 65535)),
-            };
-
-            self.music_generation = runtime.music_generation;
-
-            runtime.musicStarted(c.SDL_GetTicks());
-        }
-
-        self.music.playing = runtime.music_wave != null and !runtime.musicPaused();
+        for (&self.voices) |*host| host.* = .{};
     }
 
-    /// Forgets what was converted from samples the runtime dropped, whose
-    /// numbers the next level reuses. Host voices let go of them first, under
-    /// the lock, because the callback may still be reading them.
-    fn dropConverted(self: *Device, runtime: *const Runtime, first: usize) void {
-        c.SDL_LockAudioDevice(self.id);
+    fn startMusic(self: *Device, runtime: *const Runtime) !void {
+        const replaced = self.music_stream;
 
-        for (&self.voices, &runtime.engine.voices) |*host, *voice| {
-            if (!voice.active or voice.asset >= first) host.* = .{};
+        self.music_stream = null;
+        self.music_read = 0;
+        self.music_flushed = false;
+        self.music_generation = runtime.music_generation;
+
+        {
+            c.SDL_LockAudioDevice(self.id);
+            defer c.SDL_UnlockAudioDevice(self.id);
+
+            self.music.clear();
+
+            self.music.gain = @splat(0x3838 / @as(f32, 65535));
         }
 
-        c.SDL_UnlockAudioDevice(self.id);
+        if (replaced) |stream| c.SDL_FreeAudioStream(stream);
 
-        var remaining = self.cache.count();
+        if (runtime.music_track == null) return;
 
-        while (remaining > 0) : (remaining -= 1) {
-            var keys = self.cache.keyIterator();
-            const stale = while (keys.next()) |key| {
-                if (key.* >> 32 >= first) break key.*;
-            } else break;
-
-            self.allocator.free(self.cache.fetchRemove(stale).?.value);
-        }
-    }
-
-    /// The device-rate samples for one sound at one playback rate, converted
-    /// once and kept.
-    // TODO: Bound the cache; repeated pitches of one sound each keep a copy.
-    fn converted(self: *Device, runtime: *const Runtime, asset_index: u32, hz: u32) ![]f32 {
-        const key = (@as(u64, asset_index) << 32) | hz;
-        if (self.cache.get(key)) |samples| return samples;
-
-        try self.cache.ensureUnusedCapacity(1);
-        const samples = try self.convert(runtime.waves.items[asset_index], hz);
-        self.cache.putAssumeCapacityNoClobber(key, samples);
-
-        return samples;
-    }
-
-    fn convert(self: *Device, wave: asset.Wave, frequency: u32) ![]f32 {
-        const format: c.SDL_AudioFormat = switch (wave.bits_per_sample) {
-            8 => c.AUDIO_U8,
-            16 => c.AUDIO_S16LSB,
-            else => return error.UnsupportedWaveBits,
-        };
-
-        const stream = c.SDL_NewAudioStream(
-            format,
-            @intCast(wave.channels),
-            @intCast(frequency),
+        self.music_stream = c.SDL_NewAudioStream(
+            c.AUDIO_S16LSB,
+            2,
+            44100,
             c.AUDIO_F32SYS,
             2,
             self.frequency,
         ) orelse return failure();
+    }
 
-        defer c.SDL_FreeAudioStream(stream);
-        const length = wave.frameCount() * wave.block_align;
-        if (length > std.math.maxInt(c_int)) return error.AudioBufferTooLarge;
-        if (c.SDL_AudioStreamPut(
-            stream,
-            wave.pcm.ptr,
-            @intCast(length),
-        ) != 0 or c.SDL_AudioStreamFlush(stream) != 0) return failure();
+    /// Reads the track on from where it stopped until the ring is full or
+    /// the track has ended.
+    fn fillMusic(self: *Device, runtime: *const Runtime) !void {
+        const stream = self.music_stream orelse return;
+        const track = runtime.music_track.?;
 
-        const available = c.SDL_AudioStreamAvailable(stream);
-        if (available < 0) return failure();
-        if (available == 0 or @mod(available, 8) != 0) return error.InvalidConvertedAudio;
+        while (true) {
+            const space = blk: {
+                c.SDL_LockAudioDevice(self.id);
+                defer c.SDL_UnlockAudioDevice(self.id);
 
-        const output = try self.allocator.alloc(f32, @intCast(@divExact(available, 4)));
-        errdefer self.allocator.free(output);
-        if (c.SDL_AudioStreamGet(stream, output.ptr, available) != available) return failure();
+                break :blk self.music.free();
+            };
 
-        return output;
+            const wanted = @min(space, self.music_converted.len) & ~@as(usize, 1);
+            if (wanted == 0) return;
+
+            const available = c.SDL_AudioStreamAvailable(stream);
+            if (available < 0) return failure();
+
+            if (@as(usize, @intCast(available)) < wanted * @sizeOf(f32) and !self.music_flushed) {
+                const count = try track.read(self.music_read, &self.music_bytes);
+
+                if (count == 0) {
+                    if (c.SDL_AudioStreamFlush(stream) != 0) return failure();
+                    self.music_flushed = true;
+                } else {
+                    if (c.SDL_AudioStreamPut(stream, &self.music_bytes, @intCast(count)) != 0)
+                        return failure();
+
+                    self.music_read += count;
+                }
+
+                continue;
+            }
+
+            const bytes: c_int = @intCast(
+                @min(@as(usize, @intCast(available)), wanted * @sizeOf(f32)),
+            );
+
+            if (bytes == 0) return;
+
+            const got = c.SDL_AudioStreamGet(stream, &self.music_converted, bytes);
+            if (got < 0) return failure();
+            if (got == 0 or @mod(got, 8) != 0) return error.InvalidConvertedAudio;
+
+            c.SDL_LockAudioDevice(self.id);
+            defer c.SDL_UnlockAudioDevice(self.id);
+
+            self.music.write(self.music_converted[0..@intCast(@divExact(got, 4))]);
+        }
     }
 
     fn callback(userdata: ?*anyopaque, stream: [*c]u8, length: c_int) callconv(.c) void {
@@ -228,7 +243,7 @@ pub const Device = struct {
         @memset(bytes, 0);
         const output = std.mem.bytesAsSlice(f32, @as([]align(@alignOf(f32)) u8, @alignCast(bytes)));
 
-        for (&self.voices) |*voice| voice.buffer.mix(output);
+        for (&self.voices) |*voice| voice.sound.mix(output);
 
         self.music.mix(output);
         mix.finish(output);
@@ -313,26 +328,34 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     try device.sync(runtime);
 
     const music_deadline = runtime.music_deadline.?;
-    const wave = runtime.music_wave.?;
+    const track = runtime.music_track.?;
 
-    try std.testing.expectEqual(wave.frameCount() * 2, device.music.samples.len);
-    var frame: usize = 0;
+    // The track reaches the device sample for sample, read a piece at a time.
+    try std.testing.expectEqual(@as(c_int, 44100), device.frequency);
 
-    while (frame < wave.frameCount()) : (frame += 1) {
-        const left = std.mem.readInt(i16, wave.pcm[frame * 4 ..][0..2], .little);
+    var expected: [output.len * 2]u8 = undefined;
+    var offset: u64 = 0;
+    var heard = false;
 
-        if (left == 0) continue;
+    while (!heard) {
+        if (offset >= track.len) return error.SilentMusicTrack;
 
-        device.music.cursor = frame * 2;
         Device.callback(device, @ptrCast(&output), @sizeOf(@TypeOf(output)));
-        const expected = (@as(f32, @floatFromInt(left)) / 32768) * (0x3838 / @as(f32, 65535));
-        try std.testing.expectApproxEqAbs(expected, output[0], 0.000001);
-        break;
+        const count = try track.read(offset, &expected);
+
+        for (0..count / 4) |frame| {
+            const left = std.mem.readInt(i16, expected[frame * 4 ..][0..2], .little);
+            const want = (@as(f32, @floatFromInt(left)) / 32768) * (0x3838 / @as(f32, 65535));
+
+            try std.testing.expectApproxEqAbs(want, output[frame * 2], 0.000001);
+            heard = heard or left != 0;
+        }
+
+        offset += count;
+        try device.sync(runtime);
     }
 
-    try std.testing.expect(frame < wave.frameCount());
-
-    const music_cursor = device.music.cursor;
+    const music_cursor = device.music.consumed;
     const effect = (try runtime.play(
         .{ .basename = "DOOR3", .source = 8, .mode = .loop, .flags = 1 },
         null,
@@ -346,12 +369,12 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
         if (voice.id == effect) break index;
     } else return error.MissingTestVoice;
 
-    const effect_cursor = device.voices[voice_slot].buffer.cursor;
+    const effect_cursor = device.voices[voice_slot].sound.position;
 
     Device.callback(device, @ptrCast(&output), @sizeOf(@TypeOf(output)));
 
-    try std.testing.expectEqual(music_cursor, device.music.cursor);
-    try std.testing.expect(device.voices[voice_slot].buffer.cursor != effect_cursor);
+    try std.testing.expectEqual(music_cursor, device.music.consumed);
+    try std.testing.expect(device.voices[voice_slot].sound.position != effect_cursor);
 
     try runtime.advanceMusic(std.testing.io, music_deadline +% 10000);
     try std.testing.expectEqual(@as(u64, 1), runtime.music_generation);
@@ -362,7 +385,7 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     try device.sync(runtime);
     Device.callback(device, @ptrCast(&output), @sizeOf(@TypeOf(output)));
 
-    try std.testing.expect(device.music.cursor > music_cursor);
+    try std.testing.expect(device.music.consumed > music_cursor);
     try runtime.advanceMusic(std.testing.io, resumed_deadline);
     try std.testing.expectEqual(@as(u64, 1), runtime.music_generation);
     try runtime.advanceMusic(std.testing.io, resumed_deadline +% 1);
@@ -373,7 +396,7 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     runtime.endLevel();
     try device.sync(runtime);
 
-    try std.testing.expectEqual(@as(usize, 0), device.music.samples.len);
+    try std.testing.expectEqual(@as(usize, 0), device.music.len);
     try std.testing.expect(!device.music.playing);
     try std.testing.expect(runtime.engine.find(effect) == null);
     try std.testing.expect(

@@ -1782,7 +1782,12 @@ pub const Session = struct {
         try self.inventory.releaseAllSounds();
 
         const a = self.arena.allocator();
-        const definition = try self.object_archive.parsed(self.startup.player_definition, 0x4954454d, item.Item.parse, .{a});
+        const definition = try self.object_archive.parsed(
+            self.startup.player_definition,
+            0x4954454d,
+            item.Item.parse,
+            .{a},
+        );
 
         try self.inventory.startItems(
             a,
@@ -1827,7 +1832,12 @@ pub const Session = struct {
 
         const a = self.arena.allocator();
         const spawn = try level_module.Spawn.fromStart(&self.level, record);
-        const definition = try self.object_archive.parsed(self.startup.player_definition, 0x4954454d, item.Item.parse, .{a});
+        const definition = try self.object_archive.parsed(
+            self.startup.player_definition,
+            0x4954454d,
+            item.Item.parse,
+            .{a},
+        );
 
         const physics = try self.system_archive.parsed("AIR.PHY", 0, movement.Physics.parse, .{});
         const previous = self.player;
@@ -2022,7 +2032,12 @@ pub const Session = struct {
     pub fn changePalette(self: *Session, index: u8) !bool {
         if (self.palette_index == index) return false;
 
-        const palette = try self.system_archive.parsed(self.level.palettes[index], 0x50435850, texture.decodePalette, .{});
+        const palette = try self.system_archive.parsed(
+            self.level.palettes[index],
+            0x50435850,
+            texture.decodePalette,
+            .{},
+        );
 
         self.palette = texture.levelPalette(self.palette, palette);
         self.palette_index = index;
@@ -2951,7 +2966,12 @@ pub const Session = struct {
             now,
         );
 
-        const definition = try self.object_archive.parsed(startup.player_definition, 0x4954454d, item.Item.parse, .{a});
+        const definition = try self.object_archive.parsed(
+            startup.player_definition,
+            0x4954454d,
+            item.Item.parse,
+            .{a},
+        );
 
         const physics = try system.parsed("AIR.PHY", 0, movement.Physics.parse, .{});
 
@@ -2983,7 +3003,12 @@ pub const Session = struct {
 
         if (retain_player) self.player.auto_pitch = persistent.auto_pitch;
 
-        self.player.water_physics = (try system.parsed("WATER.PHY", 0, movement.Physics.parse, .{})).withWaterItem(&definition);
+        self.player.water_physics = (try system.parsed(
+            "WATER.PHY",
+            0,
+            movement.Physics.parse,
+            .{},
+        )).withWaterItem(&definition);
 
         self.player_audio_config = try player_audio.Config.fromItem(&definition);
         self.player_audio_state = persistent.player_audio;
@@ -3178,14 +3203,24 @@ pub const Session = struct {
 
         if (self.level.cmaps.len == 0) return error.MissingLevelColorMap;
 
-        const system_palette = if (system.parsed("SYSPAL.PCX", 0x50435850, texture.decodePalette, .{})) |colors|
+        const system_palette = if (system.parsed(
+            "SYSPAL.PCX",
+            0x50435850,
+            texture.decodePalette,
+            .{},
+        )) |colors|
             colors
         else |err| switch (err) {
             error.ResourceNotFound => persistent.base_palette,
             else => return err,
         };
 
-        const palette = try system.parsed(self.level.palettes[0], 0x50435850, texture.decodePalette, .{});
+        const palette = try system.parsed(
+            self.level.palettes[0],
+            0x50435850,
+            texture.decodePalette,
+            .{},
+        );
 
         self.palette = texture.levelPalette(system_palette, palette);
         self.color_map = try system.parsed(self.level.cmaps[0], 0, texture.decodeColorMap, .{a});
@@ -4437,6 +4472,7 @@ test "mission restart restores the current level with retained globals and const
 
     // Restart closes the old level, so only what was copied above is left of it.
     old_open = false;
+
     const fresh = try old.restart(a, path, system, &startup, 90000);
     defer fresh.deinit(a);
 
@@ -4659,8 +4695,9 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
 
     try std.testing.expect(fresh.inventory.find("IOIL") != 0);
     try std.testing.expect(fresh.inventory.find("IDOCBAG") != 0);
-    try std.testing.expect(!audio.registration_refs.items[departed.pistol_id].active);
-    try std.testing.expect(!audio.registration_refs.items[departed.rifle_id].active);
+    // Their entries may already hold Ranch's sounds, so they are looked for by name.
+    try std.testing.expectEqual(@as(?u32, null), audio.lookup("PRELOAD.wav"));
+    try std.testing.expectEqual(@as(?u32, null), audio.lookup("RRELOAD.wav"));
 
     try std.testing.expectEqual(audio, fresh.sound_ledger.audio.?);
     try std.testing.expectEqual(departed.health_id, audio.lookup("COOL.wav").?);
@@ -4726,6 +4763,7 @@ test "bound Train restart registers its missing doubled door sound again" {
     try old.bindAudio(audio);
 
     old_open = false;
+
     const fresh = try old.restart(a, path, system, &startup, 90000);
     defer fresh.deinit(a);
     var records: usize = 0;

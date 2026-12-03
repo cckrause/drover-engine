@@ -7,33 +7,132 @@
 
 const std = @import("std");
 
-pub const Buffer = struct {
-    samples: []const f32 = &.{},
-    cursor: usize = 0,
+/// One sound played straight from its samples: 8-bit unsigned or 16-bit
+/// signed, mono or stereo, at any rate. The rate change interpolates
+/// linearly between neighbouring frames.
+pub const Sound = struct {
+    pcm: []const u8 = &.{},
+    channels: u16 = 1,
+    bytes_per_sample: u16 = 2,
+    frames: u64 = 0,
+    /// Read position in source frames, with 32 bits of fraction.
+    position: u64 = 0,
+    /// How far `position` moves for each output frame.
+    step: u64 = 0,
     loop: bool = false,
     playing: bool = false,
     complete: bool = false,
     gain: [2]f32 = .{ 1, 1 },
 
-    pub fn mix(self: *Buffer, output: []f32) void {
-        if (!self.playing or self.complete or self.samples.len == 0) return;
+    pub fn init(pcm: []const u8, channels: u16, bits_per_sample: u16) Sound {
+        std.debug.assert(channels == 1 or channels == 2);
+        std.debug.assert(bits_per_sample == 8 or bits_per_sample == 16);
 
+        const bytes = bits_per_sample / 8;
+
+        return .{
+            .pcm = pcm,
+            .channels = channels,
+            .bytes_per_sample = bytes,
+            .frames = pcm.len / (channels * bytes),
+        };
+    }
+
+    pub fn setRate(self: *Sound, source_hz: u32, output_hz: u32) void {
+        std.debug.assert(output_hz > 0);
+        self.step = (@as(u64, source_hz) << 32) / output_hz;
+    }
+
+    pub fn mix(self: *Sound, output: []f32) void {
+        if (!self.playing or self.complete or self.frames == 0) return;
+
+        const end = self.frames << 32;
         var i: usize = 0;
 
         while (i + 1 < output.len) : (i += 2) {
-            if (self.cursor == self.samples.len) {
-                if (self.loop) self.cursor = 0 else {
+            if (self.position >= end) {
+                if (self.loop) self.position %= end else {
                     self.complete = true;
                     return;
                 }
             }
 
-            output[i] += self.samples[self.cursor] * self.gain[0];
-            output[i + 1] += self.samples[self.cursor + 1] * self.gain[1];
-            self.cursor += 2;
+            const index = self.position >> 32;
+            const following = if (index + 1 < self.frames) index + 1 else if (self.loop) 0 else index;
+            const fraction = @as(f32, @floatFromInt(self.position & 0xffff_ffff)) / 0x1_0000_0000;
+            const from = self.frame(index);
+            const to = self.frame(following);
+
+            output[i] += (from[0] + (to[0] - from[0]) * fraction) * self.gain[0];
+            output[i + 1] += (from[1] + (to[1] - from[1]) * fraction) * self.gain[1];
+            self.position += self.step;
         }
 
-        if (!self.loop and self.cursor == self.samples.len) self.complete = true;
+        if (!self.loop and self.position >= end) self.complete = true;
+    }
+
+    fn frame(self: *const Sound, index: u64) [2]f32 {
+        const offset: usize = @intCast(index * self.channels * self.bytes_per_sample);
+        const left = self.sample(offset);
+
+        return .{
+            left,
+            if (self.channels == 2) self.sample(offset + self.bytes_per_sample) else left,
+        };
+    }
+
+    fn sample(self: *const Sound, offset: usize) f32 {
+        return if (self.bytes_per_sample == 1)
+            (@as(f32, @floatFromInt(self.pcm[offset])) - 128) / 128
+        else
+            @as(f32, @floatFromInt(
+                std.mem.readInt(i16, self.pcm[offset..][0..2], .little),
+            )) / 32768;
+    }
+};
+
+/// Samples on their way to the device: the game writes, the device callback
+/// reads. Both sides hold the device lock while they touch it.
+pub const Ring = struct {
+    samples: []f32,
+    start: usize = 0,
+    len: usize = 0,
+    /// Samples the device has taken out since the ring was made.
+    consumed: u64 = 0,
+    playing: bool = false,
+    gain: [2]f32 = .{ 1, 1 },
+
+    pub fn free(self: *const Ring) usize {
+        return self.samples.len - self.len;
+    }
+
+    pub fn clear(self: *Ring) void {
+        self.start = 0;
+        self.len = 0;
+    }
+
+    pub fn write(self: *Ring, values: []const f32) void {
+        std.debug.assert(values.len <= self.free());
+
+        for (values) |value| {
+            self.samples[(self.start + self.len) % self.samples.len] = value;
+            self.len += 1;
+        }
+    }
+
+    /// An empty ring is silence: the samples simply arrive late.
+    pub fn mix(self: *Ring, output: []f32) void {
+        if (!self.playing) return;
+
+        var i: usize = 0;
+
+        while (i + 1 < output.len and self.len >= 2) : (i += 2) {
+            output[i] += self.samples[self.start] * self.gain[0];
+            output[i + 1] += self.samples[(self.start + 1) % self.samples.len] * self.gain[1];
+            self.start = (self.start + 2) % self.samples.len;
+            self.len -= 2;
+            self.consumed += 2;
+        }
     }
 };
 
@@ -51,24 +150,86 @@ fn gain(db: i32) f32 {
     return std.math.pow(f32, 10, @as(f32, @floatFromInt(db)) / 2000);
 }
 
-test "host buffers preserve loop boundaries, pause cursors and completion" {
-    var buffer: Buffer = .{ .samples = &.{ 0.5, -0.5, 1, -1 }, .playing = true, .loop = true };
-    var output = [_]f32{0} ** 6;
+test "sounds play from their samples at any rate, loop and complete" {
+    const pcm = [_]u8{ 0, 0x40, 0, 0xc0, 0, 0, 0, 0x40 };
+    var sound = Sound.init(&pcm, 1, 16);
+    var output = [_]f32{0} ** 12;
 
-    buffer.mix(&output);
-    try std.testing.expectEqualSlices(f32, &.{ 0.5, -0.5, 1, -1, 0.5, -0.5 }, &output);
-    buffer.playing = false;
-    buffer.mix(&output);
-    try std.testing.expectEqual(@as(usize, 2), buffer.cursor);
+    sound.playing = true;
+    sound.loop = true;
 
-    buffer.playing = true;
-    buffer.loop = false;
+    sound.setRate(2, 1);
+    sound.mix(&output);
 
+    try std.testing.expectEqualSlices(
+        f32,
+        &.{ 0.5, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0.5, 0.5, 0, 0 },
+        &output,
+    );
+
+    sound.playing = false;
     @memset(&output, 0);
-    buffer.mix(&output);
+    sound.mix(&output);
+    try std.testing.expectEqual(@as(u64, 4) << 32, sound.position);
 
-    try std.testing.expectEqualSlices(f32, &.{ 1, -1, 0, 0, 0, 0 }, &output);
-    try std.testing.expect(buffer.complete);
+    sound.playing = true;
+    sound.loop = false;
+    sound.position = 3 << 32;
+
+    sound.setRate(1, 2);
+    sound.mix(&output);
+
+    try std.testing.expectEqualSlices(
+        f32,
+        &.{ 0.5, 0.5, 0.5, 0.5, 0, 0, 0, 0, 0, 0, 0, 0 },
+        &output,
+    );
+
+    try std.testing.expect(sound.complete);
+}
+
+test "eight-bit stereo sounds interpolate each channel" {
+    const pcm = [_]u8{ 128, 0, 192, 128 };
+    var sound = Sound.init(&pcm, 2, 8);
+    var output = [_]f32{0} ** 4;
+
+    sound.playing = true;
+
+    sound.setRate(1, 2);
+    sound.mix(&output);
+
+    try std.testing.expectEqualSlices(f32, &.{ 0, -1, 0.25, -0.5 }, &output);
+    try std.testing.expect(!sound.complete);
+}
+
+test "the music ring hands out what was written and stays silent when empty" {
+    var storage: [6]f32 = undefined;
+    var ring: Ring = .{ .samples = &storage, .playing = true };
+    var output = [_]f32{0} ** 4;
+
+    ring.write(&.{ 0.25, -0.25, 0.5, -0.5 });
+    ring.mix(output[0..2]);
+    ring.write(&.{ 1, -1, 0.75, -0.75 });
+
+    try std.testing.expectEqual(@as(usize, 0), ring.free());
+    @memset(&output, 0);
+    ring.mix(&output);
+
+    try std.testing.expectEqualSlices(f32, &.{ 0.5, -0.5, 1, -1 }, &output);
+    try std.testing.expectEqual(@as(u64, 6), ring.consumed);
+
+    ring.playing = false;
+    @memset(&output, 0);
+    ring.mix(&output);
+    try std.testing.expectEqual(@as(usize, 2), ring.len);
+
+    ring.playing = true;
+
+    ring.mix(&output);
+    ring.mix(&output);
+
+    try std.testing.expectEqualSlices(f32, &.{ 0.75, -0.75, 0, 0 }, &output);
+    try std.testing.expectEqual(@as(usize, 0), ring.len);
 }
 
 test "host gains combine decibel pan and volume and clip after summation" {

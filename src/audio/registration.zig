@@ -5,6 +5,7 @@
 //! kept with their clocks and replayed once the device arrives.
 
 const std = @import("std");
+
 const bits = @import("../util/bits.zig");
 const Difficulty = @import("../difficulty.zig").Difficulty;
 const Runtime = @import("runtime.zig").Runtime;
@@ -107,7 +108,10 @@ pub const Ledger = struct {
                     );
 
                 handle.id = id;
-                audio.registrations.items[id].flags = bits.with(audio.registrations.items[id].flags, bits.without(record.flags, .{ .effects = true }));
+                audio.registrations.items[id].flags = bits.with(
+                    audio.registrations.items[id].flags,
+                    bits.without(record.flags, .{ .effects = true }),
+                );
             },
             .release => |index| if (self.handles.items[index].id) |id| audio.releaseRegistration(
                 id,
@@ -786,17 +790,7 @@ test "default pickup replacement survives headless replay and runs startup once"
         parsed.value.results_sha256,
     );
 
-    const runtime = try a.create(Runtime);
-
-    runtime.* = .{
-        .allocator = a,
-        .arena = std.heap.ArenaAllocator.init(a),
-        .archives = undefined,
-        .directory = "",
-        .music_directory = "",
-        .loops = .init(a),
-    };
-
+    const runtime = try Runtime.create(a, undefined);
     defer runtime.deinit();
 
     const case = parsed.value.cases[3];
@@ -818,10 +812,14 @@ test "default pickup replacement survives headless replay and runs startup once"
         try retained.bind(runtime);
 
         try std.testing.expect(!retained.releaseIfOwned(op.name));
+
         var position: usize = 0;
 
-        for (runtime.registrations.items, runtime.registration_refs.items) |record, refs| {
-            if (!refs.active) continue;
+        var walk = runtime.inUse();
+
+        while (walk.next()) |id| {
+            const record = runtime.registrations.items[id];
+            const refs = runtime.registration_refs.items[id];
 
             try std.testing.expect(position < expected.len);
             try std.testing.expectEqualDeep(
@@ -994,7 +992,9 @@ test "enemy template sound ownership is cached across repeated constructors" {
     var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OLOBJ", "OLWEAP", "OUTLAWS" }, &archives) |name, *resource| {
-        resource.* = try fixtures.archive(try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name}));
+        resource.* = try fixtures.archive(
+            try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name}),
+        );
     }
 
     for (corpus.enemies) |case| {

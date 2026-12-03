@@ -5,6 +5,8 @@
 
 const std = @import("std");
 
+const FixedList = @import("../util/fixed_list.zig").FixedList;
+
 pub const sample_rate = 22050;
 
 pub const channels = 2;
@@ -15,6 +17,10 @@ pub const ring_bytes = 0x78000;
 
 const packet_capacity = 0x1000;
 
+/// One frame's decoded sound. It can be no bigger than the ring it goes
+/// into next.
+pub const Pcm = FixedList(u8, error{MovieAudioRingOverflow});
+
 const minimum_packet_bytes = 2 + 1 + 0x400 * 2;
 
 pub const Decoder = struct {
@@ -23,12 +29,7 @@ pub const Decoder = struct {
     written: u32 = 0,
     failed: bool = false,
 
-    pub fn feed(
-        self: *Decoder,
-        allocator: std.mem.Allocator,
-        bytes: []const u8,
-        output: *std.ArrayList(u8),
-    ) !void {
+    pub fn feed(self: *Decoder, bytes: []const u8, output: *Pcm) !void {
         if (self.failed) return error.MovieAudioDecoderFailed;
 
         errdefer self.failed = true;
@@ -60,7 +61,7 @@ pub const Decoder = struct {
             var pcm: [block_bytes]u8 = undefined;
 
             try decodePacket(self.packet[0..length], &pcm);
-            try output.appendSlice(allocator, &pcm);
+            try output.appendSlice(&pcm);
 
             self.written +%= block_bytes;
             self.buffered = 0;
@@ -145,7 +146,6 @@ test "movie audio retains channel shifts, signed low words and literal endian or
 }
 
 test "IACT audio packets survive split length words and multiple packets per chunk" {
-    const allocator = std.testing.allocator;
     var packet: [minimum_packet_bytes]u8 = @splat(0);
 
     std.mem.writeInt(u16, packet[0..2], packet.len - 2, .big);
@@ -155,23 +155,23 @@ test "IACT audio packets survive split length words and multiple packets per chu
     packet[4] = 0xff;
 
     var decoder = Decoder{};
-    var output: std.ArrayList(u8) = .empty;
-    defer output.deinit(allocator);
+    var storage: [2 * block_bytes]u8 = undefined;
+    var output = Pcm.init(&storage);
 
-    try decoder.feed(allocator, packet[0..1], &output);
+    try decoder.feed(packet[0..1], &output);
     try std.testing.expectEqual(@as(usize, 1), decoder.buffered);
-    try decoder.feed(allocator, &.{}, &output);
+    try decoder.feed(&.{}, &output);
     try std.testing.expectError(error.TruncatedMovieAudioPacket, decoder.finish());
 
-    try decoder.feed(allocator, packet[1..2], &output);
-    try decoder.feed(allocator, packet[2 .. packet.len - 1], &output);
+    try decoder.feed(packet[1..2], &output);
+    try decoder.feed(packet[2 .. packet.len - 1], &output);
 
     try std.testing.expectEqual(@as(usize, 0), output.items.len);
     var remainder: [packet.len + 1]u8 = undefined;
     remainder[0] = packet[packet.len - 1];
     @memcpy(remainder[1..], &packet);
 
-    try decoder.feed(allocator, &remainder, &output);
+    try decoder.feed(&remainder, &output);
     try decoder.finish();
 
     try std.testing.expectEqual(@as(u32, 2 * block_bytes), decoder.written);
@@ -184,19 +184,18 @@ test "IACT audio packets survive split length words and multiple packets per chu
 }
 
 test "movie audio rejects overlarge records and truncated literal samples" {
-    const allocator = std.testing.allocator;
     var decoder = Decoder{};
-    var output: std.ArrayList(u8) = .empty;
-    defer output.deinit(allocator);
+    var storage: [block_bytes]u8 = undefined;
+    var output = Pcm.init(&storage);
 
     try std.testing.expectError(
         error.MovieAudioPacketTooLarge,
-        decoder.feed(allocator, &.{ 0x10, 0 }, &output),
+        decoder.feed(&.{ 0x10, 0 }, &output),
     );
 
     try std.testing.expectError(
         error.MovieAudioDecoderFailed,
-        decoder.feed(allocator, &.{}, &output),
+        decoder.feed(&.{}, &output),
     );
 
     var packet: [minimum_packet_bytes]u8 = @splat(0);
@@ -266,13 +265,14 @@ test "movie audio packets and streaming assembly match the reference" {
         );
 
         var decoder = Decoder{};
-        var output: std.ArrayList(u8) = .empty;
-        defer output.deinit(allocator);
+        const storage = try allocator.alloc(u8, ring_bytes);
+        defer allocator.free(storage);
+        var output = Pcm.init(storage);
         var offset: usize = 0;
 
         for (reference.splits, reference.outputs) |length, expected| {
             output.clearRetainingCapacity();
-            try decoder.feed(allocator, input.items[offset..][0..length], &output);
+            try decoder.feed(input.items[offset..][0..length], &output);
 
             offset += length;
 

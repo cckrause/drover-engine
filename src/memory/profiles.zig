@@ -2,10 +2,8 @@
 //! Raising a limit is a deliberate source change. No runtime override or
 //! fallback profile may expand storage after startup.
 
-/// `original_pc` is the shipping profile. `development` only has a bigger
-/// heap so the game runs while music and movies still load whole; it is not
-/// a shipping limit.
-pub const Profile = enum { original_pc, development };
+/// `original_pc` is the shipping profile.
+pub const Profile = enum { original_pc };
 
 pub const Limits = struct {
     heap_bytes: u64,
@@ -18,19 +16,13 @@ pub const Limits = struct {
 
 pub fn get(profile: Profile) Limits {
     return switch (profile) {
-        .development => development: {
-            var limits = get(.original_pc);
-            // TODO: Remove once music and movies load in bounded pieces.
-            limits.heap_bytes = 1024 * 1024 * 1024;
-            break :development limits;
-        },
         .original_pc => .{
             // Usable managed heap capacity; excludes process and host overhead.
             .heap_bytes = 64 * 1024 * 1024,
             // The original game's default resource heap and handle count.
             .resource_bytes = 6000 * 1024,
             .resource_handles = 8192,
-            // What the original asks for to stream a movie; not a cap on movie size.
+            // What the original asks for to stream a movie; one frame must fit.
             .movie_input_bytes = 1024 * 1024,
             // Size of the original's playing-sound table; the mixer still has eight voices.
             .sound_instances = 200,

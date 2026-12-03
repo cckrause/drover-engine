@@ -12,10 +12,12 @@ const audio_platform = @import("audio.zig");
 const mission = @import("mission.zig");
 const movie = @import("movie.zig");
 const sdl = @import("sdl.zig");
+const Workspace = @import("../video/workspace.zig").Workspace;
 
 pub const Host = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    workspace: *Workspace,
     initial_data_path: []const u8,
     disc: u8,
     window: sdl.Window,
@@ -48,6 +50,7 @@ pub const Host = struct {
             self.allocator,
             self.io,
             path,
+            self.workspace,
             self.window,
             self.pixels,
             self.palette,

@@ -11,29 +11,68 @@ const std = @import("std");
 const playback = @import("../video/playback.zig");
 const san = @import("../video/san.zig");
 const presentation = @import("../video/smush_present.zig");
+const Workspace = @import("../video/workspace.zig").Workspace;
 const movie_audio = @import("movie_audio.zig");
 const sdl = @import("sdl.zig");
 const c = sdl.c;
 
 pub const Result = enum { completed, cancelled, quit, frame_limit };
 
+/// The movie file, read a chunk at a time as the movie asks for it.
+const MovieFile = struct {
+    file: std.Io.File,
+    io: std.Io,
+
+    fn open(io: std.Io, path: []const u8) !MovieFile {
+        return .{ .file = try std.Io.Dir.cwd().openFile(io, path, .{}), .io = io };
+    }
+
+    fn close(self: MovieFile) void {
+        self.file.close(self.io);
+    }
+
+    fn input(self: *MovieFile) !san.Input {
+        return .{
+            .reader = .{ .context = self, .len = try self.file.length(self.io), .read = read },
+        };
+    }
+
+    fn read(context: *anyopaque, offset: u64, buffer: []u8) anyerror!void {
+        const self: *MovieFile = @ptrCast(@alignCast(context));
+        if (try self.file.readPositionalAll(self.io, buffer, offset) != buffer.len) return error.TruncatedSan;
+    }
+};
+
 pub fn play(
     allocator: std.mem.Allocator,
     io: std.Io,
     path: []const u8,
+    workspace: *Workspace,
     window: sdl.Window,
     pixels: []u8,
     palette: *[256]u32,
     frames: *usize,
     limit: ?usize,
 ) !Result {
-    return playWithInput(allocator, io, path, window, pixels, palette, frames, limit, null);
+    return playWithInput(
+        allocator,
+        io,
+        path,
+        workspace,
+        window,
+        pixels,
+        palette,
+        frames,
+        limit,
+        null,
+    );
 }
 
 pub fn playWithInput(
     allocator: std.mem.Allocator,
     io: std.Io,
     path: []const u8,
+    workspace: *Workspace,
     window: sdl.Window,
     pixels: []u8,
     palette: *[256]u32,
@@ -41,17 +80,10 @@ pub fn playWithInput(
     limit: ?usize,
     input: ?*sdl.PlayerInput,
 ) !Result {
-    const data = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        allocator,
-        .limited(512 * 1024 * 1024),
-    );
-
-    defer allocator.free(data);
-    var movie = try san.Movie.init(allocator, data);
-    defer movie.deinit(allocator);
-    const sound = try movie_audio.Device.open(allocator);
+    var file = try MovieFile.open(io, path);
+    defer file.close();
+    var movie = try san.Movie.init(workspace, try file.input());
+    const sound = try movie_audio.Device.open(allocator, &workspace.sound);
     defer sound.deinit();
     var clock = try playback.Clock.initAudio(c.SDL_GetTicks(), @intCast(movie.rate));
     var pending: ?san.Frame = null;
@@ -165,22 +197,15 @@ pub fn copy(frame: san.Frame, pixels: []u8) !void {
 }
 
 pub fn renderFrames(
-    allocator: std.mem.Allocator,
     io: std.Io,
     path: []const u8,
+    workspace: *Workspace,
     count: usize,
     pixels: []u8,
 ) ![256]u32 {
-    const data = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        allocator,
-        .limited(512 * 1024 * 1024),
-    );
-
-    defer allocator.free(data);
-    var movie = try san.Movie.init(allocator, data);
-    defer movie.deinit(allocator);
+    var file = try MovieFile.open(io, path);
+    defer file.close();
+    var movie = try san.Movie.init(workspace, try file.input());
 
     @memset(pixels, 0);
     var palette: [256]u32 = @splat(0);
@@ -209,6 +234,8 @@ test "movie loop cancels on Escape and releases its audio for restart" {
 
     const pixels = try allocator.alloc(u8, 640 * 480);
     defer allocator.free(pixels);
+    const workspace = try Workspace.create(allocator);
+    defer workspace.destroy(allocator);
     const window = try sdl.Window.init(pixels, 640, 480);
     defer window.deinit();
     var palette: [256]u32 = @splat(0x123456);
@@ -222,7 +249,17 @@ test "movie loop cancels on Escape and releases its audio for restart" {
 
     try std.testing.expectEqual(
         Result.cancelled,
-        try play(allocator, std.testing.io, path, window, pixels, &palette, &frames, null),
+        try play(
+            allocator,
+            std.testing.io,
+            path,
+            workspace,
+            window,
+            pixels,
+            &palette,
+            &frames,
+            null,
+        ),
     );
 
     try std.testing.expectEqualSlices(u32, &saved, &palette);
@@ -233,7 +270,7 @@ test "movie loop cancels on Escape and releases its audio for restart" {
 
     try std.testing.expectEqual(
         Result.frame_limit,
-        try play(allocator, std.testing.io, path, window, pixels, &palette, &frames, 24),
+        try play(allocator, std.testing.io, path, workspace, window, pixels, &palette, &frames, 24),
     );
 
     try std.testing.expectEqual(@as(usize, 24), frames);

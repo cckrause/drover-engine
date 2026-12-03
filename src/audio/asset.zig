@@ -43,27 +43,7 @@ pub fn decode(bytes: []const u8) !Wave {
         cursor += size;
 
         if (std.mem.eql(u8, tag, "fmt ")) {
-            if (size < 16) return error.InvalidWaveFormat;
-            if (read(u16, payload, 0) != 1) return error.UnsupportedWaveEncoding;
-
-            const wave: Wave = .{
-                .channels = read(u16, payload, 2),
-                .sample_rate = read(u32, payload, 4),
-                .byte_rate = read(u32, payload, 8),
-                .block_align = read(u16, payload, 12),
-                .bits_per_sample = read(u16, payload, 14),
-                .pcm = &.{},
-            };
-
-            if (wave.channels != 1 and wave.channels != 2) return error.UnsupportedWaveChannels;
-            if (wave.bits_per_sample != 8 and wave.bits_per_sample != 16) return error.UnsupportedWaveBits;
-
-            const alignment = wave.channels * (wave.bits_per_sample / 8);
-            if (wave.sample_rate == 0 or wave.block_align != alignment or
-                @as(u64, wave.sample_rate) * alignment != wave.byte_rate)
-                return error.InvalidWaveFormat;
-
-            format = wave;
+            format = try parseFormat(payload);
         } else {
             var wave = format orelse return error.MissingWaveFormat;
             if (size == 0) return error.InvalidWaveData;
@@ -73,6 +53,31 @@ pub fn decode(bytes: []const u8) !Wave {
     }
 
     return result orelse error.MissingWaveData;
+}
+
+/// The "fmt " chunk's payload, as a wave with no samples yet.
+pub fn parseFormat(payload: []const u8) !Wave {
+    if (payload.len < 16) return error.InvalidWaveFormat;
+    if (read(u16, payload, 0) != 1) return error.UnsupportedWaveEncoding;
+
+    const wave: Wave = .{
+        .channels = read(u16, payload, 2),
+        .sample_rate = read(u32, payload, 4),
+        .byte_rate = read(u32, payload, 8),
+        .block_align = read(u16, payload, 12),
+        .bits_per_sample = read(u16, payload, 14),
+        .pcm = &.{},
+    };
+
+    if (wave.channels != 1 and wave.channels != 2) return error.UnsupportedWaveChannels;
+    if (wave.bits_per_sample != 8 and wave.bits_per_sample != 16) return error.UnsupportedWaveBits;
+
+    const alignment = wave.channels * (wave.bits_per_sample / 8);
+    if (wave.sample_rate == 0 or wave.block_align != alignment or
+        @as(u64, wave.sample_rate) * alignment != wave.byte_rate)
+        return error.InvalidWaveFormat;
+
+    return wave;
 }
 
 fn validateContainer(bytes: []const u8) !void {
@@ -177,7 +182,10 @@ test "all effects and taunts match independent loader PCM hashes" {
     };
 
     inline for (archives) |entry| {
-        const archive = try @import("../testing/fixtures.zig").archive("inputs/OUTLAWS_CD1/OUTLAWS/" ++ entry[0]);
+        const archive = try @import("../testing/fixtures.zig").archive(
+            "inputs/OUTLAWS_CD1/OUTLAWS/" ++ entry[0],
+        );
+
         var iterator = archive.directory().iterator();
         var count: usize = 0;
         var hash = std.crypto.hash.sha2.Sha256.init(.{});

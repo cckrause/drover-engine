@@ -4,23 +4,32 @@
 //! A registration is matched by name against a 13-byte field that is not
 //! terminated for longer names, so two sounds whose names share that prefix
 //! are the same registration as far as this layer is concerned.
+//!
+//! Three things are kept apart: registrations (who asked for a sound),
+//! loaded sounds (a sound file's samples, read on first play) and playing
+//! instances (in the engine). Both tables have a fixed size and hand out
+//! retired entries again. A loaded sound goes when its registration does,
+//! or at the level's end if the level read it; neither happens while
+//! anything still plays it.
 
 const std = @import("std");
+
 const bits = @import("../util/bits.zig");
+const FixedList = @import("../util/fixed_list.zig").FixedList;
 
 const lab = @import("../assets/lab.zig");
 const level = @import("../assets/level.zig");
 const campaign = @import("../campaign.zig");
 const title = @import("../game/title.zig");
+const ResourceStore = @import("../platform/ResourceStore.zig");
 const camera = @import("../render/backends/software/camera.zig");
 const scene = @import("../render/scene.zig");
+const fixtures = @import("../testing/fixtures.zig");
 const ambient_module = @import("ambient.zig");
 const asset = @import("asset.zig");
 const sound = @import("engine.zig");
 const music = @import("music.zig");
 const occlusion = @import("occlusion.zig");
-const fixtures = @import("../testing/fixtures.zig");
-const ResourceStore = @import("../platform/ResourceStore.zig");
 const Archive = ResourceStore.Archive;
 pub const Request = @import("request.zig").Request;
 
@@ -42,45 +51,88 @@ pub const World = struct {
     visibility: ?*occlusion.Cache = null,
 };
 
+/// One entry per sound file in the shipped sound archives: OLSFX.LAB has 239
+/// and OLTAUNT.LAB 1,236; the system archive and the patches have none. A
+/// name is registered at most once at a time, so this many registrations
+/// can only be in use if every sound file is. Names no archive holds take an
+/// entry too and share that room, since no level comes near using every
+/// file. A test checks the shipped archives.
+pub const max_sounds = 239 + 1236;
+
+pub const TooManySounds = error{TooManySounds};
+
+pub const References = struct { count: i32 = 1, active: bool = true, stop_all_instances: u32 = 0 };
+
+/// Set by the output device: lets go of every voice it is playing, so no
+/// voice reads a loaded sound after it is gone.
+pub const Mixer = struct {
+    context: *anyopaque,
+    stopAll: *const fn (context: *anyopaque) void,
+};
+
+/// The tables' storage, made once when the runtime opens.
+pub const Tables = struct {
+    registrations: [max_sounds]Registration,
+    registration_refs: [max_sounds]References,
+    registration_names: [max_sounds]lab.NameBuffer,
+    /// Registrations in use, oldest first; lookups walk them in this order.
+    next: [max_sounds]?u16,
+    previous: [max_sounds]?u16,
+    free_registrations: [max_sounds]u16,
+    waves: [max_sounds]asset.Wave,
+    names: [max_sounds][]const u8,
+    resource_names: [max_sounds]lab.NameBuffer,
+    resource_flags: [max_sounds]sound.Flags,
+    registration_ids: [max_sounds]u32,
+    lifetimes: [max_sounds]ResourceStore.Lifetime,
+    free_resources: [max_sounds]u16,
+};
+
+/// The registration of a loaded sound that has gone.
+pub const retired = std.math.maxInt(u32);
+
 pub const Runtime = struct {
     allocator: std.mem.Allocator,
-    arena: std.heap.ArenaAllocator,
+    tables: *Tables,
     archives: [3]Archive,
     /// Where the mounted sound archives lie.
     directory: []const u8,
     directory_buffer: [std.fs.max_path_bytes]u8 = undefined,
     music_directory: []const u8,
+    music_directory_buffer: [std.fs.max_path_bytes]u8 = undefined,
     engine: sound.Engine = .{ .effects_volume = 58, .speech_volume = 58 },
-    waves: std.ArrayList(asset.Wave) = .empty,
-    names: std.ArrayList([]const u8) = .empty,
-    resource_flags: std.ArrayList(sound.Flags) = .empty,
-    registrations: std.ArrayList(Registration) = .empty,
-    registration_refs: std.ArrayList(
-        struct { count: i32 = 1, active: bool = true, stop_all_instances: u32 = 0 },
-    ) = .empty,
+    /// Loaded sounds, by number. A gone entry keeps its place, with the
+    /// registration `retired` and no name, until it is handed out again.
+    waves: FixedList(asset.Wave, TooManySounds),
+    names: FixedList([]const u8, TooManySounds),
+    resource_flags: FixedList(sound.Flags, TooManySounds),
+    registration_ids: FixedList(u32, TooManySounds),
+    free_resource_count: usize = 0,
+    /// Registrations by number, retired ones included until they are reused.
+    registrations: FixedList(Registration, TooManySounds),
+    registration_refs: FixedList(References, TooManySounds),
+    first_registration: ?u16 = null,
+    last_registration: ?u16 = null,
+    free_registration_count: usize = 0,
     instance_registrations: [sound.instance_count]?u32 = @splat(null),
     startup_registered: bool = false,
     doors_registered: bool = false,
     default_pickup_registration: ?u32 = null,
-    registration_ids: std.ArrayList(u32) = .empty,
     loops: std.AutoHashMap(usize, Handle),
     visibility: ?occlusion.Cache = null,
     script: ?music.Script = null,
     music_resources: ?Archive = null,
     music_name: []const u8 = "",
+    music_name_buffer: lab.NameBuffer = undefined,
     player: ?music.Player = null,
-    music_bytes: ?[]u8 = null,
-    music_wave: ?asset.Wave = null,
+    music_track: ?MusicTrack = null,
     music_generation: u64 = 0,
     music_deadline: ?u32 = null,
     music_pause_depth: u32 = 0,
     music_pause_remaining: ?u32 = null,
     ambient: ?ambient_module.Scheduler = null,
     ambient_resources: []u32 = &.{},
-    /// Index of the first sample the open level loaded.
-    first_level_wave: ?usize = null,
-    /// Lowest sample index dropped since the device last synced.
-    dropped_samples_from: ?usize = null,
+    mixer: ?Mixer = null,
 
     const Handle = struct { id: u32, generation: u64 };
 
@@ -89,22 +141,41 @@ pub const Runtime = struct {
         data_path: []const u8,
         system: Archive,
     ) !*Runtime {
+        const self = try create(a, undefined);
+        errdefer self.deinit();
+
+        const directory = std.fs.path.dirname(data_path) orelse ".";
+        if (directory.len > self.music_directory_buffer.len) return error.NameTooLong;
+
+        @memcpy(self.music_directory_buffer[0..directory.len], directory);
+        self.music_directory = self.music_directory_buffer[0..directory.len];
+
+        try self.mountSounds(data_path, system);
+
+        return self;
+    }
+
+    /// A runtime with the given archives and nothing mounted by it; tests
+    /// use it directly.
+    pub fn create(a: std.mem.Allocator, archives: [3]Archive) !*Runtime {
         const self = try a.create(Runtime);
         errdefer a.destroy(self);
+        const tables = try a.create(Tables);
 
         self.* = .{
             .allocator = a,
-            .arena = std.heap.ArenaAllocator.init(a),
-            .archives = undefined,
-            .directory = undefined,
-            .music_directory = undefined,
+            .tables = tables,
+            .archives = archives,
+            .directory = "",
+            .music_directory = "",
+            .waves = .init(&tables.waves),
+            .names = .init(&tables.names),
+            .resource_flags = .init(&tables.resource_flags),
+            .registration_ids = .init(&tables.registration_ids),
+            .registrations = .init(&tables.registrations),
+            .registration_refs = .init(&tables.registration_refs),
             .loops = std.AutoHashMap(usize, Handle).init(a),
         };
-
-        errdefer self.arena.deinit();
-
-        self.music_directory = try self.arena.allocator().dupe(u8, std.fs.path.dirname(data_path) orelse ".");
-        try self.mountSounds(data_path, system);
 
         return self;
     }
@@ -145,13 +216,7 @@ pub const Runtime = struct {
     pub fn deinit(self: *Runtime) void {
         self.endLevel();
         self.loops.deinit();
-        self.waves.deinit(self.allocator);
-        self.names.deinit(self.allocator);
-        self.resource_flags.deinit(self.allocator);
-        self.registrations.deinit(self.allocator);
-        self.registration_refs.deinit(self.allocator);
-        self.registration_ids.deinit(self.allocator);
-        self.arena.deinit();
+        self.allocator.destroy(self.tables);
         self.allocator.destroy(self);
     }
 
@@ -168,35 +233,87 @@ pub const Runtime = struct {
     ) !u32 {
         if (resource_type != 0x57415644) return error.UnsupportedSoundResourceType;
         if (name.len == 0) return error.UnsupportedSoundName;
+        if (name.len > lab.max_name_len) return error.NameTooLong;
 
-        for (self.registrations.items, 0..) |stored, index| if (self.registration_refs.items[index].active and try self.nameMatches(stored.name, name)) {
-            self.registration_refs.items[index].count +%= 1;
-            return @intCast(index);
+        var walk = self.inUse();
+
+        while (walk.next()) |id| if (try self.nameMatches(
+            self.registrations.items[id].name,
+            name,
+        )) {
+            self.registration_refs.items[id].count +%= 1;
+            return id;
         };
 
-        const registered_name = try self.arena.allocator().dupe(u8, name);
+        const id: u32 = if (self.free_registration_count > 0) reuse: {
+            self.free_registration_count -= 1;
+            break :reuse self.tables.free_registrations[self.free_registration_count];
+        } else fresh: {
+            try self.registrations.append(undefined);
+            try self.registration_refs.append(undefined);
+            break :fresh @intCast(self.registrations.items.len - 1);
+        };
 
-        try self.registration_refs.ensureUnusedCapacity(self.allocator, 1);
-        try self.registrations.append(
-            self.allocator,
-            .{
-                .name = registered_name,
-                .resource_type = resource_type,
-                .priority = priority,
-                .registered_at = now,
-            },
-        );
+        const stored = self.tables.registration_names[id][0..name.len];
 
-        self.registration_refs.appendAssumeCapacity(.{});
+        @memcpy(stored, name);
 
-        return @intCast(self.registrations.items.len - 1);
+        self.registrations.items[id] = .{
+            .name = stored,
+            .resource_type = resource_type,
+            .priority = priority,
+            .registered_at = now,
+        };
+
+        self.registration_refs.items[id] = .{};
+
+        self.linkRegistration(@intCast(id));
+
+        return id;
+    }
+
+    /// The registrations in use, oldest first.
+    pub fn inUse(self: *const Runtime) InUse {
+        return .{ .runtime = self, .cursor = self.first_registration };
+    }
+
+    pub const InUse = struct {
+        runtime: *const Runtime,
+        cursor: ?u16,
+
+        pub fn next(self: *InUse) ?u32 {
+            const id = self.cursor orelse return null;
+            self.cursor = self.runtime.tables.next[id];
+
+            return id;
+        }
+    };
+
+    fn linkRegistration(self: *Runtime, id: u16) void {
+        self.tables.next[id] = null;
+        self.tables.previous[id] = self.last_registration;
+
+        if (self.last_registration) |last| self.tables.next[last] = id else self.first_registration = id;
+
+        self.last_registration = id;
+    }
+
+    fn unlinkRegistration(self: *Runtime, id: u16) void {
+        const next = self.tables.next[id];
+        const previous = self.tables.previous[id];
+
+        if (previous) |value| self.tables.next[value] = next else self.first_registration = next;
+        if (next) |value| self.tables.previous[value] = previous else self.last_registration = previous;
     }
 
     pub fn soundStartsWith(self: *const Runtime, prefix: []const u8) !bool {
         for (self.archives) |archive| {
             var buffer: [2]Archive = undefined;
 
-            for (archive.patches(&buffer)) |patch| if (try archiveStartsWith(patch, prefix)) return true;
+            for (archive.patches(
+                &buffer,
+            )) |patch| if (try archiveStartsWith(patch, prefix)) return true;
+
             if (try archiveStartsWith(archive, prefix)) return true;
         }
 
@@ -204,7 +321,12 @@ pub const Runtime = struct {
     }
 
     pub fn lookup(self: *const Runtime, name: []const u8) ?u32 {
-        for (self.registrations.items, 0..) |stored, index| if (self.registration_refs.items[index].active and std.ascii.eqlIgnoreCase(stored.name, name)) return @intCast(index);
+        var walk = self.inUse();
+
+        while (walk.next()) |id| if (std.ascii.eqlIgnoreCase(
+            self.registrations.items[id].name,
+            name,
+        )) return id;
 
         return null;
     }
@@ -221,6 +343,8 @@ pub const Runtime = struct {
         return id;
     }
 
+    /// Retires the registration once nothing holds or plays it, and with it
+    /// the sounds loaded for it. Both entries are handed out again later.
     pub fn releaseRegistration(self: *Runtime, id: u32) void {
         const refs = &self.registration_refs.items[id];
         if (!refs.active) return;
@@ -229,9 +353,16 @@ pub const Runtime = struct {
         if (refs.count != 0) return;
         if (self.instanceCount(id) != 0) return;
 
-        for (self.engine.voices) |voice| if (voice.active and voice.asset < self.registration_ids.items.len and self.registration_ids.items[voice.asset] == id) return;
+        for (self.engine.voices) |voice| if (voice.active and voice.asset < self.registration_ids.items.len and
+            self.registration_ids.items[voice.asset] == id) return;
 
         refs.active = false;
+        self.unlinkRegistration(@intCast(id));
+
+        self.tables.free_registrations[self.free_registration_count] = @intCast(id);
+        self.free_registration_count += 1;
+
+        for (self.registration_ids.items, 0..) |owner, resource| if (owner == id) self.retireResource(resource);
     }
 
     pub fn allocateInstance(self: *Runtime, registration: u32) ?u32 {
@@ -283,18 +414,41 @@ pub const Runtime = struct {
         const lifetime = levelLifetime(archive);
         const wave = try asset.decode(try archive.keep(wanted, asset.resource_type, lifetime));
 
-        if (lifetime == .level and self.first_level_wave == null) self.first_level_wave = self.waves.items.len;
+        const resource: usize = if (self.free_resource_count > 0) reuse: {
+            self.free_resource_count -= 1;
+            break :reuse self.tables.free_resources[self.free_resource_count];
+        } else fresh: {
+            try self.waves.append(undefined);
 
-        try self.names.ensureUnusedCapacity(self.allocator, 1);
-        try self.waves.ensureUnusedCapacity(self.allocator, 1);
-        try self.resource_flags.ensureUnusedCapacity(self.allocator, 1);
-        try self.registration_ids.ensureUnusedCapacity(self.allocator, 1);
-        self.names.appendAssumeCapacity(try self.arena.allocator().dupe(u8, wanted));
-        self.waves.appendAssumeCapacity(wave);
-        self.resource_flags.appendAssumeCapacity(self.registrations.items[registration].flags);
-        self.registration_ids.appendAssumeCapacity(registration);
+            self.names.append(undefined) catch unreachable;
+            self.resource_flags.append(undefined) catch unreachable;
+            self.registration_ids.append(undefined) catch unreachable;
+            break :fresh self.waves.items.len - 1;
+        };
 
-        return @intCast(self.waves.items.len - 1);
+        const stored = self.tables.resource_names[resource][0..wanted.len];
+
+        @memcpy(stored, wanted);
+
+        self.names.items[resource] = stored;
+        self.waves.items[resource] = wave;
+        self.resource_flags.items[resource] = self.registrations.items[registration].flags;
+        self.registration_ids.items[resource] = registration;
+        self.tables.lifetimes[resource] = lifetime;
+
+        return @intCast(resource);
+    }
+
+    fn retireResource(self: *Runtime, resource: usize) void {
+        std.debug.assert(self.registration_ids.items[resource] != retired);
+
+        for (self.engine.voices) |voice| std.debug.assert(!voice.active or voice.asset != resource);
+
+        self.registration_ids.items[resource] = retired;
+        self.names.items[resource] = "";
+        self.waves.items[resource] = undefined;
+        self.tables.free_resources[self.free_resource_count] = @intCast(resource);
+        self.free_resource_count += 1;
     }
 
     pub fn beginLevel(
@@ -328,7 +482,11 @@ pub const Runtime = struct {
         self.script = null;
         self.player = null;
         self.script = try music.Script.parse(self.allocator, bytes);
-        self.music_name = try self.arena.allocator().dupe(u8, name);
+        if (name.len > self.music_name_buffer.len) return error.NameTooLong;
+
+        @memcpy(self.music_name_buffer[0..name.len], name);
+
+        self.music_name = self.music_name_buffer[0..name.len];
         self.player = .{ .script = &self.script.? };
 
         try self.selectMusic(io, try self.player.?.restore(cue), now);
@@ -354,10 +512,9 @@ pub const Runtime = struct {
 
         self.player = null;
 
-        if (self.music_bytes) |bytes| self.allocator.free(bytes);
+        if (self.music_track) |track| track.close();
 
-        self.music_bytes = null;
-        self.music_wave = null;
+        self.music_track = null;
         self.music_deadline = null;
         self.music_pause_remaining = null;
         self.music_pause_depth = 0;
@@ -384,20 +541,17 @@ pub const Runtime = struct {
         self.dropLevelSamples();
     }
 
-    /// Forgets the samples the level loaded; they are always the last ones.
-    /// The device drops what it converted from them on its next sync.
+    /// Forgets the sounds the level loaded, whose bytes go when the level's
+    /// resources do. Everything was stopped first, and the device lets go of
+    /// its voices here, before those bytes can be reused.
     fn dropLevelSamples(self: *Runtime) void {
-        const first = self.first_level_wave orelse return;
+        if (self.mixer) |mixer| mixer.stopAll(mixer.context);
 
-        std.debug.assert(first <= self.waves.items.len);
-        for (self.engine.voices) |voice| std.debug.assert(!voice.active or voice.asset < first);
-
-        self.waves.shrinkRetainingCapacity(first);
-        self.names.shrinkRetainingCapacity(first);
-        self.resource_flags.shrinkRetainingCapacity(first);
-        self.registration_ids.shrinkRetainingCapacity(first);
-        self.dropped_samples_from = @min(self.dropped_samples_from orelse first, first);
-        self.first_level_wave = null;
+        for (self.registration_ids.items, 0..) |owner, resource| {
+            if (owner != retired and self.tables.lifetimes[resource] == .level) self.retireResource(
+                resource,
+            );
+        }
     }
 
     pub fn pauseMusic(self: *Runtime, now: u32) void {
@@ -430,8 +584,8 @@ pub const Runtime = struct {
     }
 
     pub fn musicStarted(self: *Runtime, now: u32) void {
-        if (self.music_wave) |wave| {
-            const duration = music.completionDelay(@intCast(wave.pcm.len / 2352));
+        if (self.music_track) |track| {
+            const duration = music.completionDelay(@intCast(track.sectors()));
             self.music_deadline = now +% duration;
             if (self.musicPaused()) self.music_pause_remaining = duration;
         }
@@ -489,7 +643,11 @@ pub const Runtime = struct {
                 const record = self.registrations.items[registration];
                 var params = source.params();
 
-                params.flags = bits.with(record.flags, .{ .spatial = true, .loop = true, .ambient = true });
+                params.flags = bits.with(
+                    record.flags,
+                    .{ .spatial = true, .loop = true, .ambient = true },
+                );
+
                 params.priority = @bitCast(record.priority);
                 params.volume = @bitCast(record.volume);
                 _ = try self.engine.admit(
@@ -589,7 +747,10 @@ pub const Runtime = struct {
         );
 
         params.flags = bits.with(params.flags, self.resource_flags.items[resource]);
-        params.flags = bits.with(params.flags, self.registrations.items[self.registration_ids.items[resource]].flags);
+        params.flags = bits.with(
+            params.flags,
+            self.registrations.items[self.registration_ids.items[resource]].flags,
+        );
 
         for (self.ambient_resources) |registered| if (registered == resource) {
             params.flags.loop = true;
@@ -650,39 +811,25 @@ pub const Runtime = struct {
     }
 
     fn selectMusic(self: *Runtime, io: std.Io, track: ?music.Track, now: u32) !void {
-        var bytes: ?[]u8 = null;
-        var wave: ?asset.Wave = null;
+        var opened: ?MusicTrack = null;
         var deadline: ?u32 = null;
 
         if (track) |selected| {
-            const name = try std.fmt.allocPrint(
-                self.allocator,
-                "TRACK{d:0>2}.WAV",
-                .{selected.number},
-            );
-
-            defer self.allocator.free(name);
-            const path = if (std.ascii.eqlIgnoreCase(selected.disc, "OUTLAWS_1"))
-                try std.fs.path.join(
-                    self.allocator,
-                    &.{ self.music_directory, "..", "AUDIO", name },
-                )
+            const disc: []const u8 = if (std.ascii.eqlIgnoreCase(selected.disc, "OUTLAWS_1"))
+                "../AUDIO"
             else if (std.ascii.eqlIgnoreCase(selected.disc, "OUTLAWS_2"))
-                try std.fs.path.join(
-                    self.allocator,
-                    &.{ self.music_directory, "..", "..", "OUTLAWS_CD2", "AUDIO", name },
-                )
+                "../../OUTLAWS_CD2/AUDIO"
             else
                 return error.UnsupportedMusicDisc;
 
-            defer self.allocator.free(path);
+            var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+            const path = std.fmt.bufPrint(
+                &path_buffer,
+                "{s}/{s}/TRACK{d:0>2}.WAV",
+                .{ self.music_directory, disc, selected.number },
+            ) catch return error.NameTooLong;
 
-            bytes = std.Io.Dir.cwd().readFileAlloc(
-                io,
-                path,
-                self.allocator,
-                .limited(256 * 1024 * 1024),
-            ) catch |err| {
+            opened = MusicTrack.open(io, path) catch |err| {
                 std.log.err(
                     "cannot load music track {s}: {s}; the ripped audio tracks belong next to the game data",
                     .{ path, @errorName(err) },
@@ -691,23 +838,92 @@ pub const Runtime = struct {
                 return err;
             };
 
-            errdefer self.allocator.free(bytes.?);
-            wave = try asset.decode(bytes.?);
-
-            const value = wave.?;
-            if (value.channels != 2 or value.sample_rate != 44100 or value.bits_per_sample != 16 or value.pcm.len % 2352 != 0)
-                return error.InvalidCdAudioTrack;
-
-            deadline = now +% music.completionDelay(@intCast(value.pcm.len / 2352));
+            deadline = now +% music.completionDelay(@intCast(opened.?.sectors()));
         }
 
-        if (self.music_bytes) |old| self.allocator.free(old);
+        if (self.music_track) |old| old.close();
 
-        self.music_bytes = bytes;
-        self.music_wave = wave;
+        self.music_track = opened;
         self.music_generation +%= 1;
         self.music_deadline = deadline;
         self.music_pause_remaining = null;
+    }
+};
+
+/// A ripped CD track: only its header is read when it is picked; the output
+/// device reads the samples a piece at a time while it plays.
+pub const MusicTrack = struct {
+    file: std.Io.File,
+    io: std.Io,
+    /// Where the samples start in the file, and how many bytes they take.
+    start: u64,
+    len: u64,
+
+    pub const sector_bytes = 2352;
+
+    pub fn open(io: std.Io, path: []const u8) !MusicTrack {
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
+        errdefer file.close(io);
+
+        var header: [12]u8 = undefined;
+        if (try file.readPositionalAll(io, &header, 0) != header.len) return error.TruncatedWave;
+        if (!std.mem.eql(u8, header[0..4], "RIFF") or !std.mem.eql(u8, header[8..12], "WAVE"))
+            return error.UnsupportedAudioFormat;
+
+        const end = @as(u64, std.mem.readInt(u32, header[4..8], .little)) + 8;
+        if (end > try file.length(io)) return error.TruncatedWave;
+
+        var format: ?asset.Wave = null;
+        var cursor: u64 = header.len;
+
+        // A plain walk over the chunks: the tracks are ripped files, not game data.
+        while (cursor + 8 <= end) {
+            var chunk: [8]u8 = undefined;
+            if (try file.readPositionalAll(io, &chunk, cursor) != chunk.len) return error.TruncatedWave;
+
+            const size: u64 = std.mem.readInt(u32, chunk[4..8], .little);
+            const start = cursor + chunk.len;
+            if (size > end - start) return error.TruncatedWave;
+
+            if (std.mem.eql(u8, chunk[0..4], "fmt ")) {
+                var payload: [16]u8 = undefined;
+                if (size < payload.len) return error.InvalidWaveFormat;
+                if (try file.readPositionalAll(io, &payload, start) != payload.len) return error.TruncatedWave;
+
+                format = try asset.parseFormat(&payload);
+            } else if (std.mem.eql(u8, chunk[0..4], "data")) {
+                const wave = format orelse return error.MissingWaveFormat;
+
+                if (wave.channels != 2 or wave.sample_rate != 44100 or wave.bits_per_sample != 16 or
+                    size % sector_bytes != 0) return error.InvalidCdAudioTrack;
+
+                return .{ .file = file, .io = io, .start = start, .len = size };
+            }
+
+            cursor = start + size + (size & 1);
+        }
+
+        return error.MissingWaveData;
+    }
+
+    pub fn close(self: MusicTrack) void {
+        self.file.close(self.io);
+    }
+
+    pub fn sectors(self: MusicTrack) u64 {
+        return self.len / sector_bytes;
+    }
+
+    /// Reads samples from `offset` bytes into the track; fewer than asked
+    /// only at its end.
+    pub fn read(self: MusicTrack, offset: u64, buffer: []u8) !usize {
+        if (offset >= self.len) return 0;
+
+        const count: usize = @intCast(@min(buffer.len, self.len - offset));
+        if (try self.file.readPositionalAll(self.io, buffer[0..count], self.start + offset) != count)
+            return error.TruncatedWave;
+
+        return count;
     }
 };
 
@@ -777,17 +993,7 @@ test "sound ownership frees only an unreferenced registration without instances"
     );
 
     for (parsed.value.cases) |case| {
-        const runtime = try a.create(Runtime);
-
-        runtime.* = .{
-            .allocator = a,
-            .arena = std.heap.ArenaAllocator.init(a),
-            .archives = undefined,
-            .directory = "",
-            .music_directory = "",
-            .loops = std.AutoHashMap(usize, Runtime.Handle).init(a),
-        };
-
+        const runtime = try Runtime.create(a, undefined);
         defer runtime.deinit();
 
         var instance: u32 = 0;
@@ -809,12 +1015,14 @@ test "sound ownership frees only an unreferenced registration without instances"
 
             var position: usize = 0;
 
-            for (runtime.registrations.items, runtime.registration_refs.items, 0..) |record, refs, id| {
-                if (!refs.active) continue;
+            var walk = runtime.inUse();
 
+            while (walk.next()) |id| {
+                const record = runtime.registrations.items[id];
+                const refs = runtime.registration_refs.items[id];
                 var instances: u32 = 0;
 
-                for (runtime.engine.allocated, runtime.instance_registrations) |allocated, registration| if (allocated and registration == @as(u32, @intCast(id))) {
+                for (runtime.engine.allocated, runtime.instance_registrations) |allocated, registration| if (allocated and registration == id) {
                     instances += 1;
                 };
 
@@ -853,6 +1061,7 @@ test "default pickup replacement preserves unresolved name comparisons" {
     std.mem.writeInt(u32, data[28..32], 0x57415644, .little);
 
     @memcpy(data[32..][0..name.len], name);
+
     const fixtures_module = @import("../testing/fixtures.zig");
     const archive = try fixtures_module.bytesArchive(&data, .system_1);
     defer fixtures_module.closeArchive(archive);
@@ -860,18 +1069,9 @@ test "default pickup replacement preserves unresolved name comparisons" {
     defer fixtures_module.closeArchive(empty);
 
     for ([_]bool{ true, false }) |shipped| {
-        const runtime = try a.create(Runtime);
-
-        runtime.* = .{
-            .allocator = a,
-            .arena = std.heap.ArenaAllocator.init(a),
-            .archives = .{ if (shipped) archive else empty, empty, empty },
-            .directory = "",
-            .music_directory = "",
-            .loops = .init(a),
-        };
-
+        const runtime = try Runtime.create(a, .{ if (shipped) archive else empty, empty, empty });
         defer runtime.deinit();
+
         _ = try runtime.replaceDefaultPickup(name, 100);
 
         const replacement = try runtime.replaceDefaultPickup(name, 200);
@@ -911,17 +1111,8 @@ test "default pickup replacement preserves unresolved name comparisons" {
 
 test "mission popup music pause preserves the reference CD deadline and nested calls" {
     const a = std.testing.allocator;
-    var runtime: Runtime = .{
-        .allocator = a,
-        .arena = std.heap.ArenaAllocator.init(a),
-        .archives = undefined,
-        .directory = "",
-        .music_directory = "",
-        .loops = std.AutoHashMap(usize, Runtime.Handle).init(a),
-    };
-
-    defer runtime.arena.deinit();
-    defer runtime.loops.deinit();
+    const runtime = try Runtime.create(a, undefined);
+    defer runtime.deinit();
 
     runtime.music_deadline = 201882;
     const effect = (try runtime.engine.start(0, 11025, .{ .flags = .{ .effects = true } }, 1000)).?;
@@ -1125,4 +1316,75 @@ test "ambient runtime preserves failed admission and shared resource loop state"
 
     try std.testing.expect(runtime.engine.find(second) == null);
     try std.testing.expect(!runtime.ambient.?.sources[0].entered);
+}
+
+test "the sound tables hold every sound file of the shipped discs" {
+    for ([_][]const u8{ "inputs/OUTLAWS_CD1/OUTLAWS/", "inputs/OUTLAWS_CD2/OUTLAWS/" }) |disc| {
+        var count: usize = 0;
+
+        for ([_][]const u8{
+            title.current.system_archive,
+            title.current.sound_archives[0],
+            title.current.sound_archives[1],
+        }) |name| {
+            var path: [std.fs.max_path_bytes]u8 = undefined;
+            const archive = try fixtures.archive(
+                try std.fmt.bufPrint(&path, "{s}{s}", .{ disc, name }),
+            );
+
+            var entries = archive.directory().iterator();
+
+            while (try entries.next()) |entry| {
+                if (std.ascii.endsWithIgnoreCase(entry.name, ".wav")) count += 1;
+            }
+        }
+
+        try std.testing.expectEqual(@as(usize, max_sounds), count);
+    }
+}
+
+test "retired sound entries are handed out again once nothing plays them" {
+    const a = std.testing.allocator;
+    const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
+    const system = try fixtures.privateArchive(path);
+    defer fixtures.closeArchive(system);
+    const runtime = try Runtime.open(a, path, system);
+    defer runtime.deinit();
+
+    try system.store.beginLevel();
+
+    const rifle = try runtime.declare("RIFLOUT.WAV", asset.resource_type, 64, 0);
+    const rifle_sound = try runtime.registerAt("RIFLOUT.WAV", asset.resource_type, 64, 0);
+    const playing = (try runtime.play(.{ .basename = "RIFLOUT" }, null, 1)).?;
+
+    runtime.releaseRegistration(rifle);
+
+    try std.testing.expect(runtime.registration_refs.items[rifle].active);
+    try std.testing.expectEqual(rifle, runtime.registration_ids.items[rifle_sound]);
+
+    runtime.engine.stop(playing);
+    try std.testing.expectEqual(
+        rifle,
+        try runtime.declare("RIFLOUT.WAV", asset.resource_type, 64, 2),
+    );
+
+    runtime.releaseRegistration(rifle);
+
+    try std.testing.expect(!runtime.registration_refs.items[rifle].active);
+    try std.testing.expectEqual(retired, runtime.registration_ids.items[rifle_sound]);
+    try std.testing.expectEqual(@as(?u32, null), runtime.lookup("RIFLOUT.WAV"));
+
+    const door = try runtime.declare("DOOR3.WAV", asset.resource_type, 64, 3);
+    const door_sound = try runtime.registerAt("DOOR3.WAV", asset.resource_type, 64, 3);
+
+    try std.testing.expectEqual(rifle, door);
+    try std.testing.expectEqual(rifle_sound, door_sound);
+    try std.testing.expectEqualStrings("DOOR3.WAV", runtime.names.items[door_sound]);
+    try std.testing.expectEqual(@as(usize, 1), runtime.registrations.items.len);
+
+    runtime.endLevel();
+    system.store.endLevel();
+
+    try std.testing.expectEqual(retired, runtime.registration_ids.items[door_sound]);
+    try std.testing.expectEqual(door, runtime.lookup("DOOR3.WAV").?);
 }

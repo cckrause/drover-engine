@@ -5,9 +5,9 @@
 //! is compared only by that prefix on restore.
 
 const std = @import("std");
+
 const engine = @import("../audio/engine.zig");
 const bits = @import("../util/bits.zig");
-
 const stream = @import("stream.zig");
 const Archive = @import("../platform/ResourceStore.zig").Archive;
 
@@ -54,8 +54,10 @@ pub fn read(reader: *stream.Reader, a: std.mem.Allocator) !?Record {
 pub fn capture(audio: anytype, name: ?[]const u8) !?Record {
     const requested = name orelse return null;
 
-    for (audio.registrations.items, 0..) |record, index| {
-        if (!audio.registration_refs.items[index].active) continue;
+    var walk = audio.inUse();
+
+    while (walk.next()) |index| {
+        const record = audio.registrations.items[index];
 
         if (!matches(record.name, requested)) continue;
 
@@ -193,18 +195,9 @@ test "malformed Train sound retains the unresolved malloc tail boundary" {
     const expected = try std.fmt.hexToBytes(&native, cases[0].encoded);
 
     for ([_]bool{ true, false }) |shipped| {
-        const runtime = try a.create(Runtime);
-
-        runtime.* = .{
-            .allocator = a,
-            .arena = std.heap.ArenaAllocator.init(a),
-            .archives = .{ if (shipped) archive else empty, empty, empty },
-            .directory = "",
-            .music_directory = "",
-            .loops = .init(a),
-        };
-
+        const runtime = try Runtime.create(a, .{ if (shipped) archive else empty, empty, empty });
         defer runtime.deinit();
+
         _ = try runtime.declare(name, 0x57415644, 12, 1000);
 
         const record = try capture(runtime, name);

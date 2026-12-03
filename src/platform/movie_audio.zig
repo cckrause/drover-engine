@@ -13,16 +13,19 @@ const streaming = @import("../video/audio_stream.zig");
 pub const Device = struct {
     allocator: std.mem.Allocator,
     id: c.SDL_AudioDeviceID = 0,
-    stream: streaming.Stream,
+    /// Borrowed from the movie storage made at startup.
+    stream: *streaming.Stream,
 
-    pub fn open(allocator: std.mem.Allocator) !*Device {
+    pub fn open(allocator: std.mem.Allocator, stream: *streaming.Stream) !*Device {
         if (c.SDL_InitSubSystem(c.SDL_INIT_AUDIO) != 0) return failure();
 
         errdefer c.SDL_QuitSubSystem(c.SDL_INIT_AUDIO);
         const self = try allocator.create(Device);
         errdefer allocator.destroy(self);
 
-        self.* = .{ .allocator = allocator, .stream = streaming.Stream.init(c.SDL_GetTicks()) };
+        stream.* = .init(c.SDL_GetTicks());
+        self.* = .{ .allocator = allocator, .stream = stream };
+
         var desired = std.mem.zeroes(c.SDL_AudioSpec);
 
         desired.freq = audio.sample_rate;
@@ -114,8 +117,9 @@ test "SAN PCM reaches SDL unchanged and pause preserves its cursor" {
     };
 
     defer allocator.free(data);
-    var movie = try @import("../video/san.zig").Movie.init(allocator, data);
-    defer movie.deinit(allocator);
+    const workspace = try @import("../video/workspace.zig").Workspace.create(allocator);
+    defer workspace.destroy(allocator);
+    var movie = try @import("../video/san.zig").Movie.init(workspace, .{ .bytes = data });
 
     c.SDL_SetMainReady();
     if (c.SDL_setenv("SDL_AUDIODRIVER", "dummy", 1) != 0) return failure();
@@ -126,7 +130,7 @@ test "SAN PCM reaches SDL unchanged and pause preserves its cursor" {
     defer expected.deinit(allocator);
 
     {
-        const device = try Device.open(allocator);
+        const device = try Device.open(allocator, &workspace.sound);
         defer device.deinit();
 
         c.SDL_PauseAudioDevice(device.id, 1);
@@ -191,7 +195,7 @@ test "SAN PCM reaches SDL unchanged and pause preserves its cursor" {
 
     try std.testing.expect(c.SDL_GetAudioDeviceStatus(effects.id) == c.SDL_AUDIO_PLAYING);
 
-    const reopened = try Device.open(allocator);
+    const reopened = try Device.open(allocator, &workspace.sound);
     defer reopened.deinit();
 
     c.SDL_PauseAudioDevice(reopened.id, 1);
