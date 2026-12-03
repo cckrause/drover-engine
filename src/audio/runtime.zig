@@ -216,6 +216,15 @@ pub const Runtime = struct {
         self.directory = self.directory_buffer[0..directory.len];
     }
 
+    /// Reads the samples menus play with no level open, for the whole run.
+    pub fn readRunSounds(self: *const Runtime, names: []const []const u8) !void {
+        for (names) |name| {
+            const archive = try self.soundArchive(name) orelse return error.SoundResourceNotFound;
+
+            _ = try archive.keep(name, asset.resource_type, .run);
+        }
+    }
+
     pub fn deinit(self: *Runtime) void {
         self.endLevel();
         self.allocator.destroy(self.tables);
@@ -939,7 +948,7 @@ pub fn nativeNameMatches(registered: []const u8, requested: []const u8) !bool {
 }
 
 fn levelLifetime(archive: Archive) ResourceStore.Lifetime {
-    return if (archive.store.level_open) .level else .run;
+    return if (archive.store.levelOpen()) .level else .run;
 }
 
 test "sound ownership frees only an unreferenced registration without instances" {
@@ -1366,7 +1375,11 @@ test "retired sound entries are handed out again once nothing plays them" {
     const runtime = try Runtime.open(a, path, system);
     defer runtime.deinit();
 
-    try system.store.beginLevel();
+    var level_memory = std.heap.ArenaAllocator.init(a);
+    defer level_memory.deinit();
+
+    try system.store.beginLevel(level_memory.allocator());
+    defer system.store.endLevel();
 
     const rifle = try runtime.declare("RIFLOUT.WAV", asset.resource_type, 64, 0);
     const rifle_sound = try runtime.registerAt("RIFLOUT.WAV", asset.resource_type, 64, 0);

@@ -46,6 +46,8 @@ peak: usize,
 failures: usize,
 /// What the first request that did not fit asked for, and where.
 first_failure: ?Failure,
+/// The latest request that did not fit.
+last_failure: ?Failure,
 /// Bytes handed back to the system by closing steps (growing setting).
 returned_bytes: usize,
 thread: Thread,
@@ -220,6 +222,7 @@ pub fn init(block: *Block, memory: []u8, options: Options) void {
         .peak = 0,
         .failures = 0,
         .first_failure = null,
+        .last_failure = null,
         .returned_bytes = 0,
         .thread = if (std.debug.runtime_safety) std.Thread.getCurrentId(),
     };
@@ -287,6 +290,62 @@ pub fn close(block: *Block, step: *Step) void {
     step.most_wasted = @max(step.most_wasted, step.wasted);
     step.is_open = false;
     step.held = 0;
+}
+
+/// Where a step stands, to give back everything taken after it with
+/// `rewind`, so a job that repeats for each actor needs room for one only.
+pub const Mark = struct {
+    name: Name,
+    held: usize,
+    wasted: usize,
+    part_count: u8,
+    part_bytes: [max_parts]usize,
+};
+
+pub fn mark(block: *const Block, step: *const Step) Mark {
+    std.debug.assert(step.is_open);
+    std.debug.assert(block.topStep(step.name.end()) == step.name);
+
+    var result: Mark = .{
+        .name = step.name,
+        .held = step.held,
+        .wasted = step.wasted,
+        .part_count = step.part_count,
+        .part_bytes = undefined,
+    };
+
+    for (step.parts[0..step.part_count], 0..) |part, index| result.part_bytes[index] = part.bytes;
+
+    return result;
+}
+
+/// Gives back everything `step` took since `to`; pointers to it are invalid.
+/// A label added since the mark keeps its name with no bytes.
+pub fn rewind(block: *Block, step: *Step, to: Mark) void {
+    block.checkThread();
+    std.debug.assert(step.is_open and step.name == to.name);
+    std.debug.assert(block.topStep(step.name.end()) == step.name);
+    std.debug.assert(to.held <= step.held);
+
+    const region = switch (step.name.end()) {
+        .bottom => block.memory[step.start + to.held .. block.bottom],
+        .top => block.memory[block.top .. step.start - to.held],
+    };
+
+    if (std.debug.runtime_safety) @memset(region, closed_fill);
+
+    switch (step.name.end()) {
+        .bottom => block.bottom = step.start + to.held,
+        .top => block.top = step.start - to.held,
+    }
+
+    step.held = to.held;
+    step.most_wasted = @max(step.most_wasted, step.wasted);
+    step.wasted = to.wasted;
+
+    for (step.parts[0..step.part_count], 0..) |*part, index| {
+        part.bytes = if (index < to.part_count) to.part_bytes[index] else 0;
+    }
 }
 
 pub fn get(block: *const Block, name: Name) *const Step {
@@ -397,14 +456,14 @@ fn noteUse(block: *Block, step: *Step) void {
 
 fn recordFailure(block: *Block, step: *const Step, asked: usize) void {
     block.failures += 1;
-    if (block.first_failure != null) return;
-
-    block.first_failure = .{
+    block.last_failure = .{
         .step = step.name,
         .asked = asked,
         .held = step.held,
         .free_between = block.top - block.bottom,
     };
+
+    if (block.first_failure == null) block.first_failure = block.last_failure;
 }
 
 fn addBytes(part: *Part, bytes: usize) void {
@@ -666,6 +725,30 @@ test "the top end grows its last thing by moving it down" {
     a.free(grown);
     try testing.expectEqual(@as(usize, 0), level.held);
     block.close(level);
+}
+
+test "rewinding a step gives back what it took after the mark" {
+    var memory: [256]u8 align(16) = undefined;
+    var block: Block = undefined;
+
+    testBlock(&block, &memory);
+
+    const scratch = block.open(.scratch);
+    const a = scratch.allocator();
+    const kept = try a.alloc(u8, 16);
+    const before = block.mark(scratch);
+
+    _ = try scratch.allocatorFor("actor").alloc(u8, 64);
+    try testing.expectEqual(@as(usize, 80), scratch.held);
+
+    block.rewind(scratch, before);
+
+    try testing.expectEqual(@as(usize, 16), scratch.held);
+    try testing.expectEqual(@as(usize, 16), block.bottom);
+    try testing.expectEqual(@as(usize, 0), scratch.parts[1].bytes);
+    try testing.expectEqual(@as(usize, 16), kept.len);
+
+    block.close(scratch);
 }
 
 test "a full block names the step, what it asked, held and what was free" {

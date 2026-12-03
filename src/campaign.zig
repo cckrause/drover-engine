@@ -779,35 +779,39 @@ pub const Startup = struct {
     }
 
     /// The level a save's campaign position names, checked the way `restore`
-    /// checks it, without making a game. Its name stays valid for the run.
+    /// checks it, without making a game. Its name lives in `allocator`'s
+    /// memory.
     pub fn restoredLevel(
         allocator: std.mem.Allocator,
         archive: Archive,
         filename: []const u8,
         ordinal: u32,
     ) !rcp.Entry {
-        const recipe = try restoredRecipe(allocator, archive, filename, ordinal);
-        defer recipe.deinit(allocator);
+        const restored = try restoredRecipe(allocator, archive, filename, ordinal);
+        defer restored.recipe.deinit(allocator);
 
-        return recipe.story[ordinal - 1];
+        return restored.recipe.story[ordinal - 1];
     }
+
+    const RestoredRecipe = struct { recipe: rcp.Recipe, data: []u8 };
 
     fn restoredRecipe(
         allocator: std.mem.Allocator,
         archive: Archive,
         filename: []const u8,
         ordinal: u32,
-    ) !rcp.Recipe {
+    ) !RestoredRecipe {
         if (filename.len >= 24) return error.CampaignFilenameTooLong;
 
         // The recipe keeps names that point into its bytes.
-        const data = try archive.keep(filename, 0x52435042, .run);
+        const data = try archive.readInto(allocator, filename, 0x52435042);
+        errdefer allocator.free(data);
         const recipe = try rcp.Recipe.parse(allocator, data);
         errdefer recipe.deinit(allocator);
         if (ordinal == 0 or ordinal > recipe.story.len) return error.InvalidSaveCampaignPosition;
         if (recipe.story[ordinal - 1].kind != .level) return error.InvalidSaveCampaignPosition;
 
-        return recipe;
+        return .{ .recipe = recipe, .data = data };
     }
 
     pub fn restore(
@@ -817,8 +821,12 @@ pub const Startup = struct {
         filename: []const u8,
         ordinal: u32,
     ) !Startup {
-        const recipe = try restoredRecipe(allocator, archive, filename, ordinal);
-        errdefer recipe.deinit(allocator);
+        const restored = try restoredRecipe(allocator, archive, filename, ordinal);
+        const recipe = restored.recipe;
+        errdefer {
+            recipe.deinit(allocator);
+            allocator.free(restored.data);
+        }
 
         const index = ordinal - 1;
 
@@ -831,6 +839,7 @@ pub const Startup = struct {
             .difficulty = difficulty,
             .recipe = recipe,
             .recipe_loaded = true,
+            .recipe_data = restored.data,
             .first_event = recipe.story[0],
             .story_index = index,
             .router = try network_router.Router.init(allocator),
@@ -1213,14 +1222,25 @@ pub const Startup = struct {
         record: *const network_message.GameRecord,
     ) !void {
         self.mode = record.mode;
-        const data = if (self.recipe_data) |external| external else archive.keep(
+        // The recipe keeps names that point into its bytes, which stay with
+        // the game.
+        const read_here = self.recipe_data == null;
+
+        if (read_here) self.recipe_data = archive.readInto(
+            allocator,
             record.name(),
             0x52435042,
-            .run,
         ) catch |err| switch (err) {
             error.ResourceNotFound => return error.CampaignNotFoundNotPorted,
             else => return err,
         };
+
+        errdefer if (read_here) {
+            allocator.free(self.recipe_data.?);
+            self.recipe_data = null;
+        };
+
+        const data = self.recipe_data.?;
 
         self.recipe = try rcp.Recipe.parse(allocator, data);
         errdefer self.recipe.deinit(allocator);

@@ -2,14 +2,13 @@
 //! session gives its level step back when it closes, so one block is enough;
 //! a test that keeps two levels open at once, like two machines in a network
 //! game or a save loaded next to the game it came from, takes the second
-//! block for the other one. A job holds the scratch memory only while it
-//! runs, so one is enough.
+//! block for the other one. The scratch step is the first block's; both
+//! levels' short work takes turns with it.
 
 const std = @import("std");
 
 const Block = @import("../memory/Block.zig");
 const Scratch = @import("../memory/Scratch.zig");
-const layout = @import("../memory/layout.zig");
 
 /// Room for the largest level the tests open, with what a session keeps
 /// next to it.
@@ -21,7 +20,6 @@ var first_block: Block = undefined;
 var second_block: Block = undefined;
 var first_ready = false;
 var second_ready = false;
-var scratch_storage: [layout.scratch_bytes]u8 = undefined;
 var scratch_memory: ?Scratch = null;
 
 pub fn block() *Block {
@@ -34,7 +32,7 @@ pub fn secondBlock() *Block {
 }
 
 pub fn scratch() *Scratch {
-    if (scratch_memory == null) scratch_memory = .init(&scratch_storage);
+    if (scratch_memory == null) scratch_memory = .init(block());
 
     return &scratch_memory.?;
 }

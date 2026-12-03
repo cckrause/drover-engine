@@ -2748,7 +2748,7 @@ pub const Session = struct {
         self.database.startLinks();
         errdefer self.database.stopLinks();
 
-        try system.store.beginLevel();
+        try system.store.beginLevel(self.arena.allocatorFor("archive entries"));
         errdefer system.store.endLevel();
 
         self.resources = system.store;

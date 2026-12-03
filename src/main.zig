@@ -19,7 +19,6 @@ const build_options = @import("build_options");
 
 const audio_runtime = @import("audio/runtime.zig");
 const memory_limits = @import("memory/limits.zig");
-const memory_layout = @import("memory/layout.zig");
 const Block = @import("memory/Block.zig");
 const Counter = @import("memory/Counter.zig");
 const memory_pages = @import("memory/pages.zig");
@@ -34,7 +33,6 @@ const memory_hooks = @import("platform/memory_hooks.zig");
 const mission = @import("platform/mission.zig");
 const mission_menu = @import("platform/mission_menu.zig");
 const movie_platform = @import("platform/movie.zig");
-const MovieWorkspace = @import("video/workspace.zig").Workspace;
 const memory_bar = @import("memory/bar.zig");
 const ResourceStore = @import("platform/ResourceStore.zig");
 const network_join = @import("platform/network_join.zig");
@@ -266,9 +264,9 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     defer block.close(run_step);
     const screen_memory = run_step.allocatorFor("screen");
 
-    // Storage for every movie, reserved once here.
-    const movie_workspace = try MovieWorkspace.create(init.gpa);
-    defer movie_workspace.destroy(init.gpa);
+    // Short work borrows the scratch step: saving, a movie, bytes parsed.
+    var scratch_memory = Scratch.init(block);
+    const scratch = &scratch_memory;
 
     if (movie_path) |path| {
         const pixels = try screen_memory.alloc(u8, menu.width * menu.height);
@@ -276,9 +274,9 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
         if (headless) {
             palette = try movie_platform.renderFrames(
+                scratch,
                 init.io,
                 path,
-                movie_workspace,
                 frame_limit orelse 1,
                 pixels,
             );
@@ -288,10 +286,9 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
             var frames: usize = 0;
 
             _ = try movie_platform.play(
-                init.gpa,
+                scratch,
                 init.io,
                 path,
-                movie_workspace,
                 window,
                 pixels,
                 &palette,
@@ -306,7 +303,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
     const pixels = try screen_memory.alloc(u8, menu.width * menu.height);
     // The picture a menu shows behind it. A save runs while it is in use, so
-    // it cannot come from the scratch memory.
+    // it cannot come from the scratch step.
     const behind_menu = try screen_memory.alloc(u8, pixels.len);
 
     @memset(pixels, 0);
@@ -341,15 +338,17 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
         if (!explicit_patch) patch = .none;
     }
 
-    // Archive directories and, until the store moves onto the steps, its
-    // whole block of entries.
+    // Archive directories; entries go to the steps they belong to.
     const archive_memory = run_step.allocatorFor("archives");
     const resources = try ResourceStore.create(archive_memory, init.io, .{
-        .block_bytes = @intCast(memory_limits.current.resource_bytes),
+        .cap_bytes = @intCast(memory_limits.current.resource_bytes),
         .records = memory_limits.current.resource_handles,
+        .run_memory = run_step.allocatorFor("archive entries"),
+        .scratch = scratch,
     });
 
-    defer resources.destroy(archive_memory);
+    // The store's memory goes when the run step closes.
+    defer resources.closeFiles();
 
     resources.mount(.system_1, data_path) catch |err| {
         std.log.err("cannot read {s}: {s}", .{ data_path, @errorName(err) });
@@ -359,6 +358,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     try patches.mount(resources, patch);
 
     const archive = resources.archive(.system_1);
+
+    try resources.readRunEntries(archive, title.current.run_entries);
     var mounts = mission.Mounts.init(data_path, archive);
     var shell = Shell{
         .screen = try menu.Menu.initKind(init.gpa, archive, initial_menu),
@@ -366,15 +367,12 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     };
     defer shell.deinit(init.gpa);
     var palette = try shell.screen.render(pixels, 0);
-    // Scratch memory every level lends to saving and loading, reserved once here.
-    const scratch_storage = try init.gpa.alloc(u8, memory_layout.scratch_bytes);
-    defer init.gpa.free(scratch_storage);
-    var scratch_memory = Scratch.init(scratch_storage);
-    const scratch = &scratch_memory;
     var session: ?*Session = null;
     defer if (session) |loaded| loaded.deinit();
 
     if (headless) {
+        resources.endRunEntries();
+
         if (diagnostic_start) |difficulty| {
             try shell.accept(init.gpa, archive, 0, 0, .{});
             const index: i32 = switch (difficulty) {
@@ -463,6 +461,9 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     );
     defer audio.deinit();
 
+    try audio.readRunSounds(title.current.run_sounds);
+    resources.endRunEntries();
+
     const audio_device = try audio_platform.Device.open(init.gpa);
     defer audio_device.deinit();
 
@@ -545,12 +546,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 session = null;
                 try startup.finishLevel();
                 const story_result = try playCampaignMovies(
-                    init.gpa,
+                    scratch,
                     init.io,
                     data_path,
                     &mounts,
                     startup,
-                    movie_workspace,
                     window,
                     pixels,
                     &palette,
@@ -894,9 +894,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
             if (sampled) |sample| {
                 loaded.automap_input = sample.map_input;
                 var movie_host = trigger_movie.Host{
-                    .allocator = init.gpa,
+                    .scratch = scratch,
                     .io = init.io,
-                    .workspace = movie_workspace,
                     .initial_data_path = data_path,
                     .disc = mounts.active,
                     .window = window,
@@ -1349,12 +1348,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 if (build_options.mission) |name| try mission.select(startup, name);
 
                 const story_result = try playCampaignMovies(
-                    init.gpa,
+                    scratch,
                     init.io,
                     data_path,
                     &mounts,
                     startup,
-                    movie_workspace,
                     window,
                     pixels,
                     &palette,
@@ -1481,12 +1479,11 @@ fn runOptions(
 }
 
 fn playCampaignMovies(
-    allocator: std.mem.Allocator,
+    scratch: *Scratch,
     io: std.Io,
     initial_data_path: []const u8,
     mounts: *mission.Mounts,
     startup: *campaign.Startup,
-    workspace: *MovieWorkspace,
     window: platform.Window,
     pixels: []u8,
     palette: *[256]u32,
@@ -1506,18 +1503,22 @@ fn playCampaignMovies(
         try mounts.selectDisc(entry.disc);
         try audio.remount(mounts.path(), mounts.system());
 
-        const path = try mission.moviePath(
-            allocator,
+        // The path and the pieces it is built from.
+        var path_buffer: [4 * std.fs.max_path_bytes]u8 = undefined;
+        var path_memory = std.heap.FixedBufferAllocator.init(&path_buffer);
+        const path = mission.moviePath(
+            path_memory.allocator(),
             initial_data_path,
             .{ .kind = entry.kind, .disc = mounts.active, .name = entry.name },
-        );
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.NameTooLong,
+            else => return err,
+        };
 
-        defer allocator.free(path);
         const result = try movie_platform.play(
-            allocator,
+            scratch,
             io,
             path,
-            workspace,
             window,
             pixels,
             palette,

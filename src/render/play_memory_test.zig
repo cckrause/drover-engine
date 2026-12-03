@@ -108,9 +108,13 @@ test "memory budget: every campaign level opens and plays in the original's reso
     const limits = @import("../memory/limits.zig").current;
     const mission = @import("../platform/mission.zig");
     const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
+    var run_memory = std.heap.ArenaAllocator.init(a);
+    defer run_memory.deinit();
     const store = try ResourceStore.create(a, std.testing.io, .{
-        .block_bytes = @intCast(limits.resource_bytes),
+        .cap_bytes = @intCast(limits.resource_bytes),
         .records = limits.resource_handles,
+        .run_memory = run_memory.allocator(),
+        .scratch = @import("test_memory.zig").scratch(),
     });
 
     defer store.destroy(a);
@@ -152,7 +156,7 @@ test "memory budget: every campaign level opens and plays in the original's reso
     }
 
     try std.testing.expect(levels > 0);
-    try std.testing.expect(store.peak_bytes <= store.block.len);
+    try std.testing.expect(store.peak_bytes <= store.cap);
 }
 
 fn nthLevel(startup: *const campaign.Startup, wanted: usize) ?@import("../assets/rcp.zig").Entry {

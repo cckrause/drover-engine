@@ -25,8 +25,8 @@ const object_numbers = @import("../render/object_numbers.zig");
 const bits = @import("../util/bits.zig");
 const max_level_sectors = @import("../render/backends/software/world.zig").max_level_sectors;
 
-/// The most saving or loading a level borrows from the shared scratch
-/// memory at once: the lists over every sector and actor slot, plus one
+/// The most saving or loading a level borrows from the scratch step
+/// at once: the lists over every sector and actor slot, plus one
 /// actor's records at a time.
 pub const scratch_bytes = list_bytes + actor_record_bytes + allocation_padding;
 
@@ -53,7 +53,7 @@ const max_pickup_entries = 64;
 const allocation_padding = 32 * 16;
 
 /// Writes every module. Lists and records that exist only while writing come
-/// from the shared scratch memory and go back before returning, also on
+/// from the scratch step and go back before returning, also on
 /// failure, so saving adds nothing to the level's storage.
 pub fn write(session: anytype, writer: *stream.Writer, audio: anytype) !void {
     const scratch = session.scratch.begin(.saving);
@@ -105,7 +105,7 @@ fn writeModules(session: anytype, scratch: std.mem.Allocator, writer: *stream.Wr
 }
 
 /// Reads every module. Lists that exist only while reading come from the
-/// shared scratch memory and go back before returning, also on failure.
+/// scratch step and go back before returning, also on failure.
 pub fn read(session: anytype, reader: *stream.Reader, audio: anytype) !void {
     const scratch = session.scratch.begin(.loading_save);
     defer session.scratch.end();
@@ -324,7 +324,7 @@ fn captureActor(
     return record;
 }
 
-/// Each actor's records go back to the scratch memory once written, so the
+/// Each actor's records go back to the scratch step once written, so the
 /// job needs room for one actor's records only.
 fn writeActors(
     session: anytype,
