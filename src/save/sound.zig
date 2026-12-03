@@ -9,6 +9,7 @@ const engine = @import("../audio/engine.zig");
 const bits = @import("../util/bits.zig");
 
 const stream = @import("stream.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const Record = struct {
     name: []const u8,
@@ -171,7 +172,6 @@ test "malformed Train sound retains the unresolved malloc tail boundary" {
     );
 
     const Runtime = @import("../audio/runtime.zig").Runtime;
-    const lab = @import("../assets/lab.zig");
     const name = "TRAINDR2.WAV.WAV";
     var data = [_]u8{0} ** 49;
 
@@ -184,7 +184,11 @@ test "malformed Train sound retains the unresolved malloc tail boundary" {
 
     @memcpy(data[32..][0..name.len], name);
 
-    const empty: lab.Archive = .{ .data = "", .entries = "", .strings = "" };
+    const fixtures_module = @import("../testing/fixtures.zig");
+    const archive = try fixtures_module.bytesArchive(&data, .system_1);
+    defer fixtures_module.closeArchive(archive);
+    const empty = try fixtures_module.emptyArchive(.system_1);
+    defer fixtures_module.closeArchive(empty);
     var native: [64]u8 = undefined;
     const expected = try std.fmt.hexToBytes(&native, cases[0].encoded);
 
@@ -194,7 +198,7 @@ test "malformed Train sound retains the unresolved malloc tail boundary" {
         runtime.* = .{
             .allocator = a,
             .arena = std.heap.ArenaAllocator.init(a),
-            .archives = .{ if (shipped) try lab.Archive.init(&data) else empty, empty, empty },
+            .archives = .{ if (shipped) archive else empty, empty, empty },
             .directory = "",
             .music_directory = "",
             .loops = .init(a),

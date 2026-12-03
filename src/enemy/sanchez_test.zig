@@ -19,6 +19,7 @@ const controller = @import("controller.zig");
 const bits = @import("../util/bits.zig");
 const ActorFlags = @import("../actor_flags.zig").ActorFlags;
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const fixtures = @import("../testing/fixtures.zig");
 
 const ProjectionActor = struct {
     position_bits: [3]u32,
@@ -57,8 +58,8 @@ test "Sanchez constructor template dormant clock and message gate" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const objects = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
-    const weapons = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
+    const weapons = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
     const costume = try nwx.Costume.parse(a, try objects.find("SANCHEZ.NWX", 0));
     var sector = std.mem.zeroes(level_module.Sector);
 
@@ -260,9 +261,9 @@ test "hidden and active Sanchez projection reaches blood without stale operands"
         corpus.results_sha256,
     );
 
-    const objects = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
-    const weapons = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
-    const geometry = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
+    const weapons = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
+    const geometry = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     const definition = try Item.parse(a, try objects.find("SANCHEZ.ITM", 0));
     const costume = try nwx.Costume.parse(a, try objects.find("SANCHEZ.NWX", 0));
     const blood = @import("blood.zig");
@@ -483,9 +484,9 @@ test "hidden Sanchez selected taunt sound updates projection by actual admission
         corpus.results_sha256,
     );
 
-    const objects = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
-    const weapons = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
-    const system = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"));
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
+    const weapons = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const definition = try Item.parse(a, try objects.find("SANCHEZ.ITM", 0));
     const costume = try nwx.Costume.parse(a, try objects.find("SANCHEZ.NWX", 0));
     const angles = camera.Angles.init();
@@ -532,7 +533,7 @@ test "hidden Sanchez selected taunt sound updates projection by actual admission
 
         const runtime = try @import(
             "../audio/runtime.zig",
-        ).Runtime.open(a, std.testing.io, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB", system);
+        ).Runtime.open(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB", system);
 
         defer runtime.deinit();
 

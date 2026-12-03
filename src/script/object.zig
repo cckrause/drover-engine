@@ -15,6 +15,7 @@ const indexed = @import("../audio/indexed.zig");
 const inventory = @import("../player/inventory.zig");
 const FixedList = @import("../util/fixed_list.zig").FixedList;
 const bits = @import("../util/bits.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const Selection = struct { source: usize, choreography: u16, serial: u64 };
 pub const Selections = FixedList(Selection, error{TooManyObjectSelections});
@@ -25,8 +26,9 @@ pub const Runtime = struct {
     cursor: usize = 0,
 
     /// `selections` is the storage for the sprite choices waiting for delivery.
-    pub fn init(a: std.mem.Allocator, archive: lab.Archive, selections: []Selection) !Runtime {
-        const bytes = archive.find("SOUNDS.LST", 0) catch |err| switch (err) {
+    pub fn init(a: std.mem.Allocator, archive: Archive, selections: []Selection) !Runtime {
+        // The table keeps names that point into the list's bytes.
+        const bytes = archive.keepForLevel("SOUNDS.LST", 0) catch |err| switch (err) {
             error.ResourceNotFound => return .{ .sounds = null, .selections = .init(selections) },
             else => return err,
         };

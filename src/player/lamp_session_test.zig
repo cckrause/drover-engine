@@ -11,23 +11,13 @@ const campaign = @import("../campaign.zig");
 const Session = @import("../render/session.zig").Session;
 const enemy_session = @import("../enemy/session.zig");
 const input = @import("input.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 test "portable lamp commits input oil HUD lighting and restart state" {
     const a = std.testing.allocator;
-    const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -37,13 +27,13 @@ test "portable lamp commits input oil HUD lighting and restart state" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        io,
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    var session_open = true;
+    defer if (session_open) session.deinit(a);
     const original_player = session.player;
     const pixels = try a.alloc(u8, 640 * 480);
     defer a.free(pixels);
@@ -172,7 +162,8 @@ test "portable lamp commits input oil HUD lighting and restart state" {
     try std.testing.expectEqualDeep(scoped_lamp, session.lamp_state);
     try std.testing.expectEqual(scoped_random, session.contact_state.random);
 
-    const restarted = try session.restart(a, io, path, archive, &startup, session.animation_time);
+    session_open = false;
+    const restarted = try session.restart(a, path, archive, &startup, session.animation_time);
     defer restarted.deinit(a);
 
     try std.testing.expectEqual(scoped_lamp.fuel_elapsed, restarted.lamp_state.fuel_elapsed);

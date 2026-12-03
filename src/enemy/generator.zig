@@ -16,6 +16,7 @@ const random = @import("../player/weapon.zig");
 const perception = @import("perception.zig");
 const enemy_session = @import("session.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const Kind = enum(u32) { item, enemy, point_sound, ambient_sound, indoor_sound };
 
@@ -650,16 +651,7 @@ test "generator sound release keeps sector iterator and close order" {
         corpus.results_sha256,
     );
 
-    const archive = try @import(
-        "../assets/lab.zig",
-    ).Archive.init(
-        try std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB",
-            a,
-            .limited(64 * 1024 * 1024),
-        ),
-    );
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
 
     const FixtureSession = struct {
         generators: State = .{},
@@ -746,15 +738,7 @@ test "all shipped generator constructors match the reference" {
         fixture.value.results_sha256,
     );
 
-    const archive_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    );
-
-    defer a.free(archive_bytes);
-    const archive = try @import("../assets/lab.zig").Archive.init(archive_bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
 
     for (fixture.value.cases) |case| {
         errdefer std.debug.print("reference generator {s}\n", .{case.name});
@@ -837,15 +821,8 @@ test "generator sound allocation and driver failure match the reference" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const system_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    );
 
-    defer a.free(system_bytes);
-    const system = try @import("../assets/lab.zig").Archive.init(system_bytes);
+    const system = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -857,7 +834,6 @@ test "generator sound allocation and driver failure match the reference" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,

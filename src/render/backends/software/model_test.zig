@@ -9,6 +9,8 @@ const texture = @import("../../../assets/texture.zig");
 const camera = @import("camera.zig");
 const m = @import("math.zig");
 const model = @import("model.zig");
+const fixtures = @import("../../../testing/fixtures.zig");
+const Archive = @import("../../../platform/ResourceStore.zig").Archive;
 
 test "3DO transforms match the reference render arithmetic" {
     const angles = camera.Angles.init();
@@ -324,26 +326,16 @@ test "3DO polygon clipping and four shading modes match the reference pixels" {
 }
 
 test "3DO model assets render with lighting and pixel hashes" {
-    const lab = @import("../../../assets/lab.zig");
     const assets = @import("../../../assets/model.zig");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var archives: [2]lab.Archive = undefined;
+    var archives: [2]Archive = undefined;
 
     for ([_][]const u8{ "OLOBJ", "OLTEX" }, &archives) |name, *out| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        const bytes = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(64 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
 
-        out.* = try lab.Archive.init(bytes);
+        out.* = try fixtures.archive(path);
     }
 
     const angles = camera.Angles.init();

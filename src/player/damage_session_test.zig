@@ -11,6 +11,7 @@ const campaign = @import("../campaign.zig");
 const Session = @import("../render/session.zig").Session;
 const Audio = @import("../audio/runtime.zig").Runtime;
 const input = @import("input.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn playVoices(session: *const Session, audio: *Audio) !void {
     for (session.pickup_effects.items) |effect| switch (effect) {
@@ -83,9 +84,7 @@ test "Hideout fall damage commits health audio HUD and lethal continuation" {
         };
     }
 
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, data_path, a, .limited(128 * 1024 * 1024));
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(data_path);
     const pixels = try a.alloc(u8, 640 * 480);
     defer a.free(pixels);
 
@@ -99,14 +98,13 @@ test "Hideout fall damage commits health audio HUD and lethal continuation" {
             a,
             @import("../render/test_workspace.zig").get(),
             @import("../render/test_workspace.zig").scratch(),
-            io,
             data_path,
             system,
             &startup,
         );
 
         defer session.deinit(a);
-        const audio = try Audio.open(a, io, data_path, system);
+        const audio = try Audio.open(a, data_path, system);
         defer audio.deinit();
         const original_player = session.player;
         const original_inventory = session.inventory;

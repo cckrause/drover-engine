@@ -10,6 +10,7 @@ const lab = @import("../assets/lab.zig");
 const campaign = @import("../campaign.zig");
 const Session = @import("session.zig").Session;
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn expectFrameHash(pixels: []const u8, hex: []const u8) !void {
     var actual: [32]u8 = undefined;
@@ -35,15 +36,7 @@ test "all three campaign difficulties retain the full-viewport world rendering r
         };
     }
 
-    const system_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        data_path,
-        a,
-        .limited(128 * 1024 * 1024),
-    );
-
-    defer a.free(system_bytes);
-    const system = try lab.Archive.init(system_bytes);
+    const system = try fixtures.archive(data_path);
     const pixels = try a.alloc(u8, 640 * 480);
     defer a.free(pixels);
     const cases = .{
@@ -74,7 +67,6 @@ test "all three campaign difficulties retain the full-viewport world rendering r
             a,
             @import("test_workspace.zig").get(),
             @import("test_workspace.zig").scratch(),
-            io,
             data_path,
             system,
             &startup,
@@ -125,18 +117,8 @@ test "all three campaign difficulties retain the full-viewport world rendering r
 test "campaign HUD and weapon use the reference viewport and independently rendered pixels" {
     const a = std.testing.allocator;
     const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        data_path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(data_path);
     const pixels = try a.alloc(u8, 640 * 480);
     defer a.free(pixels);
     const cases = .{
@@ -170,7 +152,6 @@ test "campaign HUD and weapon use the reference viewport and independently rende
             a,
             @import("test_workspace.zig").get(),
             @import("test_workspace.zig").scratch(),
-            std.testing.io,
             data_path,
             system,
             &startup,
@@ -216,15 +197,8 @@ test "cleared slope flags retain renderer pointers and prepared wall caches" {
 
     defer reference.deinit();
     const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        data_path,
-        a,
-        .limited(128 * 1024 * 1024),
-    );
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(data_path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -234,7 +208,6 @@ test "cleared slope flags retain renderer pointers and prepared wall caches" {
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         data_path,
         system,
         &startup,
@@ -333,15 +306,8 @@ test "Hideout wall texture messages execute independent ATX instances" {
     } else return error.MissingAtxWindowReference;
 
     const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        data_path,
-        a,
-        .limited(128 * 1024 * 1024),
-    );
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(data_path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -351,7 +317,6 @@ test "Hideout wall texture messages execute independent ATX instances" {
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         data_path,
         system,
         &startup,
@@ -431,18 +396,8 @@ test "Hideout wall texture messages execute independent ATX instances" {
 test "player input advances the loaded level and updates the software camera" {
     const a = std.testing.allocator;
     const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        data_path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(data_path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -452,7 +407,6 @@ test "player input advances the loaded level and updates the software camera" {
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         data_path,
         system,
         &startup,
@@ -495,18 +449,8 @@ test "player input advances the loaded level and updates the software camera" {
 test "walking past adjoining Hideout sectors keeps collision and rendering active" {
     const a = std.testing.allocator;
     const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        data_path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(data_path);
     var startup = try campaign.Startup.prepare(a, system, .bad);
     defer startup.deinit(a);
 
@@ -516,7 +460,6 @@ test "walking past adjoining Hideout sectors keeps collision and rendering activ
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         data_path,
         system,
         &startup,
@@ -548,18 +491,8 @@ test "walking past adjoining Hideout sectors keeps collision and rendering activ
 test "backward walking and left strafing reveal animated decorations after turning" {
     const a = std.testing.allocator;
     const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        data_path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(data_path);
 
     for ([_]bool{ false, true }) |turn_first| {
         var startup = try campaign.Startup.prepare(a, system, .good);
@@ -571,7 +504,6 @@ test "backward walking and left strafing reveal animated decorations after turni
             a,
             @import("test_workspace.zig").get(),
             @import("test_workspace.zig").scratch(),
-            std.testing.io,
             data_path,
             system,
             &startup,

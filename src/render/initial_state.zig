@@ -11,6 +11,7 @@ const std = @import("std");
 const item_asset = @import("../assets/item.zig");
 const level_asset = @import("../assets/level.zig");
 const scene_module = @import("scene.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const PlayerEye = struct {
     height: f32,
@@ -74,18 +75,8 @@ pub const InfStartup = struct {
 
 test "Hideout INF initial stops modify geometry before rendering" {
     const a = std.testing.allocator;
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(data);
-    const archive = try @import("../assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_asset.Level.parse(a, try archive.find("hideout.lvb", 0x4c565446));
     defer level.deinit();
     var startup = try InfStartup.apply(a, &level, try archive.find("hideout.inf", 0));

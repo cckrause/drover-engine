@@ -11,6 +11,7 @@ const campaign = @import("../campaign.zig");
 const inventory = @import("../player/inventory.zig");
 const script_runtime = @import("../script/runtime.zig");
 const Session = @import("session.zig").Session;
+const fixtures = @import("../testing/fixtures.zig");
 
 const Case = struct {
     routine: []const u8,
@@ -36,17 +37,7 @@ test "player sector changes switch palettes as the reference relinks do" {
     const a = std.testing.allocator;
     const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
     const fixture_bytes = std.Io.Dir.cwd().readFileAlloc(
         io,
         "testdata/sector-palette-reference.json",
@@ -79,7 +70,7 @@ test "player sector changes switch palettes as the reference relinks do" {
 
     try std.testing.expectEqual(@as(usize, 14), fixture.value.cases.len);
 
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -89,7 +80,6 @@ test "player sector changes switch palettes as the reference relinks do" {
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        io,
         path,
         archive,
         &startup,

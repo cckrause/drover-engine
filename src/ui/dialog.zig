@@ -19,6 +19,7 @@ const messages = @import("../assets/messages.zig");
 const nwx = @import("../assets/nwx.zig");
 const hud = @import("../render/hud.zig");
 const draw = @import("surface.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const width = 640;
 
@@ -116,11 +117,11 @@ pub const Fonts = struct {
     row: Font,
     info: Font,
 
-    pub fn load(archive: lab.Archive) !Fonts {
+    pub fn load(archive: Archive) !Fonts {
         return .{
-            .title = try Font.init(try archive.find("fl3x.laf", 0x4e464e54)),
-            .row = try Font.init(try archive.find("f24.laf", 0x4e464e54)),
-            .info = try Font.init(try archive.find("info.laf", 0x4e464e54)),
+            .title = try Font.init(try archive.keep("fl3x.laf", 0x4e464e54, .run)),
+            .row = try Font.init(try archive.keep("f24.laf", 0x4e464e54, .run)),
+            .info = try Font.init(try archive.keep("info.laf", 0x4e464e54, .run)),
         };
     }
 };
@@ -265,7 +266,7 @@ pub const Dialog = struct {
     pub fn open(
         self: *Dialog,
         a: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         shared: *Shared,
         parent: ?*Dialog,
         page: Page,
@@ -304,7 +305,7 @@ pub const Dialog = struct {
             .background_loaded = false,
             .highlight_loaded = false,
             .cursor = cursor,
-            .messages = try archive.find("LOCAL.MSG", 0),
+            .messages = try archive.keep("LOCAL.MSG", 0, .run),
             .saved_focus = shared.focus,
             .saved_handler = shared.handler,
             .parent = parent,
@@ -1145,8 +1146,8 @@ fn imageOf(image: Image) draw.Image {
     return .{ .pixels = image.pixels, .width = image.width, .height = image.height };
 }
 
-fn loadImage(a: std.mem.Allocator, archive: lab.Archive, name: []const u8) !Image {
-    const decoded = try pcx.decode(a, try archive.find(name, 0x50424d50));
+fn loadImage(a: std.mem.Allocator, archive: Archive, name: []const u8) !Image {
+    const decoded = try archive.parsed(name, 0x50424d50, pcx.decode, .{a});
 
     return .{
         .pixels = decoded.pixels,

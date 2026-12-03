@@ -13,6 +13,8 @@ const Item = @import("../assets/item.zig").Item;
 const inventory_module = @import("inventory.zig");
 const bits = @import("../util/bits.zig");
 const ActorFlags = @import("../actor_flags.zig").ActorFlags;
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 fn number(value: std.json.Value) f32 {
     return switch (value) {
@@ -26,21 +28,12 @@ test "portable lamp matches input, fuel, fade and shared-random execution" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OLOBJ", "OLWEAP", "OUTLAWS" }, &archives) |name, *archive| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        const bytes = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(64 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
 
-        archive.* = try lab.Archive.init(bytes);
+        archive.* = try fixtures.archive(path);
     }
 
     const data = std.Io.Dir.cwd().readFileAlloc(

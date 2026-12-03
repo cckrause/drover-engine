@@ -16,6 +16,7 @@ const sdl = @import("sdl.zig");
 const settings_file = @import("settings.zig");
 const Runtime = @import("../audio/runtime.zig").Runtime;
 const Device = @import("audio.zig").Device;
+const Archive = @import("ResourceStore.zig").Archive;
 const c = sdl.c;
 
 pub const Result = enum { done, quit, frame_limit };
@@ -23,7 +24,7 @@ pub const Result = enum { done, quit, frame_limit };
 pub fn run(
     a: std.mem.Allocator,
     io: std.Io,
-    archive: lab.Archive,
+    archive: Archive,
     window: sdl.Window,
     pixels: []u8,
     palette: *[256]u32,
@@ -37,7 +38,7 @@ pub fn run(
     defer _ = c.SDL_ShowCursor(c.SDL_ENABLE);
 
     const fonts = try dialog.Fonts.load(archive);
-    var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
+    var cursor = try archive.parsed("CURSOR.NWX", 0x57415846, nwx.Costume.parse, .{a});
     defer cursor.deinit();
 
     _ = state.display.setBrightness(0xff);

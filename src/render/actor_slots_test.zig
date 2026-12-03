@@ -11,6 +11,8 @@ const level = @import("../assets/level.zig");
 const cmm = @import("../script/cmm.zig");
 const max_players = @import("../network/driver.zig").max_players;
 const actor_slots = @import("actor_slots.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
+const fixtures = @import("../testing/fixtures.zig");
 
 const discs = [_][]const u8{ "inputs/OUTLAWS_CD1/OUTLAWS", "inputs/OUTLAWS_CD2/OUTLAWS" };
 
@@ -24,36 +26,24 @@ test "memory budget: every shipped level fits the level part of the actor slots"
 
 fn discMost(a: std.mem.Allocator, disc: []const u8) !usize {
     const names = [_][]const u8{ "OLGEO.LAB", "OLOBJ.LAB", "OUTLAWS.LAB" };
-    var files: [names.len][]u8 = undefined;
-    var loaded: usize = 0;
-    defer for (files[0..loaded]) |file| a.free(file);
+    var archives: [names.len]Archive = undefined;
 
-    for (names, &files) |name, *file| {
+    for (names, &archives) |name, *archive| {
         var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
         const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{ disc, name });
 
-        file.* = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(256 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
-
-        loaded += 1;
+        archive.* = try fixtures.archive(path);
     }
 
-    const geometry = try lab.Archive.init(files[0]);
-    const items = [_]lab.Archive{ try lab.Archive.init(files[1]), try lab.Archive.init(files[2]) };
+    const geometry = archives[0];
+    const items = [_]Archive{ archives[1], archives[2] };
     var most: usize = 0;
-    var entries = geometry.iterator();
+    var entries = geometry.directory().iterator();
 
     while (try entries.next()) |entry| {
         if (!std.ascii.endsWithIgnoreCase(entry.name, ".OBT")) continue;
 
-        var count = try levelActors(a, entry.bytes, items);
+        var count = try levelActors(a, try geometry.findEntry(entry), items);
 
         if (try networkLevel(disc, entry.name)) count += max_players - 1;
 
@@ -65,7 +55,7 @@ fn discMost(a: std.mem.Allocator, disc: []const u8) !usize {
     return most;
 }
 
-fn levelActors(a: std.mem.Allocator, bytes: []const u8, items: [2]lab.Archive) !usize {
+fn levelActors(a: std.mem.Allocator, bytes: []const u8, items: [2]Archive) !usize {
     var objects = try level.Objects.parse(a, bytes);
     defer objects.deinit();
 
@@ -107,7 +97,7 @@ fn leftBehind(definition: *const item.Item) !usize {
     return @intCast(@max(definition.intValue("MAX_GENERATEES") orelse 1, 0));
 }
 
-fn findItem(items: [2]lab.Archive, name: []const u8) !?[]const u8 {
+fn findItem(items: [2]Archive, name: []const u8) !?[]const u8 {
     for (items) |archive| {
         return archive.find(name, 0) catch |err| switch (err) {
             error.ResourceNotFound => continue,

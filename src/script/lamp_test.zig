@@ -12,6 +12,7 @@ const enemy_session = @import("../enemy/session.zig");
 const inventory = @import("../player/inventory.zig");
 const object = @import("object.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn vectorBits(v: level.Vec3) [3]u32 {
     return .{ @bitCast(v.x), @bitCast(v.y), @bitCast(v.z) };
@@ -86,7 +87,7 @@ test "shootable lamps retain callback order playback and fragments added on the 
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const system = try lab.Archive.init(try read(a, path));
+    const system = try fixtures.archive(path);
 
     for (fixture.lamps) |case| {
         var startup = try @import("../campaign.zig").Startup.prepare(a, system, .good);
@@ -98,7 +99,6 @@ test "shootable lamps retain callback order playback and fragments added on the 
             a,
             @import("../render/test_workspace.zig").get(),
             @import("../render/test_workspace.zig").scratch(),
-            std.testing.io,
             path,
             system,
             &startup,

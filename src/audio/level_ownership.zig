@@ -9,6 +9,8 @@ const std = @import("std");
 const bits = @import("../util/bits.zig");
 const Item = @import("../assets/item.zig").Item;
 const lab = @import("../assets/lab.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const Ownership = struct {
     item_sounds: [4]?[]const u8 = @splat(null),
@@ -23,7 +25,7 @@ pub const Ownership = struct {
         if (restoring) return;
 
         const name = try std.fmt.allocPrint(a, "{s}.ITM", .{session.level_name});
-        const archives = [_]lab.Archive{
+        const archives = [_]Archive{
             session.object_archive,
             session.weapon_archive,
             session.geometry_archive,
@@ -138,8 +140,8 @@ fn wav(a: std.mem.Allocator, name: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "{s}.wav", .{name});
 }
 
-fn find(archives: []const lab.Archive, name: []const u8) !?[]const u8 {
-    for (archives) |archive| return archive.find(name, 0) catch |err| switch (err) {
+fn find(archives: []const Archive, name: []const u8) !?[]const u8 {
+    for (archives) |archive| return archive.keepForLevel(name, 0) catch |err| switch (err) {
         error.ResourceNotFound => continue,
         else => return err,
     };
@@ -192,14 +194,7 @@ test "level sound ownership follows level sector and ATX destructors" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(
-        try std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            "inputs/OUTLAWS_CD2/OUTLAWS/OLTEX.LAB",
-            a,
-            .limited(128 * 1024 * 1024),
-        ),
-    );
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD2/OUTLAWS/OLTEX.LAB");
 
     const Program = struct { animation: @import("../assets/atx.zig").Animation };
     const Sector = struct { floor_sound: []const u8 };

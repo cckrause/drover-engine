@@ -14,6 +14,7 @@ const inventory = @import("../player/inventory.zig");
 const object_logic = @import("object.zig");
 const bits = @import("../util/bits.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const fixtures = @import("../testing/fixtures.zig");
 
 const Snapshot = struct {
     flags: u32,
@@ -165,7 +166,7 @@ test "Town bottle hits retain queued selections sound frames and removal" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -176,7 +177,6 @@ test "Town bottle hits retain queued selections sound frames and removal" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         archive,
         &startup,

@@ -14,6 +14,7 @@ const blood = @import("blood.zig");
 const fragment = @import("explosion_fragment.zig");
 const physics = @import("physics.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 const Snapshot = struct {
     position_bits: [3]u32,
@@ -122,7 +123,7 @@ test "lamp fragment bursts RNG animation and physics" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var costume = try nwx.Costume.parse(a, try archive.find(fragment.costume_name, 0));
     defer costume.deinit();
     const angles = camera.Angles.init();

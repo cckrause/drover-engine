@@ -19,6 +19,9 @@ const asset = @import("asset.zig");
 const sound = @import("engine.zig");
 const music = @import("music.zig");
 const occlusion = @import("occlusion.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const ResourceStore = @import("../platform/ResourceStore.zig");
+const Archive = ResourceStore.Archive;
 pub const Request = @import("request.zig").Request;
 
 pub const Registration = struct {
@@ -42,8 +45,10 @@ pub const World = struct {
 pub const Runtime = struct {
     allocator: std.mem.Allocator,
     arena: std.heap.ArenaAllocator,
-    archives: [3]lab.Archive,
+    archives: [3]Archive,
+    /// Where the mounted sound archives lie.
     directory: []const u8,
+    directory_buffer: [std.fs.max_path_bytes]u8 = undefined,
     music_directory: []const u8,
     engine: sound.Engine = .{ .effects_volume = 58, .speech_volume = 58 },
     waves: std.ArrayList(asset.Wave) = .empty,
@@ -61,7 +66,7 @@ pub const Runtime = struct {
     loops: std.AutoHashMap(usize, Handle),
     visibility: ?occlusion.Cache = null,
     script: ?music.Script = null,
-    music_resources: ?lab.Archive = null,
+    music_resources: ?Archive = null,
     music_name: []const u8 = "",
     player: ?music.Player = null,
     music_bytes: ?[]u8 = null,
@@ -72,14 +77,17 @@ pub const Runtime = struct {
     music_pause_remaining: ?u32 = null,
     ambient: ?ambient_module.Scheduler = null,
     ambient_resources: []u32 = &.{},
+    /// Index of the first sample the open level loaded.
+    first_level_wave: ?usize = null,
+    /// Lowest sample index dropped since the device last synced.
+    dropped_samples_from: ?usize = null,
 
     const Handle = struct { id: u32, generation: u64 };
 
     pub fn open(
         a: std.mem.Allocator,
-        io: std.Io,
         data_path: []const u8,
-        system: lab.Archive,
+        system: Archive,
     ) !*Runtime {
         const self = try a.create(Runtime);
         errdefer a.destroy(self);
@@ -95,58 +103,43 @@ pub const Runtime = struct {
 
         errdefer self.arena.deinit();
 
-        const arena = self.arena.allocator();
-
-        self.directory = try arena.dupe(u8, std.fs.path.dirname(data_path) orelse ".");
-        self.music_directory = self.directory;
-        self.archives[0] = system;
-
-        for (title.current.sound_archives, self.archives[1..]) |name, *archive| {
-            const path = try std.fs.path.join(arena, &.{ self.directory, name });
-            const bytes = std.Io.Dir.cwd().readFileAlloc(
-                io,
-                path,
-                arena,
-                .limited(64 * 1024 * 1024),
-            ) catch |err| {
-                std.log.err("cannot load sound archive {s}: {s}", .{ path, @errorName(err) });
-                return err;
-            };
-
-            archive.* = try lab.Archive.init(bytes);
-            archive.front = system.front;
-        }
+        self.music_directory = try self.arena.allocator().dupe(u8, std.fs.path.dirname(data_path) orelse ".");
+        try self.mountSounds(data_path, system);
 
         return self;
     }
 
-    pub fn remount(self: *Runtime, io: std.Io, data_path: []const u8, system: lab.Archive) !void {
+    pub fn remount(self: *Runtime, data_path: []const u8, system: Archive) !void {
         if (self.visibility != null or self.script != null) return error.AudioLevelAlreadyLoaded;
 
+        try self.mountSounds(data_path, system);
+    }
+
+    /// Mounts the sound archives that sit next to `data_path`. Samples kept
+    /// from the archives mounted before stay valid until their lifetime ends.
+    fn mountSounds(self: *Runtime, data_path: []const u8, system: Archive) !void {
         const directory = std.fs.path.dirname(data_path) orelse ".";
-        if (std.mem.eql(u8, directory, self.directory)) return;
+        if (directory.len > self.directory_buffer.len) return error.NameTooLong;
 
-        const a = self.arena.allocator();
-        var archives: [3]lab.Archive = undefined;
+        const slots = [_]ResourceStore.Slot{ .sounds_1, .sounds_2 };
 
-        archives[0] = try lab.Archive.init(try a.dupe(u8, system.data));
-        archives[0].front = system.front;
+        self.archives[0] = system;
 
-        for (title.current.sound_archives, archives[1..]) |name, *archive| {
-            const path = try std.fs.path.join(a, &.{ directory, name });
-            const bytes = try std.Io.Dir.cwd().readFileAlloc(
-                io,
-                path,
-                a,
-                .limited(64 * 1024 * 1024),
-            );
+        for (title.current.sound_archives, slots, self.archives[1..]) |name, slot, *archive| {
+            var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+            const path = std.fmt.bufPrint(&path_buffer, "{s}/{s}", .{ directory, name }) catch
+                return error.NameTooLong;
 
-            archive.* = try lab.Archive.init(bytes);
-            archive.front = system.front;
+            system.store.mount(slot, path) catch |err| {
+                std.log.err("cannot load sound archive {s}: {s}", .{ path, @errorName(err) });
+                return err;
+            };
+
+            archive.* = system.store.archive(slot);
         }
 
-        self.archives = archives;
-        self.directory = try a.dupe(u8, directory);
+        @memcpy(self.directory_buffer[0..directory.len], directory);
+        self.directory = self.directory_buffer[0..directory.len];
     }
 
     pub fn deinit(self: *Runtime) void {
@@ -201,7 +194,9 @@ pub const Runtime = struct {
 
     pub fn soundStartsWith(self: *const Runtime, prefix: []const u8) !bool {
         for (self.archives) |archive| {
-            for (archive.front) |patch| if (try archiveStartsWith(patch, prefix)) return true;
+            var buffer: [2]Archive = undefined;
+
+            for (archive.patches(&buffer)) |patch| if (try archiveStartsWith(patch, prefix)) return true;
             if (try archiveStartsWith(archive, prefix)) return true;
         }
 
@@ -283,9 +278,12 @@ pub const Runtime = struct {
 
         for (self.names.items, 0..) |stored, i| if (self.registration_ids.items[i] == registration and std.ascii.eqlIgnoreCase(stored, wanted)) return @intCast(i);
 
-        const wave = try asset.decode(
-            try self.findSound(wanted) orelse return error.SoundResourceNotFound,
-        );
+        const archive = try self.soundArchive(wanted) orelse return error.SoundResourceNotFound;
+        // Samples loaded while a level is open belong to it and go when it ends.
+        const lifetime = levelLifetime(archive);
+        const wave = try asset.decode(try archive.keep(wanted, asset.resource_type, lifetime));
+
+        if (lifetime == .level and self.first_level_wave == null) self.first_level_wave = self.waves.items.len;
 
         try self.names.ensureUnusedCapacity(self.allocator, 1);
         try self.waves.ensureUnusedCapacity(self.allocator, 1);
@@ -303,7 +301,7 @@ pub const Runtime = struct {
         self: *Runtime,
         io: std.Io,
         geometry: *const level.Level,
-        resources: lab.Archive,
+        resources: Archive,
         now: u32,
     ) !void {
         if (self.visibility != null or self.script != null) return error.AudioLevelAlreadyLoaded;
@@ -313,16 +311,7 @@ pub const Runtime = struct {
         self.music_name = geometry.music;
         if (geometry.music.len == 0) return;
 
-        const bytes = resources.find(geometry.music, 0x4d534342) catch |err| switch (err) {
-            error.ResourceNotFound => self.archives[0].find(
-                geometry.music,
-                0x4d534342,
-            ) catch |fallback_err| switch (fallback_err) {
-                error.ResourceNotFound => return,
-                else => return fallback_err,
-            },
-            else => return err,
-        };
+        const bytes = try self.musicScript(resources, geometry.music) orelse return;
 
         self.script = try music.Script.parse(self.allocator, bytes);
         self.player = .{ .script = &self.script.? };
@@ -332,10 +321,7 @@ pub const Runtime = struct {
 
     pub fn restoreMusic(self: *Runtime, io: std.Io, name: []const u8, cue: i32, now: u32) !void {
         const resources = self.music_resources orelse return error.MusicLevelNotLoaded;
-        const bytes = resources.find(name, 0x4d534342) catch |err| switch (err) {
-            error.ResourceNotFound => try self.archives[0].find(name, 0x4d534342),
-            else => return err,
-        };
+        const bytes = try self.musicScript(resources, name) orelse return error.ResourceNotFound;
 
         if (self.script) |script| script.deinit(self.allocator);
 
@@ -346,6 +332,21 @@ pub const Runtime = struct {
         self.player = .{ .script = &self.script.? };
 
         try self.selectMusic(io, try self.player.?.restore(cue), now);
+    }
+
+    /// The script keeps track names that point into its bytes, so the bytes
+    /// stay with the level.
+    fn musicScript(self: *const Runtime, resources: Archive, name: []const u8) !?[]const u8 {
+        const lifetime = levelLifetime(resources);
+
+        for ([_]Archive{ resources, self.archives[0] }) |archive| {
+            return archive.keep(name, 0x4d534342, lifetime) catch |err| switch (err) {
+                error.ResourceNotFound => continue,
+                else => return err,
+            };
+        }
+
+        return null;
     }
 
     pub fn endLevel(self: *Runtime) void {
@@ -380,6 +381,23 @@ pub const Runtime = struct {
         self.ambient = null;
         self.allocator.free(self.ambient_resources);
         self.ambient_resources = &.{};
+        self.dropLevelSamples();
+    }
+
+    /// Forgets the samples the level loaded; they are always the last ones.
+    /// The device drops what it converted from them on its next sync.
+    fn dropLevelSamples(self: *Runtime) void {
+        const first = self.first_level_wave orelse return;
+
+        std.debug.assert(first <= self.waves.items.len);
+        for (self.engine.voices) |voice| std.debug.assert(!voice.active or voice.asset < first);
+
+        self.waves.shrinkRetainingCapacity(first);
+        self.names.shrinkRetainingCapacity(first);
+        self.resource_flags.shrinkRetainingCapacity(first);
+        self.registration_ids.shrinkRetainingCapacity(first);
+        self.dropped_samples_from = @min(self.dropped_samples_from orelse first, first);
+        self.first_level_wave = null;
     }
 
     pub fn pauseMusic(self: *Runtime, now: u32) void {
@@ -604,28 +622,24 @@ pub const Runtime = struct {
 
     fn nameMatches(self: *const Runtime, registered: []const u8, requested: []const u8) !bool {
         return nativeNameMatches(registered, requested) catch |err| {
-            if (try self.findSound(
+            if (try self.soundArchive(
                 registered,
-            ) != null or try self.findSound(requested) != null) return err;
+            ) != null or try self.soundArchive(requested) != null) return err;
 
             return false;
         };
     }
 
-    fn findSound(self: *const Runtime, name: []const u8) !?[]const u8 {
-        for (self.archives) |archive| return archive.find(
-            name,
-            asset.resource_type,
-        ) catch |err| switch (err) {
-            error.ResourceNotFound => continue,
-            else => return err,
-        };
+    fn soundArchive(self: *const Runtime, name: []const u8) !?Archive {
+        for (self.archives) |archive| {
+            if (try archive.contains(name, asset.resource_type)) return archive;
+        }
 
         return null;
     }
 
-    fn archiveStartsWith(archive: lab.Archive, prefix: []const u8) !bool {
-        var entries = archive.iterator();
+    fn archiveStartsWith(archive: Archive, prefix: []const u8) !bool {
+        var entries = archive.directory().iterator();
 
         while (try entries.next()) |entry| {
             if (entry.resource_type != 0 and entry.resource_type != asset.resource_type) continue;
@@ -705,6 +719,10 @@ pub fn nativeNameMatches(registered: []const u8, requested: []const u8) !bool {
     if (requested.len < 13) return false;
 
     return error.UnresolvedOriginalSoundNameTail;
+}
+
+fn levelLifetime(archive: Archive) ResourceStore.Lifetime {
+    return if (archive.store.level_open) .level else .run;
 }
 
 test "sound ownership frees only an unreferenced registration without instances" {
@@ -835,7 +853,11 @@ test "default pickup replacement preserves unresolved name comparisons" {
     std.mem.writeInt(u32, data[28..32], 0x57415644, .little);
 
     @memcpy(data[32..][0..name.len], name);
-    const empty: lab.Archive = .{ .data = "", .entries = "", .strings = "" };
+    const fixtures_module = @import("../testing/fixtures.zig");
+    const archive = try fixtures_module.bytesArchive(&data, .system_1);
+    defer fixtures_module.closeArchive(archive);
+    const empty = try fixtures_module.emptyArchive(.system_1);
+    defer fixtures_module.closeArchive(empty);
 
     for ([_]bool{ true, false }) |shipped| {
         const runtime = try a.create(Runtime);
@@ -843,7 +865,7 @@ test "default pickup replacement preserves unresolved name comparisons" {
         runtime.* = .{
             .allocator = a,
             .arena = std.heap.ArenaAllocator.init(a),
-            .archives = .{ if (shipped) try lab.Archive.init(&data) else empty, empty, empty },
+            .archives = .{ if (shipped) archive else empty, empty, empty },
             .directory = "",
             .music_directory = "",
             .loops = .init(a),
@@ -948,24 +970,9 @@ test "cancelled campaign starts Hideout ambient with each campaign difficulty" {
         };
     }
 
-    const system_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    );
+    const system = try fixtures.archive(path);
 
-    defer a.free(system_bytes);
-    const system = try lab.Archive.init(system_bytes);
-    const geometry_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    );
-
-    defer a.free(geometry_bytes);
-    const resources = try lab.Archive.init(geometry_bytes);
+    const resources = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var geometry = try level.Level.parse(a, try resources.find("HIDEOUT.LVB", 0));
     defer geometry.deinit();
     var objects = try level.Objects.parse(a, try resources.find("HIDEOUT.OBB", 0));
@@ -982,7 +989,7 @@ test "cancelled campaign starts Hideout ambient with each campaign difficulty" {
         try std.testing.expect(std.ascii.eqlIgnoreCase(selected.name, "hideout"));
         try std.testing.expectEqual(@as(usize, 1), startup.cancelled_movies);
 
-        const runtime = try Runtime.open(a, io, path, system);
+        const runtime = try Runtime.open(a, path, system);
         defer runtime.deinit();
 
         try runtime.beginAmbient(&geometry, &objects, startup.difficulty);
@@ -995,22 +1002,11 @@ test "cancelled campaign starts Hideout ambient with each campaign difficulty" {
 test "queued audio uses emission state and retries only never-started loops" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
     const runtime = Runtime.open(
         a,
-        std.testing.io,
         path,
-        try lab.Archive.init(bytes),
+        try fixtures.archive(path),
     ) catch |err| switch (err) {
         error.FileNotFound => return error.SkipZigTest,
         else => return err,
@@ -1072,39 +1068,20 @@ test "queued audio uses emission state and retries only never-started loops" {
 
 test "ambient runtime preserves failed admission and shared resource loop state" {
     const a = std.testing.allocator;
-    const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
     const runtime = Runtime.open(
         a,
-        io,
         path,
-        try lab.Archive.init(bytes),
+        try fixtures.archive(path),
     ) catch |err| switch (err) {
         error.FileNotFound => return error.SkipZigTest,
         else => return err,
     };
 
     defer runtime.deinit();
-    const geometry_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    );
 
-    defer a.free(geometry_bytes);
-    const archive = try lab.Archive.init(geometry_bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var geometry = try level.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     defer geometry.deinit();
     var objects = try level.Objects.parse(a, try archive.find("HIDEOUT.OBB", 0));

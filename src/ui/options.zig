@@ -15,6 +15,7 @@ const display_palette = @import("../render/display_palette.zig");
 const view_box = @import("../render/view_box.zig");
 const settings = @import("../settings.zig");
 const dialog = @import("dialog.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 const Box = dialog.Box;
 
 pub const records = [_]dialog.Record{
@@ -73,8 +74,8 @@ pub const Main = struct {
     saved_gamma: i32 = 0,
     saved_view_box: i32 = 0,
 
-    pub fn init(archive: lab.Archive, state: State, fonts: *const dialog.Fonts) !Main {
-        return .{ .state = state, .fonts = fonts, .messages = try archive.find("LOCAL.MSG", 0) };
+    pub fn init(archive: Archive, state: State, fonts: *const dialog.Fonts) !Main {
+        return .{ .state = state, .fonts = fonts, .messages = try archive.keep("LOCAL.MSG", 0, .run) };
     }
 
     pub fn page(self: *Main) dialog.Page {

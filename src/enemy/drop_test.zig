@@ -11,6 +11,7 @@ const nwx = @import("../assets/nwx.zig");
 const object_state = @import("../render/object_state.zig");
 const objects = @import("../render/objects.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 const Snapshot = struct {
     position_bits: [3]u32,
@@ -106,7 +107,7 @@ test "enemy drop constructors and unbound playback match the reference" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
 
     for (corpus.cases) |case| {
         errdefer std.debug.print("reference enemy drop {s}\n", .{case.name});

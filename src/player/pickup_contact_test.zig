@@ -15,6 +15,7 @@ const collision = @import("collision.zig");
 const inventory_module = @import("inventory.zig");
 const Actor = @import("../render/objects.zig").Actor;
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn point(value: [3]f32) level_module.Vec3 {
     return .{ .x = value[0], .y = value[1], .z = value[2] };
@@ -96,9 +97,7 @@ test "pickup contacts retain reference ordering bounds and slide filter changes"
         corpus.dispatch_sha256,
     );
 
-    const archive = try @import(
-        "../assets/lab.zig",
-    ).Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
 
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     var initial = try initial_state.InfStartup.apply(a, &level, try archive.find("HIDEOUT.INF", 0));

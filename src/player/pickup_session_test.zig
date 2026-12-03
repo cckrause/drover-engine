@@ -9,6 +9,7 @@ const lab = @import("../assets/lab.zig");
 const campaign = @import("../campaign.zig");
 const Session = @import("../render/session.zig").Session;
 const input = @import("input.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn objectIndex(session: *const Session, id: u32) !usize {
     for (session.objects.entries, 0..) |object, i| if (object.id == id) return i;
@@ -68,9 +69,7 @@ test "Hideout pickup session dispatches real canteen and ammunition contacts" {
         };
     }
 
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, data_path, a, .limited(128 * 1024 * 1024));
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(data_path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -80,7 +79,6 @@ test "Hideout pickup session dispatches real canteen and ammunition contacts" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        io,
         data_path,
         system,
         &startup,

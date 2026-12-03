@@ -21,6 +21,7 @@ const lab = @import("../assets/lab.zig");
 const camera = @import("backends/software/camera.zig");
 const bits = @import("../util/bits.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const fixtures = @import("../testing/fixtures.zig");
 const testing = std.testing;
 
 fn expectHex(op: std.json.ObjectMap, field: []const u8, bytes: []const u8) !void {
@@ -69,10 +70,10 @@ test "fighting between machines matches the reference's messages, texts and poin
         root.get("executable_sha256").?.string,
     );
 
-    const patch = try lab.Archive.init(try read(a, "patches/1.1/OLPATCH1.LAB"));
+    const patch = try fixtures.archive("patches/1.1/OLPATCH1.LAB");
     const messages = try patch.find("LOCAL.MSG", 0);
-    const objects = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
-    const system = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"));
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     var item = try Item.parse(a, try objects.find("CIDJAMES.ITM", 0));
     defer item.deinit();
     const physics = try movement.Physics.parse(try system.find("AIR.PHY", 0));

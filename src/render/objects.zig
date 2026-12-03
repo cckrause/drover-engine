@@ -965,7 +965,7 @@ test "sprite projection, water clipping, strips, mirroring and blending match th
     };
 
     const costume = nwx.Costume{
-        .arena = undefined,
+        .allocator = undefined,
         .scale = 1,
         .secondary_scale = 1,
         .cells = &cells,

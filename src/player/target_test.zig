@@ -15,6 +15,7 @@ const Angles = @import("../render/backends/software/camera.zig").Angles;
 const bits = @import("../util/bits.zig");
 const ActorFlags = @import("../actor_flags.zig").ActorFlags;
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const fixtures = @import("../testing/fixtures.zig");
 
 const Snapshot = struct {
     health_bits: u32,
@@ -147,7 +148,7 @@ test "enemy damage messages and queued death selection match the reference" {
         parsed.value.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     const angles = Angles.init();
 
     for (parsed.value.cases, 0..) |case, index| {
@@ -261,7 +262,7 @@ test "Hideout pistol routes ray hit through queued enemy damage" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -273,7 +274,6 @@ test "Hideout pistol routes ray hit through queued enemy damage" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         archive,
         &startup,

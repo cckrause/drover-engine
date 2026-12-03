@@ -15,6 +15,7 @@ const Actor = @import("../render/objects.zig").Actor;
 const bits = @import("../util/bits.zig");
 const ActorFlags = @import("../actor_flags.zig").ActorFlags;
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const fixtures = @import("../testing/fixtures.zig");
 
 const ActorInput = struct {
     sector: usize,
@@ -174,9 +175,7 @@ test "Hideout hitscan and enemy damage match the reference" {
         parsed.value.results_sha256,
     );
 
-    const archive = try @import(
-        "../assets/lab.zig",
-    ).Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
 
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     var initial = try initial_state.InfStartup.apply(a, &level, try archive.find("HIDEOUT.INF", 0));
@@ -399,9 +398,7 @@ test "sector relinks and player insertion retain equal-distance ray winner" {
         corpus.results_sha256,
     );
 
-    const archive = try @import(
-        "../assets/lab.zig",
-    ).Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
 
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     var initial = try initial_state.InfStartup.apply(a, &level, try archive.find("HIDEOUT.INF", 0));

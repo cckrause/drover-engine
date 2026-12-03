@@ -8,6 +8,7 @@ const bits = @import("../util/bits.zig");
 const Runtime = @import("runtime.zig").Runtime;
 const sound = @import("engine.zig");
 const Vec3 = @import("../assets/level.zig").Vec3;
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const State = struct {
     distance: f32 = 0,
@@ -214,24 +215,12 @@ test "rail audio matches instance ownership and threshold operations" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
-
-    defer a.free(data);
 
     for ([_][]const Step{ parsed.value.steps, parsed.value.reuse_steps }) |steps| {
         const runtime = try Runtime.open(
             a,
-            std.testing.io,
             path,
-            try @import("../assets/lab.zig").Archive.init(data),
+            try fixtures.archive(path),
         );
 
         defer runtime.deinit();
@@ -427,21 +416,12 @@ test "rail and ambient ownership survives instance reuse and exhaustion" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const data = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    );
-
-    defer a.free(data);
 
     for (parsed.value.cases, 0..) |case, case_index| {
         const runtime = try Runtime.open(
             a,
-            std.testing.io,
             path,
-            try @import("../assets/lab.zig").Archive.init(data),
+            try fixtures.archive(path),
         );
 
         defer runtime.deinit();

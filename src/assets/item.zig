@@ -9,6 +9,7 @@
 //! strings belong to the arena passed in.
 
 const std = @import("std");
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const Value = union(enum) { string: []const u8, integer: i32, float: f32 };
 
@@ -201,18 +202,8 @@ fn parseFloat(raw: []const u8) !f32 {
 
 test "CIDJAMES metadata retains default-height distinction" {
     const a = std.testing.allocator;
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(data);
-    const archive = try @import("lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var item = try Item.parse(a, try archive.find("cidjames.itm", 0x4954454d));
     defer item.deinit();
 
@@ -238,15 +229,8 @@ test "ITEM loader leaves empty STR and unknown DATA records absent" {
     defer a.free(fixture);
     const json = try std.json.parseFromSlice(std.json.Value, a, fixture, .{});
     defer json.deinit();
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD2/OUTLAWS/OLOBJ.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    );
 
-    defer a.free(bytes);
-    const archive = try @import("lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD2/OUTLAWS/OLOBJ.LAB");
 
     for (json.value.object.get("cases").?.array.items) |case| {
         var item = try Item.parse(a, try archive.find(case.object.get("name").?.string, 0));

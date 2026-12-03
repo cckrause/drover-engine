@@ -11,6 +11,7 @@ const std = @import("std");
 const lab = @import("../assets/lab.zig");
 const nwx = @import("../assets/nwx.zig");
 const inventory_module = @import("../player/inventory.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 const Inventory = inventory_module.Inventory;
 const OwnedItem = inventory_module.OwnedItem;
 
@@ -122,7 +123,7 @@ pub const WeaponAnimation = struct {
 
 pub const Hud = struct {
     allocator: std.mem.Allocator,
-    archives: []lab.Archive,
+    archives: []Archive,
     resources: std.array_list.Managed(*Resource),
     panel: *Node,
     gauge_background: *Node,
@@ -161,11 +162,11 @@ pub const Hud = struct {
     weapon_animation_external: bool = false,
     browser: @import("inventory_browser.zig").Browser = .{},
 
-    pub fn init(a: std.mem.Allocator, archives: []const lab.Archive, now: u32, v111: bool) !Hud {
+    pub fn init(a: std.mem.Allocator, archives: []const Archive, now: u32, v111: bool) !Hud {
         var result: Hud = undefined;
 
         result.allocator = a;
-        result.archives = try a.dupe(lab.Archive, archives);
+        result.archives = try a.dupe(Archive, archives);
         errdefer a.free(result.archives);
         result.resources = std.array_list.Managed(*Resource).init(a);
         errdefer {
@@ -580,24 +581,16 @@ pub const Hud = struct {
             name,
         )) return &value.costume;
 
-        var bytes: ?[]const u8 = null;
+        const found = for (self.archives) |archive| {
+            if (try archive.contains(name, 0x57415846)) break archive;
+        } else return null;
 
-        for (self.archives) |archive| {
-            bytes = archive.find(name, 0x57415846) catch |err| switch (err) {
-                error.ResourceNotFound => continue,
-                else => return err,
-            };
-
-            break;
-        }
-
-        const found = bytes orelse return null;
         const value = try self.allocator.create(Resource);
         errdefer self.allocator.destroy(value);
 
         value.name = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(value.name);
-        value.costume = try nwx.Costume.parse(self.allocator, found);
+        value.costume = try found.parsed(name, 0x57415846, nwx.Costume.parse, .{self.allocator});
         errdefer value.costume.deinit();
 
         try self.resources.append(value);

@@ -19,6 +19,8 @@ const input = @import("input.zig");
 const inventory_module = @import("inventory.zig");
 const movement = @import("movement.zig");
 const bits = @import("../util/bits.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
+const fixtures = @import("../testing/fixtures.zig");
 
 const Motion = struct {
     sector: usize,
@@ -231,12 +233,8 @@ test "dry surface contact damage sounds and death reports" {
         fixture.value.sha256,
     );
 
-    const raw_system = try readFile("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
-    defer a.free(raw_system);
-    const raw_objects = try readFile("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
-    defer a.free(raw_objects);
-    const system = try lab.Archive.init(raw_system);
-    const objects = try lab.Archive.init(raw_objects);
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var item = try Item.parse(a, try objects.find("CIDJAMES.ITM", 0x4954454d));
     defer item.deinit();
     const physics = try movement.Physics.parse(try system.find("AIR.PHY", 0x50485953));

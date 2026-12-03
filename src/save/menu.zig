@@ -14,6 +14,8 @@ const messages = @import("../assets/messages.zig");
 const nwx = @import("../assets/nwx.zig");
 const hud = @import("../render/hud.zig");
 const popup = @import("../ui/mission_menu.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const thumbnail_width = 276;
 
@@ -161,13 +163,13 @@ pub const Dialog = struct {
 
     pub fn init(
         a: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         mode: Mode,
         slots: *const [9]Slot,
         source: []const u8,
         source_palette: [256]u32,
     ) !Dialog {
-        const background = try pcx.decode(a, try archive.find("SAVEMENU.PCX", 0x50424d50));
+        const background = try archive.parsed("SAVEMENU.PCX", 0x50424d50, pcx.decode, .{a});
         errdefer background.deinit(a);
         if (background.width != 640 or background.height != 480) return error.UnsupportedMenuDimensions;
 
@@ -186,8 +188,8 @@ pub const Dialog = struct {
             };
         }
 
-        const local = try archive.find("LOCAL.MSG", 0);
-        var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
+        const local = try archive.keep("LOCAL.MSG", 0, .run);
+        var cursor = try archive.parsed("CURSOR.NWX", 0x57415846, nwx.Costume.parse, .{a});
         errdefer cursor.deinit();
         var playback = nwx.Playback{};
 
@@ -196,8 +198,8 @@ pub const Dialog = struct {
         return .{
             .background = background,
             .fonts = .{
-                try Font.init(try archive.find("F24.LAF", 0x4e464e54)),
-                try Font.init(try archive.find("FL3X.LAF", 0x4e464e54)),
+                try Font.init(try archive.keep("F24.LAF", 0x4e464e54, .run)),
+                try Font.init(try archive.keep("FL3X.LAF", 0x4e464e54, .run)),
             },
             .labels = .{
                 try messages.lookup(local, if (mode == .save) 5018 else 5017),
@@ -416,18 +418,8 @@ fn expectHash(bytes: []const u8, expected: []const u8) !void {
 
 test "save and load menu frames and input match the reference" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const source = try pcx.decode(a, try archive.find("NMM.PCX", 0x50424d50));
     defer source.deinit(a);
     const pixels = try a.alloc(u8, 640 * 480);

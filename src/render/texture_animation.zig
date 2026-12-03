@@ -15,6 +15,8 @@ const texture = @import("../assets/texture.zig");
 const inventory = @import("../player/inventory.zig");
 const scene_module = @import("scene.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const Target = struct { sector: usize, wall: ?usize = null };
 
@@ -30,7 +32,7 @@ pub const Runtime = struct {
         a: std.mem.Allocator,
         level: *const level_module.Level,
         textures: *[]texture.Texture,
-        archive: lab.Archive,
+        archive: Archive,
         now: u32,
     ) !Runtime {
         const programs = try a.alloc(?Program, textures.len);
@@ -319,24 +321,10 @@ test "ATX states and spatial requests match shipped script execution" {
     );
 
     defer fixture.deinit();
-    const texture_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    );
 
-    defer a.free(texture_bytes);
-    const archive = try lab.Archive.init(texture_bytes);
-    const geometry_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    );
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB");
 
-    defer a.free(geometry_bytes);
-    const geometry_archive = try lab.Archive.init(geometry_bytes);
+    const geometry_archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(
         a,
         try geometry_archive.find("hideout.lvb", 0x4c565446),

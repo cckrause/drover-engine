@@ -227,7 +227,7 @@ pub const Browser = struct {
         };
 
         for (host.archives) |archive| {
-            const bytes = archive.find("INFO.LAF", 0x4e464e54) catch |err| switch (err) {
+            const bytes = archive.keep("INFO.LAF", 0x4e464e54, .run) catch |err| switch (err) {
                 error.ResourceNotFound => continue,
                 else => return err,
             };

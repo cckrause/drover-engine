@@ -12,6 +12,7 @@ const camera = @import("backends/software/camera.zig");
 const hud_messages = @import("hud_messages.zig");
 const scene_module = @import("scene.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 const Raster = struct { rect: [4]i32, first: [2]i32, last: [2]i32, sha256: []const u8 };
 
@@ -116,8 +117,8 @@ test "automap Hideout walls, layers, projection and player glyph match the refer
         .{ .ignore_unknown_fields = true },
     );
 
-    const geo = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
-    const system = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"));
+    const geo = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const level = try level_module.Level.parse(a, try geo.find("hideout.lvb", 0));
     const angles = camera.Angles.init();
     const scene = try scene_module.Scene.init(a, &level, &angles);
@@ -187,7 +188,7 @@ test "automap separate background repeats MAPBACK texture memory rows" {
         .{ .ignore_unknown_fields = true },
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB");
     const texture = try @import("../assets/texture.zig").loadInitial(a, archive, "MAPBACK.PCX");
     const pixels = try a.alloc(u8, 640 * 480);
 
@@ -209,9 +210,7 @@ test "automap live Session combines explored walls weapon HUD and secret text li
     defer reference.deinit();
     const expected = reference.value.integrated orelse return error.SkipZigTest;
     const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const source = try read(a, data_path);
-    defer a.free(source);
-    const system = try lab.Archive.init(source);
+    const system = try fixtures.archive(data_path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -223,7 +222,6 @@ test "automap live Session combines explored walls weapon HUD and secret text li
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         data_path,
         system,
         &startup,
@@ -263,8 +261,8 @@ test "automap controls preserve frame timing layers pan zoom and secret messages
         .{ .ignore_unknown_fields = true },
     );
 
-    const geo = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
-    const system = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"));
+    const geo = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const level = try level_module.Level.parse(a, try geo.find("hideout.lvb", 0));
     const angles = camera.Angles.init();
     const scene = try scene_module.Scene.init(a, &level, &angles);

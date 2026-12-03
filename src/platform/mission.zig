@@ -8,22 +8,22 @@
 
 const std = @import("std");
 
-const lab = @import("../assets/lab.zig");
 const campaign = @import("../campaign.zig");
 const title = @import("../game/title.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("ResourceStore.zig").Archive;
 
 pub const Mounts = struct {
     arena: std.heap.ArenaAllocator,
     initial_path: []const u8,
-    initial_system: lab.Archive,
+    initial_system: Archive,
     second_path: ?[]const u8 = null,
-    second_system: ?lab.Archive = null,
     active: u8 = 1,
 
     pub fn init(
         allocator: std.mem.Allocator,
         initial_path: []const u8,
-        initial_system: lab.Archive,
+        initial_system: Archive,
     ) Mounts {
         return .{
             .arena = std.heap.ArenaAllocator.init(allocator),
@@ -36,22 +36,16 @@ pub const Mounts = struct {
         self.arena.deinit();
     }
 
-    pub fn selectDisc(self: *Mounts, io: std.Io, disc: u8) !void {
+    /// Each disc's system archive has a slot of its own and is mounted once,
+    /// so going back and forth between discs reads nothing twice.
+    pub fn selectDisc(self: *Mounts, disc: u8) !void {
         if (disc == 0 or disc == self.active) return;
         if (disc != 1 and disc != 2) return error.UnsupportedCampaignDisc;
 
-        if (disc == 2 and self.second_system == null) {
-            const a = self.arena.allocator();
-            const second_path = try dataPath(a, self.initial_path, 2);
-            const bytes = try std.Io.Dir.cwd().readFileAlloc(
-                io,
-                second_path,
-                a,
-                .limited(64 * 1024 * 1024),
-            );
+        if (disc == 2 and self.second_path == null) {
+            const second_path = try dataPath(self.arena.allocator(), self.initial_path, 2);
 
-            self.second_system = try lab.Archive.init(bytes);
-            self.second_system.?.front = self.initial_system.front;
+            try self.initial_system.store.mount(.system_2, second_path);
             self.second_path = second_path;
         }
 
@@ -62,8 +56,8 @@ pub const Mounts = struct {
         return if (self.active == 2) self.second_path.? else self.initial_path;
     }
 
-    pub fn system(self: *const Mounts) lab.Archive {
-        return if (self.active == 2) self.second_system.? else self.initial_system;
+    pub fn system(self: *const Mounts) Archive {
+        return if (self.active == 2) self.initial_system.store.archive(.system_2) else self.initial_system;
     }
 };
 
@@ -110,18 +104,8 @@ pub fn select(startup: *campaign.Startup, name: []const u8) !void {
 
 test "Town and Train builds keep the reference intro, launch record and ordered campaign" {
     const allocator = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer allocator.free(bytes);
-    const archive = try @import("../assets/lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const Mission = struct {
         name: []const u8,
         movie: []const u8,
@@ -161,18 +145,8 @@ test "Town and Train builds keep the reference intro, launch record and ordered 
 test "Town and Train missions load actors and advance at every difficulty" {
     const allocator = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer allocator.free(bytes);
-    const archive = try @import("../assets/lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive(path);
     const pixels = try allocator.alloc(u8, 640 * 480);
     defer allocator.free(pixels);
 
@@ -192,7 +166,6 @@ test "Town and Train missions load actors and advance at every difficulty" {
             allocator,
             @import("../render/test_workspace.zig").get(),
             @import("../render/test_workspace.zig").scratch(),
-            std.testing.io,
             path,
             archive,
             &startup,

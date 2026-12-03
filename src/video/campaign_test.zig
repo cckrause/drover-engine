@@ -9,17 +9,10 @@ const lab = @import("../assets/lab.zig");
 const rcp = @import("../assets/rcp.zig");
 const campaign = @import("../campaign.zig");
 const Session = @import("../render/session.zig").Session;
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
-fn readArchive() ![]u8 {
-    return std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        std.testing.allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => error.SkipZigTest,
-        else => err,
-    };
+fn readArchive() !Archive {
+    return @import("../testing/fixtures.zig").archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
 }
 
 fn parsedStartup(text: []const u8) !campaign.Startup {
@@ -40,9 +33,7 @@ fn parsedStartup(text: []const u8) !campaign.Startup {
 
 test "campaign movie completion and cancellation gate the reference first level" {
     const allocator = std.testing.allocator;
-    const bytes = try readArchive();
-    defer allocator.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try readArchive();
 
     for ([_]campaign.Difficulty{ .good, .bad, .ugly }) |difficulty| {
         for ([_]bool{ false, true }) |cancelled| {
@@ -58,7 +49,6 @@ test "campaign movie completion and cancellation gate the reference first level"
                     allocator,
                     @import("../render/test_workspace.zig").get(),
                     @import("../render/test_workspace.zig").scratch(),
-                    std.testing.io,
                     "missing/OUTLAWS.LAB",
                     archive,
                     &startup,
@@ -114,9 +104,7 @@ test "campaign movie completion and cancellation gate the reference first level"
 
 test "campaign diagnostic level selection records its explicit movie bypass" {
     const allocator = std.testing.allocator;
-    const bytes = try readArchive();
-    defer allocator.free(bytes);
-    var startup = try campaign.Startup.prepare(allocator, try lab.Archive.init(bytes), .good);
+    var startup = try campaign.Startup.prepare(allocator, try readArchive(), .good);
     defer startup.deinit(allocator);
 
     try std.testing.expectError(error.MoviePlaybackPending, startup.selectLevel());

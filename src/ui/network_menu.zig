@@ -16,6 +16,8 @@ const nwx = @import("../assets/nwx.zig");
 const network_driver = @import("../network/driver.zig");
 const settings = @import("../settings.zig");
 const dialog = @import("dialog.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 const Box = dialog.Box;
 
 pub const records = [_]dialog.Record{
@@ -551,8 +553,8 @@ pub const Setup = struct {
 
     const transports = [_][]const u8{"TCP/IP (Internet/LAN)"};
 
-    pub fn init(archive: lab.Archive, store: *settings.Store, fonts: *const dialog.Fonts) !Setup {
-        return .{ .store = store, .fonts = fonts, .messages = try archive.find("LOCAL.MSG", 0) };
+    pub fn init(archive: Archive, store: *settings.Store, fonts: *const dialog.Fonts) !Setup {
+        return .{ .store = store, .fonts = fonts, .messages = try archive.keep("LOCAL.MSG", 0, .run) };
     }
 
     pub fn page(self: *Setup) dialog.Page {
@@ -647,18 +649,8 @@ fn box(top: i32, left: i32, height: i32, width: i32) Box {
 
 test "1.1.1 multiplayer setup opens with the reference assets and returns Host" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const fonts = try dialog.Fonts.load(archive);
     var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
     defer cursor.deinit();
@@ -719,18 +711,8 @@ test "1.1.1 multiplayer setup opens with the reference assets and returns Host" 
 
 test "1.1.1 host selection and nested options use the reference dialog assets" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const fonts = try dialog.Fonts.load(archive);
     var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
     defer cursor.deinit();
@@ -814,18 +796,8 @@ test "1.1.1 host selection and nested options use the reference dialog assets" {
 
 test "1.1.1 join dialog accepts a versioned session" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const fonts = try dialog.Fonts.load(archive);
     var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
     defer cursor.deinit();

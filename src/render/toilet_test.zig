@@ -11,22 +11,13 @@ const Session = @import("session.zig").Session;
 const audio_runtime = @import("../audio/runtime.zig");
 const input = @import("../player/input.zig");
 const actor_links = @import("actor_links.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 test "Hideout toilet seat jumps cross the dry opening and return with audio and rendering" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     const pixels = try a.alloc(u8, 640 * 480);
     defer a.free(pixels);
 
@@ -40,14 +31,13 @@ test "Hideout toilet seat jumps cross the dry opening and return with audio and 
             a,
             @import("test_workspace.zig").get(),
             @import("test_workspace.zig").scratch(),
-            std.testing.io,
             path,
             system,
             &startup,
         );
 
         defer session.deinit(a);
-        const audio = try audio_runtime.Runtime.open(a, std.testing.io, path, system);
+        const audio = try audio_runtime.Runtime.open(a, path, system);
         defer audio.deinit();
 
         try audio.beginLevel(std.testing.io, &session.level, session.geometry_archive, 0);

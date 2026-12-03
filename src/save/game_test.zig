@@ -13,12 +13,14 @@ const stream = @import("stream.zig");
 const Session = @import("../render/session.zig").Session;
 const Runtime = @import("../audio/runtime.zig").Runtime;
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 fn liveSaveRoundTrip(
     a: std.mem.Allocator,
     io: std.Io,
     path: []const u8,
-    archive: lab.Archive,
+    archive: Archive,
     level_name: []const u8,
 ) !void {
     var mounts = @import("../platform/mission.zig").Mounts.init(a, path, archive);
@@ -28,13 +30,12 @@ fn liveSaveRoundTrip(
 
     try @import("../platform/mission.zig").select(&startup, level_name);
     const event = try startup.levelForDiagnostics();
-    try mounts.selectDisc(io, event.disc);
+    try mounts.selectDisc(event.disc);
 
     const old = try Session.openWithState(
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        io,
         mounts.path(),
         mounts.system(),
         &startup,
@@ -43,7 +44,7 @@ fn liveSaveRoundTrip(
     );
 
     defer old.deinit(a);
-    const audio = try Runtime.open(a, io, mounts.path(), mounts.system());
+    const audio = try Runtime.open(a, mounts.path(), mounts.system());
     defer audio.deinit();
 
     try old.bindAudio(audio);
@@ -148,13 +149,21 @@ fn liveSaveRoundTrip(
 
     try old.closeSounds();
 
+    // The game closes the old level before a restore; the test keeps it to
+    // compare, so the restored one gets a store of its own.
+    const restore_archive = try fixtures.privateArchive(path);
+    defer fixtures.closeArchive(restore_archive);
+    var restore_mounts = @import("../platform/mission.zig").Mounts.init(a, path, restore_archive);
+    defer restore_mounts.deinit();
+
+    try restore_mounts.selectDisc(event.disc);
+
     const fresh = try Session.openForRestore(
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        io,
-        mounts.path(),
-        mounts.system(),
+        restore_mounts.path(),
+        restore_mounts.system(),
         &resumed,
         saved.clock,
         old.persistentState(),
@@ -277,20 +286,9 @@ fn expectRestoredNumbers(session: *Session) !void {
 
 test "campaign opens all nine levels across both discs" {
     const a = std.testing.allocator;
-    const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive(path);
     var mounts = @import("../platform/mission.zig").Mounts.init(a, path, archive);
     defer mounts.deinit();
     var startup = try campaign.Startup.prepare(a, archive, .good);
@@ -309,7 +307,7 @@ test "campaign opens all nine levels across both discs" {
                 .{ event.name, event.disc, count },
             );
 
-            try mounts.selectDisc(io, event.disc);
+            try mounts.selectDisc(event.disc);
             disc_two = disc_two or mounts.active == 2;
 
             const session = (if (carry) |*state|
@@ -317,7 +315,6 @@ test "campaign opens all nine levels across both discs" {
                     a,
                     @import("../render/test_workspace.zig").get(),
                     @import("../render/test_workspace.zig").scratch(),
-                    io,
                     mounts.path(),
                     mounts.system(),
                     &startup,
@@ -330,7 +327,6 @@ test "campaign opens all nine levels across both discs" {
                     a,
                     @import("../render/test_workspace.zig").get(),
                     @import("../render/test_workspace.zig").scratch(),
-                    io,
                     mounts.path(),
                     mounts.system(),
                     &startup,
@@ -404,18 +400,8 @@ test "live campaign save restores all nine levels and resumes" {
     const a = std.testing.allocator;
     const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try lab.Archive.init(bytes);
+    const archive = try fixtures.archive(path);
     var failures: usize = 0;
 
     for ([_][]const u8{

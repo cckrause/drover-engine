@@ -177,24 +177,13 @@ test "all effects and taunts match independent loader PCM hashes" {
     };
 
     inline for (archives) |entry| {
-        const data = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            "inputs/OUTLAWS_CD1/OUTLAWS/" ++ entry[0],
-            std.testing.allocator,
-            .limited(64 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
-
-        defer std.testing.allocator.free(data);
-        const archive = try @import("../assets/lab.zig").Archive.init(data);
-        var iterator = archive.iterator();
+        const archive = try @import("../testing/fixtures.zig").archive("inputs/OUTLAWS_CD1/OUTLAWS/" ++ entry[0]);
+        var iterator = archive.directory().iterator();
         var count: usize = 0;
         var hash = std.crypto.hash.sha2.Sha256.init(.{});
 
         while (try iterator.next()) |sound| {
-            const wave = try decode(sound.bytes);
+            const wave = try decode(try archive.findEntry(sound));
 
             hash.update(sound.name);
             hash.update(&.{0});

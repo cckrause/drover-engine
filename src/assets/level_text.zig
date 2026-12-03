@@ -8,6 +8,7 @@
 //! no arguments. Lines are limited to 1024 bytes including the terminator.
 
 const std = @import("std");
+const fixtures = @import("../testing/fixtures.zig");
 
 const level_rules = [_]Rule{
     .{ .id = 0, .action = 2, .jump = -1, .minimum = 1000, .format = "LVT %d.%d" },
@@ -288,18 +289,8 @@ fn scan(rule: Rule, line: []const u8, record: *[1024]u8) !?usize {
 
 test "text tokenization matches every Miner LVT and OBT byte" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD2/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD2/OUTLAWS/OLGEO.LAB");
 
     inline for (.{
         .{ "MINER.LVT", ".LVT", "testdata/miner.lvt.native" },

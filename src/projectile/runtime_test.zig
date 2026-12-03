@@ -12,6 +12,7 @@ const Item = @import("../assets/item.zig").Item;
 const Angles = @import("../render/backends/software/camera.zig").Angles;
 const Vec3 = @import("../assets/level.zig").Vec3;
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 fn point(value: [3]f32) Vec3 {
     return .{ .x = value[0], .y = value[1], .z = value[2] };
@@ -82,7 +83,7 @@ test "projectile launch matches the reference float stores and RNG" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
     const angles = Angles.init();
 
     for (corpus.launches, 0..) |case, index| {
@@ -172,8 +173,8 @@ test "player scheduler writes the later knife contact residue" {
         .{ .ignore_unknown_fields = true },
     )).value;
 
-    const system = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"));
-    const objects = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var item = try Item.parse(a, try objects.find("CIDJAMES.ITM", 0));
     const physics = try movement.Physics.parse(try system.find("AIR.PHY", 0));
     const angles = Angles.init();
@@ -406,7 +407,7 @@ test "projectile radial damage and aggregation match the reference" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
     var item = try Item.parse(a, try archive.find("PDYNAM.ITM", 0));
     const config = try runtime.Config.load(a, &item, "PDYNAM");
 

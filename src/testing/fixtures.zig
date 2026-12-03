@@ -8,6 +8,10 @@
 
 const std = @import("std");
 
+const title = @import("../game/title.zig");
+const ResourceStore = @import("../platform/ResourceStore.zig");
+const Archive = ResourceStore.Archive;
+
 /// Where generated reference fixtures are looked up.
 pub const directory = "testdata";
 
@@ -32,6 +36,111 @@ pub fn read(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
         error.FileNotFound => error.SkipZigTest,
         else => err,
     };
+}
+
+/// The archive at `path`, mounted in the slot its file name belongs to, in a
+/// store shared by every test that asks for the same path. Skips the test
+/// when the file is not installed.
+///
+/// `Archive.find` keeps each entry until the run ends, so a shared store reads
+/// every entry at most once. Test stores are large, but their pages are only
+/// committed when used.
+pub fn archive(path: []const u8) !Archive {
+    for (shared[0..shared_count]) |entry| {
+        if (std.mem.eql(u8, entry.path[0..entry.path_len], path)) return entry.archive;
+    }
+
+    if (shared_count == shared.len) return error.TooManyTestArchives;
+    if (path.len > shared[0].path.len) return error.NameTooLong;
+
+    const opened = try privateArchive(path);
+    const entry = &shared[shared_count];
+
+    entry.archive = opened;
+    @memcpy(entry.path[0..path.len], path);
+    entry.path_len = path.len;
+    shared_count += 1;
+
+    return opened;
+}
+
+/// Like `archive`, but in a store of its own, for tests that open two levels
+/// at once. Close it with `closeArchive`.
+pub fn privateArchive(path: []const u8) !Archive {
+    const store = try ResourceStore.create(std.heap.page_allocator, std.testing.io, .{
+        .block_bytes = 256 * 1024 * 1024,
+        .records = std.math.maxInt(u16),
+    });
+
+    errdefer store.destroy(std.heap.page_allocator);
+    const slot = if (std.mem.startsWith(u8, path, "patches/"))
+        .patch_1
+    else
+        try slotFor(std.fs.path.basename(path));
+
+    store.mount(slot, path) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+
+    return store.archive(slot);
+}
+
+/// An archive a test built by hand: `bytes` are written to a file under
+/// `.zig-cache` and mounted in `slot` of a store of its own. Close it with
+/// `closeArchive`.
+pub fn bytesArchive(bytes: []const u8, slot: ResourceStore.Slot) !Archive {
+    const archive_directory = ".zig-cache/test-archives";
+    var buffer: [64]u8 = undefined;
+    const path = try std.fmt.bufPrint(&buffer, archive_directory ++ "/{x}.lab", .{std.hash.Wyhash.hash(0, bytes)});
+
+    try std.Io.Dir.cwd().createDirPath(std.testing.io, archive_directory);
+    try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = bytes });
+
+    const store = try ResourceStore.create(std.heap.page_allocator, std.testing.io, .{
+        .block_bytes = 1024 * 1024,
+        .records = 64,
+    });
+
+    errdefer store.destroy(std.heap.page_allocator);
+    try store.mount(slot, path);
+
+    return store.archive(slot);
+}
+
+/// A mounted archive with no entries.
+pub fn emptyArchive(slot: ResourceStore.Slot) !Archive {
+    return bytesArchive("LABN" ++ [_]u8{0} ** 12, slot);
+}
+
+pub fn closeArchive(opened: Archive) void {
+    opened.store.destroy(std.heap.page_allocator);
+}
+
+const Shared = struct {
+    archive: Archive,
+    path: [std.fs.max_path_bytes]u8,
+    path_len: usize,
+};
+
+var shared: [32]Shared = undefined;
+var shared_count: usize = 0;
+
+fn slotFor(basename: []const u8) !ResourceStore.Slot {
+    const names = title.current.level_archives;
+    const slots = [_]struct { []const u8, ResourceStore.Slot }{
+        .{ title.current.system_archive, .system_1 },
+        .{ names.geometry, .geometry },
+        .{ names.textures, .textures },
+        .{ names.objects, .objects },
+        .{ names.weapons, .weapons },
+        .{ title.current.sound_archives[0], .sounds_1 },
+        .{ title.current.sound_archives[1], .sounds_2 },
+    };
+
+    for (slots) |entry| if (std.ascii.eqlIgnoreCase(entry[0], basename)) return entry[1];
+
+    return error.UnknownTestArchive;
 }
 
 fn isLocal(path: []const u8) bool {

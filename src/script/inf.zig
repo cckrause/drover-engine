@@ -25,6 +25,7 @@ const bits = @import("../util/bits.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
 const Difficulties = level_module.Difficulties;
 const inf_flags = @import("inf_flags.zig");
+const fixtures = @import("../testing/fixtures.zig");
 pub const Events = inf_flags.Events;
 pub const ObjectRule = inf_flags.ObjectRule;
 pub const TriggerFlags = inf_flags.TriggerFlags;
@@ -4017,18 +4018,8 @@ test "INF reference trigger filtering and one-shot state" {
 
 test "Hideout INF constructors, filtered activation and held ceiling movement" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("../assets/lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     defer level.deinit();
     var runtime = try Runtime.load(a, &level, try archive.find("HIDEOUT.INF", 0));
@@ -4129,15 +4120,8 @@ test "INF reference automatic door constructors" {
     );
 
     defer parsed.deinit();
-    const data = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    );
 
-    defer a.free(data);
-    const archive = try @import("../assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     defer level.deinit();
     var random: u32 = 0x742389ac;
@@ -4234,15 +4218,8 @@ test "INF reference AHEAD pixel scrolling and single wrap" {
     );
 
     defer parsed.deinit();
-    const data = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    );
 
-    defer a.free(data);
-    const archive = try @import("../assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     defer level.deinit();
     var runtime = try Runtime.load(a, &level, try archive.find("HIDEOUT.INF", 0));
@@ -4258,15 +4235,7 @@ test "INF reference AHEAD pixel scrolling and single wrap" {
         [2]u32{ @bitCast(elevator.vector.x), @bitCast(elevator.vector.z) },
     );
 
-    const texture_data = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    );
-
-    defer a.free(texture_data);
-    const texture_archive = try @import("../assets/lab.zig").Archive.init(texture_data);
+    const texture_archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB");
     const textures = try a.alloc(texture.Texture, level.textures.len);
     defer a.free(textures);
     const loaded = try a.alloc(bool, textures.len);
@@ -4513,18 +4482,8 @@ test "INF reference Train floor and ceiling scrolling" {
 
 test "INF local router phases preserve Hideout chains and delivery inventory" {
     const a = std.testing.allocator;
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(data);
-    const archive = try @import("../assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     defer level.deinit();
     var runtime = try Runtime.load(a, &level, try archive.find("HIDEOUT.INF", 0));
@@ -4657,18 +4616,8 @@ test "INF local router phases preserve Hideout chains and delivery inventory" {
 
 test "Train initial sliding doors and queued END_LEVEL match startup" {
     const a = std.testing.allocator;
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(data);
-    const archive = try @import("../assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(a, try archive.find("TRAIN.LVB", 0));
     defer level.deinit();
     const angles = camera.Angles.init();
@@ -4825,18 +4774,8 @@ test "Train initial sliding doors and queued END_LEVEL match startup" {
 
 test "Town initial rotating doors match first-stop geometry" {
     const a = std.testing.allocator;
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(data);
-    const archive = try @import("../assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(a, try archive.find("TOWN.LVB", 0));
     defer level.deinit();
     const angles = camera.Angles.init();
@@ -4983,14 +4922,7 @@ test "INF blocked Hideout door matches rollback timeout and queued impulse" {
         .{ .ignore_unknown_fields = true },
     );
 
-    const data = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    );
-
-    const archive = try @import("../assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     const angles = camera.Angles.init();
     var scene = try scene_module.Scene.init(a, &level, &angles);

@@ -15,6 +15,7 @@ const interaction = @import("interaction.zig");
 const bits = @import("../util/bits.zig");
 const ActorFlags = @import("../actor_flags.zig").ActorFlags;
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const fixtures = @import("../testing/fixtures.zig");
 
 fn read(a: std.mem.Allocator, path: []const u8) ![]u8 {
     return std.Io.Dir.cwd().readFileAlloc(
@@ -76,7 +77,7 @@ test "actor use rays preserve filters bounds and recipient ordering" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -86,7 +87,6 @@ test "actor use rays preserve filters bounds and recipient ordering" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         archive,
         &startup,

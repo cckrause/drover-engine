@@ -20,6 +20,8 @@ const raster = @import("raster.zig");
 const ripple = @import("ripple.zig");
 const visibility = @import("visibility.zig");
 const walls = @import("walls.zig");
+const Archive = @import("../../../platform/ResourceStore.zig").Archive;
+const fixtures = @import("../../../testing/fixtures.zig");
 
 /// The widest view a frame can draw; the game view is 640 pixels wide.
 pub const max_view_width = 640;
@@ -704,16 +706,9 @@ fn clipPortal(edge: walls.Edge, parent: planes.ClipWindow, top: []i16, bottom: [
 
 fn checkGeometryReference(initial_state: bool) !void {
     const allocator = std.testing.allocator;
-    const lab = @import("../../../assets/lab.zig");
-    const geometry_data = try testAsset("OLGEO.LAB");
-    defer allocator.free(geometry_data);
-    const texture_data = try testAsset("OLTEX.LAB");
-    defer allocator.free(texture_data);
-    const system_data = try testAsset("OUTLAWS.LAB");
-    defer allocator.free(system_data);
-    const geometry = try lab.Archive.init(geometry_data);
-    const texture_archive = try lab.Archive.init(texture_data);
-    const system = try lab.Archive.init(system_data);
+    const geometry = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
+    const texture_archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB");
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     var level = try level_module.Level.parse(allocator, try geometry.find("hideout.lvb", 0));
     defer level.deinit();
     const initial_module = @import("../../initial_state.zig");
@@ -740,7 +735,7 @@ fn checkGeometryReference(initial_state: bool) !void {
         loaded += 1;
     }
 
-    const cmap = try texture.decodeColorMap(allocator, try system.find("HIDEOUT.PCX", 0));
+    const cmap = try system.parsed("HIDEOUT.PCX", 0, texture.decodeColorMap, .{allocator});
     defer allocator.free(cmap);
     const dmap = texture.defaultDepthMap();
     var view = try camera.View.init(allocator, &angles, 640, 480);
@@ -932,18 +927,6 @@ test "render workspace: one frame at a time, a level and a view that fit" {
     );
 
     try std.testing.expect(!workspace.in_use);
-}
-
-fn testAsset(comptime name: []const u8) ![]u8 {
-    return std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/" ++ name,
-        std.testing.allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => error.SkipZigTest,
-        else => err,
-    };
 }
 
 test "CD1 hideout geometry exercises the reference portal renderer" {

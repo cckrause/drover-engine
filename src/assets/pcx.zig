@@ -24,7 +24,18 @@ pub const Image = struct {
     }
 };
 
+pub const Size = struct { width: usize, height: usize };
+
 pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
+    const size = try imageSize(data);
+    const pixels = try allocator.alloc(u8, size.width * size.height);
+    errdefer allocator.free(pixels);
+
+    return decodeInto(pixels, data);
+}
+
+/// Checks the header and returns the image's size without decoding it.
+pub fn imageSize(data: []const u8) !Size {
     if (data.len < 128 + 769) return error.TruncatedPcx;
     if (data[0] != 10) return error.InvalidPcx;
 
@@ -49,8 +60,16 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Image {
     if (height * ((width + max_run - 1) / max_run) > data.len - 128 - 769)
         return error.TruncatedPcx;
 
-    const pixels = try allocator.alloc(u8, width * height);
-    errdefer allocator.free(pixels);
+    return .{ .width = width, .height = height };
+}
+
+/// Decodes into `pixels`, which must hold exactly `imageSize(data)` pixels.
+pub fn decodeInto(pixels: []u8, data: []const u8) !Image {
+    const size = try imageSize(data);
+    const width = size.width;
+    const height = size.height;
+    std.debug.assert(pixels.len == width * height);
+
     var source: usize = 128;
     const palette_start = data.len - 769;
 

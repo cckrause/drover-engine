@@ -16,6 +16,7 @@ const nwx = @import("../assets/nwx.zig");
 const bits = @import("../util/bits.zig");
 const ActorFlags = @import("../actor_flags.zig").ActorFlags;
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const fixtures = @import("../testing/fixtures.zig");
 
 const Snapshot = struct {
     position_bits: [3]u32,
@@ -129,7 +130,7 @@ test "enemy damping movement and commit match the reference bits" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var costume = try nwx.Costume.parse(a, try archive.find("BGY4.NWX", 0));
     defer costume.deinit();
     const radius = (try costume.select(0, 0, 0, 0)).parts[0].width * 0.5;
@@ -282,7 +283,7 @@ test "corpse constructor matches asset playback and collision state" {
         corpus.executable_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var count: usize = 0;
 
     for (corpus.cases) |case| {

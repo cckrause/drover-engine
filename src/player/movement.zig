@@ -21,6 +21,7 @@ const collision = @import("collision.zig");
 const input = @import("input.zig");
 const bits = @import("../util/bits.zig");
 const PlayerFlags = @import("flags.zig").PlayerFlags;
+const fixtures = @import("../testing/fixtures.zig");
 const Vec3 = level_asset.Vec3;
 
 pub const Physics = struct {
@@ -1414,26 +1415,16 @@ fn checkWaterReference(fixture_path: []const u8) !void {
         .{ .ignore_unknown_fields = true },
     );
 
-    var archives: [3]@import("../assets/lab.zig").Archive = undefined;
+    const archives = [3]@import("../platform/ResourceStore.zig").Archive{
+        try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"),
+        try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"),
+        try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"),
+    };
 
-    for ([_][]const u8{ "OUTLAWS.LAB", "OLOBJ.LAB", "OLGEO.LAB" }, 0..) |name, index| {
-        const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}", .{name});
-        const raw = try std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(64 * 1024 * 1024),
-        );
-
-        archives[index] = try @import("../assets/lab.zig").Archive.init(raw);
-    }
-
-    var item = try item_asset.Item.parse(a, try archives[1].find("CIDJAMES.ITM", 0x4954454d));
+    var item = try archives[1].parsed("CIDJAMES.ITM", 0x4954454d, item_asset.Item.parse, .{a});
     defer item.deinit();
-    const physics = try Physics.parse(try archives[0].find("AIR.PHY", 0x50485953));
-    const water_physics = (try Physics.parse(
-        try archives[0].find("WATER.PHY", 0x50485953),
-    )).withWaterItem(&item);
+    const physics = try archives[0].parsed("AIR.PHY", 0x50485953, Physics.parse, .{});
+    const water_physics = (try archives[0].parsed("WATER.PHY", 0x50485953, Physics.parse, .{})).withWaterItem(&item);
 
     var level = try level_asset.Level.parse(a, try archives[2].find("HIDEOUT.LVB", 0));
     defer level.deinit();
@@ -1644,30 +1635,9 @@ test {
 test "player audio matches 539 frames and rolls back failed movement" {
     const a = std.testing.allocator;
     const inventory = @import("inventory.zig");
-    const raw_system = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(raw_system);
-    const raw_objects = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
-
-    defer a.free(raw_objects);
-    const system = try @import("../assets/lab.zig").Archive.init(raw_system);
-    const objects = try @import("../assets/lab.zig").Archive.init(raw_objects);
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var item = try item_asset.Item.parse(a, try objects.find("CIDJAMES.ITM", 0x4954454d));
     defer item.deinit();
     const physics = try Physics.parse(try system.find("AIR.PHY", 0x50485953));
@@ -1948,30 +1918,9 @@ test "player integrator agrees across archived physics control sequences" {
     };
 
     const Case = struct { name: []const u8, config: Config, frames: []const Frame };
-    const raw_system = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(raw_system);
-    const raw_objects = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
-
-    defer a.free(raw_objects);
-    const system = try @import("../assets/lab.zig").Archive.init(raw_system);
-    const objects = try @import("../assets/lab.zig").Archive.init(raw_objects);
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var item = try item_asset.Item.parse(a, try objects.find("CIDJAMES.ITM", 0x4954454d));
     defer item.deinit();
     const physics = try Physics.parse(try system.find("AIR.PHY", 0x50485953));
@@ -2212,22 +2161,13 @@ test "player integrator agrees across archived physics control sequences" {
     defer fixture.deinit();
 
     for (fixture.value.cases) |case| {
-        var geometry_bytes: ?[]u8 = null;
-        defer if (geometry_bytes) |loaded| a.free(loaded);
         var original_level: ?level_asset.Level = null;
         defer if (original_level) |*loaded| loaded.deinit();
         var original_scene: ?scene_module.Scene = null;
         defer if (original_scene) |*loaded| loaded.deinit();
 
         if (case.config.original_scene) {
-            geometry_bytes = try std.Io.Dir.cwd().readFileAlloc(
-                std.testing.io,
-                "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-                a,
-                .limited(64 * 1024 * 1024),
-            );
-
-            const archive = try @import("../assets/lab.zig").Archive.init(geometry_bytes.?);
+            const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
             original_level = try level_asset.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
 
             var startup = try initial.InfStartup.apply(
@@ -2375,28 +2315,11 @@ test "player integrator agrees across archived physics control sequences" {
 
 test "outhouse movement preserves 442 dry vertical-adjoin states" {
     const a = std.testing.allocator;
-    var archives: [3]@import("../assets/lab.zig").Archive = undefined;
-    var bytes: [3][]u8 = undefined;
-    var loaded: usize = 0;
-    defer for (bytes[0..loaded]) |raw| a.free(raw);
-
-    for ([_][]const u8{ "OUTLAWS.LAB", "OLOBJ.LAB", "OLGEO.LAB" }, 0..) |name, index| {
-        const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}", .{name});
-        defer a.free(path);
-
-        bytes[index] = std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            path,
-            a,
-            .limited(64 * 1024 * 1024),
-        ) catch |err| switch (err) {
-            error.FileNotFound => return error.SkipZigTest,
-            else => return err,
-        };
-
-        loaded += 1;
-        archives[index] = try @import("../assets/lab.zig").Archive.init(bytes[index]);
-    }
+    const archives = [3]@import("../platform/ResourceStore.zig").Archive{
+        try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"),
+        try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"),
+        try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"),
+    };
 
     var item = try item_asset.Item.parse(a, try archives[1].find("CIDJAMES.ITM", 0x4954454d));
     defer item.deinit();

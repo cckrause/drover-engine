@@ -11,6 +11,7 @@
 const std = @import("std");
 const MessageCode = @import("../message_code.zig").MessageCode;
 const FixedList = @import("../util/fixed_list.zig").FixedList;
+const fixtures = @import("../testing/fixtures.zig");
 
 /// Textures and sounds one advance may report: more than ten seconds of
 /// catching up at the fastest shipped rate (24 frames a second).
@@ -368,15 +369,8 @@ test "ATX loader skips shipped unmatched directives without creating instruction
     defer a.free(fixture);
     const json = try std.json.parseFromSlice(std.json.Value, a, fixture, .{});
     defer json.deinit();
-    const archive_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        io,
-        "inputs/OUTLAWS_CD2/OUTLAWS/OLTEX.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    );
 
-    defer a.free(archive_bytes);
-    const archive = try @import("lab.zig").Archive.init(archive_bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD2/OUTLAWS/OLTEX.LAB");
 
     for (json.value.object.get("cases").?.array.items) |case| {
         const animation = try Animation.parse(

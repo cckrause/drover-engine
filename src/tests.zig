@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const GameType = @import("game_type.zig").GameType;
+const fixtures = @import("testing/fixtures.zig");
 
 test {
     _ = @import("memory/layout.zig");
@@ -172,18 +173,7 @@ test {
 }
 
 test "CD1 menu assets decode to independently checked reference pixels" {
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        std.testing.allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
-
-    defer std.testing.allocator.free(data);
-    const archive = try @import("assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     var screen = try @import("ui/menu.zig").Menu.init(std.testing.allocator, archive);
     defer screen.deinit(std.testing.allocator);
     var hash: [32]u8 = undefined;
@@ -231,18 +221,8 @@ test "CD1 menu assets decode to independently checked reference pixels" {
 test "CD1 story startup preserves the launch record and all nineteen campaign events" {
     const campaign = @import("campaign.zig");
     const rcp = @import("assets/rcp.zig");
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        std.testing.allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer std.testing.allocator.free(data);
-    const archive = try @import("assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
 
     const expected_story = [_]rcp.Entry{
         .{ .kind = .movie, .disc = 1, .name = "in_shb.san" },

@@ -18,6 +18,8 @@ const input = @import("input.zig");
 const inventory_module = @import("inventory.zig");
 const movement = @import("movement.zig");
 const bits = @import("../util/bits.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
+const fixtures = @import("../testing/fixtures.zig");
 
 const MovementState = struct {
     sector: usize,
@@ -219,13 +221,11 @@ fn checkEnvironmentReference(fixture_path: []const u8) !void {
         }
     };
 
-    var archives: [2]lab.Archive = undefined;
+    var archives: [2]Archive = undefined;
 
     for ([_][]const u8{ "OUTLAWS.LAB", "OLOBJ.LAB" }, &archives) |name, *archive| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}", .{name});
-        archive.* = try lab.Archive.init(
-            try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(64 * 1024 * 1024)),
-        );
+        archive.* = try fixtures.archive(path);
     }
 
     var item = try Item.parse(a, try archives[1].find("CIDJAMES.ITM", 0x4954454d));
@@ -330,12 +330,8 @@ fn checkEnvironmentReference(fixture_path: []const u8) !void {
 
 test "fall damage threshold health feedback and dead movement" {
     const a = std.testing.allocator;
-    const raw_system = try readAsset("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
-    defer a.free(raw_system);
-    const raw_objects = try readAsset("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
-    defer a.free(raw_objects);
-    const system = try lab.Archive.init(raw_system);
-    const objects = try lab.Archive.init(raw_objects);
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
+    const objects = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var item = try Item.parse(a, try objects.find("CIDJAMES.ITM", 0x4954454d));
     defer item.deinit();
     const physics = try movement.Physics.parse(try system.find("AIR.PHY", 0x50485953));
@@ -633,13 +629,11 @@ test "solid ceiling crushing records and compressed player motion" {
         .{ .ignore_unknown_fields = true },
     );
 
-    var archives: [2]lab.Archive = undefined;
+    var archives: [2]Archive = undefined;
 
     for ([_][]const u8{ "OUTLAWS.LAB", "OLOBJ.LAB" }, &archives) |name, *archive| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}", .{name});
-        archive.* = try lab.Archive.init(
-            try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(64 * 1024 * 1024)),
-        );
+        archive.* = try fixtures.archive(path);
     }
 
     var item = try Item.parse(a, try archives[1].find("CIDJAMES.ITM", 0x4954454d));

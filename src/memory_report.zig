@@ -10,7 +10,7 @@ pub fn main() void {
     std.debug.print(
         "memory profile: {s}\ntarget: {s}-{s}; pointers: {d} bits\n" ++
             "heap: {d} bytes; tree bookkeeping: {d}; reservation: {d}\n" ++
-            "resource budget: {d} bytes; handles: {d} ({d} target bytes)\n" ++
+            "resource store: {d} bytes; handles: {d} ({d} target bytes); directories: {d} bytes\n" ++
             "movie input budget: {d} bytes; sound instances: {d}; voices: {d}\n" ++
             "software frame storage: {d} bytes\n" ++
             "scratch memory: {d} bytes, shared by every level\n" ++
@@ -18,8 +18,8 @@ pub fn main() void {
             "actor slots: {d} (level {d}, corpses {d}, bullet marks {d}, no limit {d}), {d} bytes per level session\n" ++
             "network router storage: {d} bytes per game\n" ++
             "known storage floor: {d} bytes\n" ++
-            "TODO: Reserve and enforce resource and movie input budgets separately.\n" ++
-            "TODO: Replace whole-file archive/movie loading with bounded reads.\n" ++
+            "TODO: Reserve and enforce the movie input budget.\n" ++
+            "TODO: Replace whole-file music and movie loading with bounded reads.\n" ++
             "TODO: Give runtime containers fixed startup capacities.\n" ++
             "Native libraries, thread stacks, bootstrap and the allocator owner are additional.\n",
         .{
@@ -35,6 +35,7 @@ pub fn main() void {
             limits.current.resource_bytes,
             limits.current.resource_handles,
             layout.resource_handles_bytes,
+            layout.resource_store_bytes,
             limits.current.movie_input_bytes,
             limits.current.sound_instances,
             limits.current.sound_voices,

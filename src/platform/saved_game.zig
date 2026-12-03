@@ -15,6 +15,7 @@ const mission_menu = @import("mission_menu.zig");
 const sdl = @import("sdl.zig");
 const Runtime = @import("../audio/runtime.zig").Runtime;
 const Device = @import("audio.zig").Device;
+const Archive = @import("ResourceStore.zig").Archive;
 const c = sdl.c;
 
 /// The save menu's view of the nine slots: each title and thumbnail, read
@@ -119,7 +120,7 @@ pub const Result = union(enum) { cancel, quit, frame_limit, selection: Selection
 
 pub fn run(
     a: std.mem.Allocator,
-    archive: lab.Archive,
+    archive: Archive,
     mode: native.Mode,
     catalog: *const Catalog,
     window: sdl.Window,

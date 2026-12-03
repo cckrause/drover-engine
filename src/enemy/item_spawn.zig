@@ -7,6 +7,7 @@
 const std = @import("std");
 
 const lab = @import("../assets/lab.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 const level_flags = @import("../assets/level.zig");
 const Item = @import("../assets/item.zig").Item;
 const Object = @import("../assets/level.zig").Object;
@@ -35,20 +36,16 @@ pub fn spawnNumbered(
 }
 
 pub fn resource(session: anytype, name: []const u8) ![]const u8 {
-    for ([_]@import(
-        "../assets/lab.zig",
-    ).Archive{
+    for ([_]Archive{
         session.object_archive,
         session.weapon_archive,
         session.texture_archive,
         session.system_archive,
     }) |archive| {
-        const bytes = archive.find(name, 0) catch |err| switch (err) {
+        return archive.keepForLevel(name, 0) catch |err| switch (err) {
             error.ResourceNotFound => continue,
             else => return err,
         };
-
-        return bytes;
     }
 
     return error.ResourceNotFound;

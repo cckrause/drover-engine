@@ -11,6 +11,8 @@ const std = @import("std");
 const atx = @import("atx.zig");
 const lab = @import("lab.zig");
 const pcx = @import("pcx.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const Texture = struct {
     width: usize,
@@ -39,17 +41,64 @@ pub const TextureFlags = packed struct(u8) {
     unused_4: u4 = 0,
 };
 
-pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Texture {
-    const image = try pcx.decode(allocator, data);
-    defer image.deinit(allocator);
-    var rotated = try allocator.alloc(u8, image.pixels.len);
-    errdefer allocator.free(rotated);
+/// Many texture files are padded to 640x480 around a small texture, so the
+/// full image and its rotated copy are made in scratch space and only the
+/// cropped texture is copied into `allocator`.
+pub fn decode(allocator: std.mem.Allocator, scratch: []u8, data: []const u8) !Texture {
+    const size = try pcx.imageSize(data);
+    const count = size.width * size.height;
+    std.debug.assert(scratch.len >= 2 * count);
+
+    const image = try pcx.decodeInto(scratch[0..count], data);
+    const rotated = scratch[count..][0..count];
 
     for (0..image.height) |y| {
         for (0..image.width) |x| {
             rotated[x * image.height + image.height - 1 - y] = image.pixels[y * image.width + x];
         }
     }
+
+    const crop = try cropOf(rotated, image.width, image.height);
+    const pixels = try allocator.alloc(u8, crop.width * crop.height);
+
+    for (0..crop.width) |column| {
+        @memcpy(
+            pixels[column * crop.height ..][0..crop.height],
+            rotated[column * image.height + crop.first_column ..][0..crop.height],
+        );
+    }
+
+    const flags: TextureFlags = .{
+        .transparent = std.mem.indexOfScalar(u8, pixels, 0) != null,
+        .width_power_of_two = std.math.isPowerOfTwo(crop.width),
+        .height_power_of_two = std.math.isPowerOfTwo(crop.height),
+    };
+
+    return .{
+        .width = crop.width,
+        .height = crop.height,
+        .pixels = pixels,
+        .height_shift = @intCast(@ctz(@as(u32, @intCast(crop.height)))),
+        .flags = flags,
+    };
+}
+
+/// Reads a PCX texture and decodes it in the store's scratch space.
+pub fn load(allocator: std.mem.Allocator, archive: Archive, name: []const u8) !Texture {
+    const raw = try archive.borrow(name, 0);
+    defer raw.release();
+
+    const size = try pcx.imageSize(raw.bytes);
+    const scratch = try archive.store.scratch(2 * size.width * size.height);
+    defer scratch.release();
+
+    return decode(allocator, scratch.bytes, raw.bytes);
+}
+
+const Crop = struct { width: usize, height: usize, first_column: usize };
+
+fn cropOf(rotated: []const u8, image_width: usize, image_height: usize) !Crop {
+    std.debug.assert(rotated.len == image_width * image_height);
 
     var last_nonzero: usize = 0;
     var i = rotated.len;
@@ -59,72 +108,49 @@ pub fn decode(allocator: std.mem.Allocator, data: []const u8) !Texture {
         if (rotated[i] != 0 and last_nonzero < i) last_nonzero = i;
     }
 
-    const last_row = last_nonzero / image.height;
+    const last_row = last_nonzero / image_height;
     var first_column: usize = 0;
 
-    search: for (0..image.height) |column| {
+    search: for (0..image_height) |column| {
         for (0..last_row) |row| {
-            if (rotated[row * image.height + column] != 0) {
+            if (rotated[row * image_height + column] != 0) {
                 first_column = column;
                 break :search;
             }
         }
     }
 
-    var width = image.width;
-    var height = image.height;
+    if (first_column == 0 and @as(i64, @intCast(image_height)) - @as(i64, @intCast(last_row)) == 1)
+        return .{ .width = image_width, .height = image_height, .first_column = 0 };
 
-    if (first_column > 0 or @as(i64, @intCast(image.height)) - @as(i64, @intCast(last_row)) != 1) {
-        width = last_row + 1;
-        height = image.height - first_column;
-        if (width > 32767 or height > 32767 or first_column > 32767)
-            return error.UnsupportedTextureCropDimensions;
-
-        const cropped = try allocator.alloc(u8, width * height);
-
-        for (0..width) |column| {
-            @memcpy(
-                cropped[column * height ..][0..height],
-                rotated[column * image.height + first_column ..][0..height],
-            );
-        }
-
-        allocator.free(rotated);
-        rotated = cropped;
-    }
-
-    const flags: TextureFlags = .{
-        .transparent = std.mem.indexOfScalar(u8, rotated, 0) != null,
-        .width_power_of_two = std.math.isPowerOfTwo(width),
-        .height_power_of_two = std.math.isPowerOfTwo(height),
+    const crop: Crop = .{
+        .width = last_row + 1,
+        .height = image_height - first_column,
+        .first_column = first_column,
     };
 
-    return .{
-        .width = width,
-        .height = height,
-        .pixels = rotated,
-        .height_shift = @intCast(@ctz(@as(u32, @intCast(height)))),
-        .flags = flags,
-    };
+    if (crop.width > 32767 or crop.height > 32767 or first_column > 32767)
+        return error.UnsupportedTextureCropDimensions;
+
+    std.debug.assert(crop.width <= image_width);
+
+    return crop;
 }
 
-pub fn loadInitial(allocator: std.mem.Allocator, archive: lab.Archive, name: []const u8) !Texture {
+pub fn loadInitial(allocator: std.mem.Allocator, archive: Archive, name: []const u8) !Texture {
     if (std.ascii.endsWithIgnoreCase(name, ".pcx"))
-        return decode(allocator, try archive.find(name, 0));
+        return load(allocator, archive, name);
 
     if (!std.ascii.endsWithIgnoreCase(name, ".atx")) return error.UnsupportedTextureFormat;
 
-    const animation = try atx.Animation.parse(allocator, try archive.find(name, 0));
+    // The animation keeps the frame names it was parsed from.
+    const animation = try atx.Animation.parse(allocator, try archive.keepForLevel(name, 0));
     errdefer animation.deinit(allocator);
     const initial_name = animation.initialTexture() orelse return error.AtXHasNoTexture;
     if (!std.ascii.endsWithIgnoreCase(initial_name, ".pcx")) return error.UnsupportedTextureFormat;
 
-    const frame_bytes = archive.find(initial_name, 0) catch |err| switch (err) {
-        error.ResourceNotFound => try archive.find("DEFAULT.PCX", 0),
-        else => return err,
-    };
-
-    var texture = try decode(allocator, frame_bytes);
+    const frame_name = if (try archive.contains(initial_name, 0)) initial_name else "DEFAULT.PCX";
+    var texture = try load(allocator, archive, frame_name);
 
     texture.animation = animation;
 
@@ -133,7 +159,7 @@ pub fn loadInitial(allocator: std.mem.Allocator, archive: lab.Archive, name: []c
 
 pub fn loadLevelInitial(
     allocator: std.mem.Allocator,
-    archive: lab.Archive,
+    archive: Archive,
     name: []const u8,
 ) !Texture {
     return loadInitial(allocator, archive, name) catch |err| switch (err) {
@@ -204,18 +230,6 @@ pub fn defaultDepthMap() [128]u8 {
     return result;
 }
 
-fn assetFile(path: []const u8) ![]u8 {
-    return std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        std.testing.allocator,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => error.SkipZigTest,
-        else => err,
-    };
-}
-
 fn expectHash(actual: [32]u8, comptime expected: []const u8) !void {
     var bytes: [32]u8 = undefined;
     _ = try std.fmt.hexToBytes(&bytes, expected);
@@ -224,19 +238,9 @@ fn expectHash(actual: [32]u8, comptime expected: []const u8) !void {
 
 test "Train missing texture entries use the reference DEFAULT PCX" {
     const allocator = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB",
-        allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer allocator.free(bytes);
-    const archive = try lab.Archive.init(bytes);
-    const expected = try decode(allocator, try archive.find("DEFAULT.PCX", 0x5458544d));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB");
+    const expected = try load(allocator, archive, "DEFAULT.PCX");
     defer expected.deinit(allocator);
 
     for ([_][]const u8{ "GWTRAI~1.PCX", "GWTRAI~2.PCX" }) |name| {
@@ -266,7 +270,8 @@ test "TXTM rotation, bottom trim, and transparency flags match crop" {
     data[65] = 1;
     @memcpy(data[128..144], &[_]u8{ 1, 2, 0, 0, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
 
-    const texture = try decode(std.testing.allocator, &data);
+    var scratch: [32]u8 = undefined;
+    const texture = try decode(std.testing.allocator, &scratch, &data);
     defer texture.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(@as(usize, 2), texture.width);
@@ -286,7 +291,8 @@ test "TXTM crop preserves final-row exclusion and width comparison quirks" {
     data[65] = 1;
     @memcpy(data[128..136], &[_]u8{ 0, 9, 0, 0, 0, 0, 0, 0 });
 
-    const texture = try decode(std.testing.allocator, &data);
+    var scratch: [32]u8 = undefined;
+    const texture = try decode(std.testing.allocator, &scratch, &data);
     defer texture.deinit(std.testing.allocator);
 
     try std.testing.expectEqual(@as(usize, 4), texture.width);
@@ -297,15 +303,9 @@ test "TXTM crop preserves final-row exclusion and width comparison quirks" {
 
 test "CD1 hideout textures and color maps match independent routine transcriptions" {
     const allocator = std.testing.allocator;
-    const texture_data = try assetFile("inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB");
-    defer allocator.free(texture_data);
-    const geometry_data = try assetFile("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
-    defer allocator.free(geometry_data);
-    const system_data = try assetFile("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
-    defer allocator.free(system_data);
-    const textures = try lab.Archive.init(texture_data);
-    const geometry = try lab.Archive.init(geometry_data);
-    const system = try lab.Archive.init(system_data);
+    const textures = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB");
+    const geometry = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
+    const system = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     const level = try geometry.find("HIDEOUT.LVT", 0);
     var lines = std.mem.splitScalar(u8, level, '\n');
     var count: usize = 0;

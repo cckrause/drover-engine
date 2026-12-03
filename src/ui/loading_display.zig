@@ -14,6 +14,7 @@ const messages = @import("../assets/messages.zig");
 const pcx = @import("../assets/pcx.zig");
 const Font = @import("../assets/font.zig").Font;
 const draw = @import("surface.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const width = 640;
 
@@ -71,7 +72,7 @@ pub const LoadingDisplay = struct {
     pub fn open(
         self: *LoadingDisplay,
         a: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         screen: Screen,
         total: i32,
     ) !void {
@@ -81,11 +82,11 @@ pub const LoadingDisplay = struct {
             return;
         }
 
-        const font = try Font.init(try archive.find("sf3.laf", 0x4e464e54));
-        const image = pcx.decode(a, archive.find("mm220.pcx", 0x50424d50) catch |err| switch (err) {
+        const font = try Font.init(try archive.keep("sf3.laf", 0x4e464e54, .run));
+        const image = archive.parsed("mm220.pcx", 0x50424d50, pcx.decode, .{a}) catch |err| switch (err) {
             error.ResourceNotFound => return error.LoadScreenNotFound,
             else => return err,
-        }) catch |err| return err;
+        };
 
         errdefer image.deinit(a);
         if (image.width != width or image.height != height) return error.UnsupportedLoadScreen;
@@ -338,29 +339,18 @@ fn clearBuffers(screen: Screen) !void {
     @memset(screen.pixels, 0);
 }
 
-fn testArchive(a: std.mem.Allocator) !?struct { bytes: []u8, archive: lab.Archive } {
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD2/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(256 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return null,
-        else => return err,
-    };
-
-    return .{ .bytes = bytes, .archive = try lab.Archive.init(bytes) };
+fn testArchive() !Archive {
+    return @import("../testing/fixtures.zig").archive("inputs/OUTLAWS_CD2/OUTLAWS/OUTLAWS.LAB");
 }
 
 test "text and bar are laid out from the reference assets" {
     const a = std.testing.allocator;
-    const loaded = (try testArchive(a)) orelse return error.SkipZigTest;
-    defer a.free(loaded.bytes);
-    const local = try loaded.archive.find("LOCAL.MSG", 0);
+    const archive = try testArchive();
+    const local = try archive.find("LOCAL.MSG", 0);
     var target = TestScreen{};
     var display = LoadingDisplay{};
 
-    try display.open(a, loaded.archive, target.screen(), 100);
+    try display.open(a, archive, target.screen(), 100);
     defer display.release(a);
 
     try std.testing.expectEqual(@as(u32, 2), target.presents);
@@ -422,14 +412,13 @@ test "text and bar are laid out from the reference assets" {
 
 test "nested opens only change the total; the display closes at depth 0" {
     const a = std.testing.allocator;
-    const loaded = (try testArchive(a)) orelse return error.SkipZigTest;
-    defer a.free(loaded.bytes);
+    const archive = try testArchive();
     var target = TestScreen{};
     var display = LoadingDisplay{};
 
-    try display.open(a, loaded.archive, target.screen(), 100);
+    try display.open(a, archive, target.screen(), 100);
     defer display.release(a);
-    try display.open(a, loaded.archive, target.screen(), 90);
+    try display.open(a, archive, target.screen(), 90);
 
     try std.testing.expectEqual(@as(u32, 2), display.depth);
     try std.testing.expectEqual(@as(i32, 90), display.total);

@@ -12,6 +12,8 @@ const scene_module = @import("../render/scene.zig");
 const saved = @import("level.zig");
 const stream = @import("stream.zig");
 const bits = @import("../util/bits.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
+const fixtures = @import("../testing/fixtures.zig");
 
 test "geometry save records restore field order and offset quirk" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -52,14 +54,7 @@ test "geometry save records restore field order and offset quirk" {
         parsed.value.results_sha256,
     );
 
-    const archive = try lab.Archive.init(
-        try std.Io.Dir.cwd().readFileAlloc(
-            std.testing.io,
-            "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-            a,
-            .limited(128 * 1024 * 1024),
-        ),
-    );
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
 
     const angles = camera.Angles.init();
 

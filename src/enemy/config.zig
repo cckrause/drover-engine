@@ -9,6 +9,7 @@ const Difficulty = @import("../difficulty.zig").Difficulty;
 const Item = @import("../assets/item.zig").Item;
 const lab = @import("../assets/lab.zig");
 const WeaponMode = @import("../player/weapon_config.zig").Mode;
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 pub const Config = struct {
     los_timer_time: u32 = 250,
@@ -85,7 +86,7 @@ pub const Config = struct {
 
     pub fn load(
         a: std.mem.Allocator,
-        archives: []const lab.Archive,
+        archives: []const Archive,
         item: *const Item,
         difficulty: Difficulty,
     ) !Config {
@@ -137,7 +138,7 @@ pub const Config = struct {
     fn fields(
         self: *Config,
         a: std.mem.Allocator,
-        archives: []const lab.Archive,
+        archives: []const Archive,
         item: *const Item,
         depth: usize,
     ) !void {
@@ -354,7 +355,7 @@ pub const Config = struct {
 
 pub fn loadWeapon(
     a: std.mem.Allocator,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     selected: Config.Weapon,
 ) !WeaponMode {
     var result: WeaponMode = .{};
@@ -407,8 +408,8 @@ fn weaponFields(a: std.mem.Allocator, bytes: []const u8) !WeaponMode {
     return result;
 }
 
-fn find(archives: []const lab.Archive, name: []const u8) !?[]const u8 {
-    for (archives) |archive| return archive.find(name, 0) catch |err| switch (err) {
+fn find(archives: []const Archive, name: []const u8) !?[]const u8 {
+    for (archives) |archive| return archive.keepForLevel(name, 0) catch |err| switch (err) {
         error.ResourceNotFound => continue,
         else => return err,
     };

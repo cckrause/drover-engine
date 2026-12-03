@@ -14,6 +14,7 @@ const actor_links = @import("../render/actor_links.zig");
 const inf = @import("inf.zig");
 const geometry = @import("inf_geometry.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 const State = struct {
     sectors: []const struct {
@@ -138,15 +139,7 @@ fn verifyVerticalFixture(
 
     try std.testing.expectEqualStrings(digest, fixture.value.results_sha256);
 
-    const data = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    );
-
-    defer a.free(data);
-    const archive = try lab.Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     const angles = camera.Angles.init();
     var case_count: usize = 0;
 

@@ -8,7 +8,7 @@
 
 const std = @import("std");
 
-const lab = @import("../assets/lab.zig");
+const ResourceStore = @import("ResourceStore.zig");
 
 const archives = [_]struct { level: Level, path: []const u8 }{
     .{ .level = .@"2.0", .path = "patches/2.0/OLPATCH2.LAB" },
@@ -29,56 +29,26 @@ pub const Level = enum {
     }
 };
 
-pub const Patches = struct {
-    bytes: [archives.len][]u8 = undefined,
-    list: [archives.len]lab.Archive = undefined,
-    count: usize = 0,
+/// Mounts the archives `level` includes into the store's patch slots, the
+/// highest patch first.
+pub fn mount(store: *ResourceStore, level: Level) !void {
+    const slots = [_]ResourceStore.Slot{ .patch_1, .patch_2 };
+    var count: usize = 0;
 
-    pub fn load(allocator: std.mem.Allocator, io: std.Io, level: Level) !Patches {
-        var self: Patches = .{};
-        errdefer self.deinit(allocator);
+    for (archives) |entry| {
+        if (@intFromEnum(entry.level) > @intFromEnum(level)) continue;
 
-        for (archives) |entry| {
-            if (@intFromEnum(entry.level) > @intFromEnum(level)) continue;
+        store.mount(slots[count], entry.path) catch |err| {
+            std.log.err(
+                "cannot read {s}: {s}; install the patch archive there, or start with --patch none",
+                .{ entry.path, @errorName(err) },
+            );
 
-            const bytes = std.Io.Dir.cwd().readFileAlloc(
-                io,
-                entry.path,
-                allocator,
-                .limited(64 * 1024 * 1024),
-            ) catch |err| {
-                std.log.err(
-                    "cannot read {s}: {s}; install the patch archive there, or start with --patch none",
-                    .{ entry.path, @errorName(err) },
-                );
+            return err;
+        };
 
-                return err;
-            };
-
-            self.bytes[self.count] = bytes;
-            self.count += 1;
-            self.list[self.count - 1] = try lab.Archive.init(bytes);
-        }
-
-        return self;
+        count += 1;
     }
-
-    pub fn front(self: *const Patches) []const lab.Archive {
-        return self.list[0..self.count];
-    }
-
-    pub fn deinit(self: *Patches, allocator: std.mem.Allocator) void {
-        for (self.bytes[0..self.count]) |bytes| allocator.free(bytes);
-        self.count = 0;
-    }
-};
-
-fn within(part: []const u8, whole: []const u8) bool {
-    return @intFromPtr(
-        part.ptr,
-    ) >= @intFromPtr(
-        whole.ptr,
-    ) and @intFromPtr(part.ptr) + part.len <= @intFromPtr(whole.ptr) + whole.len;
 }
 
 test "patch levels include the ones before them" {
@@ -86,37 +56,41 @@ test "patch levels include the ones before them" {
     try std.testing.expectEqual(Level.@"1.1", try Level.parse("1.1"));
     try std.testing.expectError(error.InvalidPatch, Level.parse("1.2"));
 
-    const allocator = std.testing.allocator;
-    var none = try Patches.load(allocator, std.testing.io, .none);
-    defer none.deinit(allocator);
+    const store = try ResourceStore.create(std.testing.allocator, std.testing.io, .{
+        .block_bytes = 1024 * 1024,
+        .records = 16,
+    });
 
-    try std.testing.expectEqual(@as(usize, 0), none.front().len);
+    defer store.destroy(std.testing.allocator);
 
-    var all = Patches.load(allocator, std.testing.io, .@"2.0") catch |err| switch (err) {
+    try mount(store, .none);
+    try std.testing.expectEqual(false, store.isMounted(.patch_1));
+
+    mount(store, .@"2.0") catch |err| switch (err) {
         error.FileNotFound => return error.SkipZigTest,
         else => return err,
     };
 
-    defer all.deinit(allocator);
-
-    try std.testing.expectEqual(@as(usize, 2), all.front().len);
-
-    const cd = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        allocator,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
+    store.mount(.system_1, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB") catch |err| switch (err) {
         error.FileNotFound => return error.SkipZigTest,
         else => return err,
     };
 
-    defer allocator.free(cd);
-    var system = try lab.Archive.init(cd);
+    const system = store.archive(.system_1);
+    var buffer: [2]ResourceStore.Archive = undefined;
+    const front = system.patches(&buffer);
 
-    system.front = all.front();
+    try std.testing.expectEqual(@as(usize, 2), front.len);
+    try std.testing.expectEqual(ResourceStore.Slot.patch_1, front[0].slot);
 
-    try std.testing.expect(within(try system.find("LOCAL.MSG", 0), all.bytes[0]));
-    try std.testing.expect(within(try system.find("THERMOM.NWX", 0), all.bytes[1]));
-    try std.testing.expect(within(try system.find("SYSPAL.PCX", 0), cd));
+    const Entry = @import("../assets/lab.zig").Entry;
+
+    // LOCAL.MSG comes from 2.0, THERMOM.NWX from 1.1 and SYSPAL.PCX from the disc.
+    try std.testing.expect((try front[0].directory().find("LOCAL.MSG", 0)) != null);
+    try std.testing.expectEqual(@as(?Entry, null), try front[0].directory().find("THERMOM.NWX", 0));
+    try std.testing.expect((try front[1].directory().find("THERMOM.NWX", 0)) != null);
+
+    for (front) |patch| {
+        try std.testing.expectEqual(@as(?Entry, null), try patch.directory().find("SYSPAL.PCX", 0));
+    }
 }

@@ -6,6 +6,7 @@ const std = @import("std");
 const lab = @import("../assets/lab.zig");
 const nwx = @import("../assets/nwx.zig");
 const cmm = @import("../script/cmm.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 const Context = struct {
     function: cmm.Native,
@@ -42,26 +43,16 @@ pub fn advance(session: anytype, now: u32) !void {
             for (name, key) |source, *target| target.* = std.ascii.toUpper(source);
 
             const costume = session.costumes.get(key) orelse blk: {
-                var bytes: ?[]const u8 = null;
-
-                for ([_]lab.Archive{
+                const archive = for ([_]Archive{
                     session.object_archive,
                     session.weapon_archive,
                     session.system_archive,
                 }) |archive| {
-                    bytes = archive.find(key, 0x57415846) catch |err| switch (err) {
-                        error.ResourceNotFound => continue,
-                        else => return err,
-                    };
-
-                    break;
-                }
+                    if (try archive.contains(key, 0x57415846)) break archive;
+                } else return error.MissingInventoryCostume;
 
                 const asset = try a.create(nwx.Costume);
-                asset.* = try nwx.Costume.parse(
-                    a,
-                    bytes orelse return error.MissingInventoryCostume,
-                );
+                asset.* = try archive.parsed(key, 0x57415846, nwx.Costume.parse, .{a});
 
                 try session.costumes.put(try a.dupe(u8, key), asset);
                 break :blk asset;

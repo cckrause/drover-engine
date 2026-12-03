@@ -11,6 +11,7 @@ const std = @import("std");
 const level_asset = @import("../assets/level.zig");
 const camera = @import("backends/software/camera.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 pub const Vec2 = level_asset.Vec2;
 pub const Vec3 = level_asset.Vec3;
 pub const SectorFlags = level_asset.SectorFlags;
@@ -630,19 +631,8 @@ fn hashWord(hash: *std.crypto.hash.sha2.Sha256, word: u32) void {
 
 test "CD1 scene prepares every slope and first-sector portal wall" {
     const allocator = std.testing.allocator;
-    const archive_module = @import("../assets/lab.zig");
-    const data = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        allocator,
-        .limited(32 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer allocator.free(data);
-    const archive = try archive_module.Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_asset.Level.parse(allocator, try archive.find("hideout.lvb", 0x4c565446));
     defer level.deinit();
     const angles = camera.Angles.init();
@@ -754,15 +744,8 @@ test "all shipped slope hinges match loader normalization and planes" {
     );
 
     defer fixture.deinit();
-    const data = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    );
 
-    defer a.free(data);
-    const archive = try @import("../assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     const angles = camera.Angles.init();
     var discarded: usize = 0;
 
@@ -878,15 +861,8 @@ test "CD1 loader flags and runtime slope changes match the reference" {
     );
 
     defer fixture.deinit();
-    const data = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(32 * 1024 * 1024),
-    );
 
-    defer a.free(data);
-    const archive = try @import("../assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_asset.Level.parse(a, try archive.find("hideout.lvb", 0x4c565446));
     defer level.deinit();
     const angles = camera.Angles.init();

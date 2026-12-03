@@ -13,6 +13,8 @@ const campaign = @import("../campaign.zig");
 const Session = @import("../render/session.zig").Session;
 const input = @import("../player/input.zig");
 const interaction = @import("interaction.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 fn placeAtTrainDoor(session: *Session) !void {
     for (session.targets, 0..) |target, source| if (target != null) try @import(
@@ -57,15 +59,8 @@ test "Hideout activation ray matches 320 reference traces" {
     );
 
     defer fixture.deinit();
-    const system_bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    );
 
-    defer a.free(system_bytes);
-    const archive = try lab.Archive.init(system_bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -75,7 +70,6 @@ test "Hideout activation ray matches 320 reference traces" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
         archive,
         &startup,
@@ -124,18 +118,8 @@ test "Hideout activation ray matches 320 reference traces" {
 test "Hideout nudge opens TOOLSEC through the live INF task" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -145,7 +129,6 @@ test "Hideout nudge opens TOOLSEC through the live INF task" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,
@@ -198,18 +181,8 @@ test "Hideout nudge opens TOOLSEC through the live INF task" {
 test "Hideout automatic swinging door opens and closes through queued messages" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -219,7 +192,6 @@ test "Hideout automatic swinging door opens and closes through queued messages" 
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,
@@ -274,18 +246,8 @@ test "Hideout automatic swinging door opens and closes through queued messages" 
 test "Hideout INF selected keys retain success and failure sound requests" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -295,7 +257,6 @@ test "Hideout INF selected keys retain success and failure sound requests" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,
@@ -307,7 +268,7 @@ test "Hideout INF selected keys retain success and failure sound requests" {
     } else return error.MissingBrassDoor;
 
     const Definition = @import("../player/inventory.zig").Definition;
-    const archives = [_]lab.Archive{ session.object_archive, session.weapon_archive, system };
+    const archives = [_]Archive{ session.object_archive, session.weapon_archive, system };
 
     for ([_][]const u8{
         "IIRONKEY",
@@ -343,18 +304,8 @@ test "Hideout INF selected keys retain success and failure sound requests" {
 test "Train starting room door and first moving-ground gap work with audio" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -365,7 +316,6 @@ test "Train starting room door and first moving-ground gap work with audio" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,
@@ -380,7 +330,7 @@ test "Train starting room door and first moving-ground gap work with audio" {
 
     _ = try session.render(pixels, 0);
 
-    const audio = try @import("../audio/runtime.zig").Runtime.open(a, std.testing.io, path, system);
+    const audio = try @import("../audio/runtime.zig").Runtime.open(a, path, system);
     defer audio.deinit();
 
     try audio.engine.updateListener(session.audioListener());
@@ -454,18 +404,8 @@ test "Train starting room door and first moving-ground gap work with audio" {
 test "Train lethal ground delivers death text and cleanup on the next frame" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -476,7 +416,6 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,
@@ -491,7 +430,7 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
 
     _ = try session.render(pixels, 0);
 
-    const audio = try @import("../audio/runtime.zig").Runtime.open(a, std.testing.io, path, system);
+    const audio = try @import("../audio/runtime.zig").Runtime.open(a, path, system);
     defer audio.deinit();
 
     try audio.engine.updateListener(session.audioListener());

@@ -17,6 +17,7 @@ const atx = @import("../assets/atx.zig");
 const inf = @import("../script/inf.zig");
 const sound = @import("sound.zig");
 const stream = @import("stream.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const References = struct {
     actor_ids: []const u32 = &.{},
@@ -790,9 +791,7 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
         fixture.results_sha256,
     );
 
-    const archive = try @import(
-        "../assets/lab.zig",
-    ).Archive.init(try readFixture(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
 
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0x4c565446));
     defer level.deinit();
@@ -877,9 +876,7 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
         try expectHex(a, case.bytes, try w.finish());
     }
 
-    const textures = try @import(
-        "../assets/lab.zig",
-    ).Archive.init(try readFixture(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB"));
+    const textures = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLTEX.LAB");
 
     for (fixture.atx) |case| {
         const original_names = level.textures;

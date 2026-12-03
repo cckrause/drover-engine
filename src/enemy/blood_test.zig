@@ -14,6 +14,8 @@ const blood = @import("blood.zig");
 const physics = @import("physics.zig");
 const bits = @import("../util/bits.zig");
 const ActorFlags = @import("../actor_flags.zig").ActorFlags;
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 const Snapshot = struct {
     position_bits: [3]u32,
@@ -164,7 +166,7 @@ test "blood spawn gravity contacts and removal" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var costume = try nwx.Costume.parse(a, try archive.find(blood.costume_name, 0));
     defer costume.deinit();
     const angles = camera.Angles.init();
@@ -255,7 +257,7 @@ test "splash construction selection sound and bound termination" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var costume = try nwx.Costume.parse(a, try archive.find(blood.splash_costume_name, 0));
     defer costume.deinit();
     const request = blood.Splash{ .sector = 0, .position = .{ .x = 1.25, .y = 0, .z = -3.75 } };
@@ -335,7 +337,7 @@ test "general actor scheduler gravity and conveyors" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var costume = try nwx.Costume.parse(a, try archive.find(blood.costume_name, 0));
     defer costume.deinit();
     const angles = camera.Angles.init();
@@ -441,7 +443,7 @@ test "dynamic callbacks retain exact projectile contact stack residue" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
     var costume = try nwx.Costume.parse(a, try archive.find(blood.costume_name, 0));
     defer costume.deinit();
     const angles = camera.Angles.init();
@@ -616,17 +618,11 @@ test "player blood projection preserves proven scheduler stack words" {
 
     const movement_module = @import("../player/movement.zig");
     const input = @import("../player/input.zig");
-    const object_archive = try lab.Archive.init(
-        try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"),
-    );
+    const object_archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
 
-    const system_archive = try lab.Archive.init(
-        try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"),
-    );
+    const system_archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
 
-    const geometry_archive = try lab.Archive.init(
-        try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB"),
-    );
+    const geometry_archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
 
     var item = try @import(
         "../assets/item.zig",

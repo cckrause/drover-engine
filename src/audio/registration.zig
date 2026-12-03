@@ -15,6 +15,8 @@ const lab = @import("../assets/lab.zig");
 const enemy = @import("../enemy/config.zig");
 const inventory = @import("../player/inventory.zig");
 const object_state = @import("../render/object_state.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
+const fixtures = @import("../testing/fixtures.zig");
 
 const fx_sounds = [_]struct { name: []const u8, priority: u8 }{
     .{ .name = "bubbles1.wav", .priority = 1 }, .{ .name = "bubbles2.wav", .priority = 1 },
@@ -221,9 +223,10 @@ fn operationCapacity(handles: usize) usize {
     return handles * 2;
 }
 
-pub fn startup(ledger: *Ledger, a: std.mem.Allocator, system: lab.Archive, now: u32) !void {
-    const bytes = try system.find("SOUNDS.LST", 0);
-    var lines = std.mem.splitScalar(u8, bytes, '\n');
+pub fn startup(ledger: *Ledger, a: std.mem.Allocator, system: Archive, now: u32) !void {
+    const list = try system.borrow("SOUNDS.LST", 0);
+    defer list.release();
+    var lines = std.mem.splitScalar(u8, list.bytes, '\n');
 
     while (lines.next()) |line| {
         var tokens = std.mem.tokenizeAny(u8, line, " \t\r");
@@ -242,7 +245,7 @@ pub fn startup(ledger: *Ledger, a: std.mem.Allocator, system: lab.Archive, now: 
         }, now, .{});
     }
 
-    var global = try Item.parse(a, try system.find("OUTLAWS.ITM", 0));
+    var global = try system.parsed("OUTLAWS.ITM", 0, Item.parse, .{a});
     defer global.deinit();
 
     try defaultPickup(ledger, a, &global, now);
@@ -254,7 +257,7 @@ pub fn initial(session: anytype, cid: *const Item, now: u32, retained_audio: ?*R
 
     try restoreOpen(session, now);
 
-    const archives = [_]lab.Archive{
+    const archives = [_]Archive{
         session.object_archive,
         session.weapon_archive,
         session.geometry_archive,
@@ -327,7 +330,13 @@ pub fn initial(session: anytype, cid: *const Item, now: u32, retained_audio: ?*R
 
     const inf_name = try std.fmt.allocPrint(a, "{s}.INF", .{session.level_name});
 
-    try infSounds(ledger, a, try session.geometry_archive.find(inf_name, 0), now);
+    {
+        const inf = try session.geometry_archive.borrow(inf_name, 0);
+        defer inf.release();
+
+        try infSounds(ledger, a, inf.bytes, now);
+    }
+
     try player(session, cid, now);
 
     {
@@ -490,7 +499,7 @@ pub fn closeHud(session: anytype) void {
 pub fn actor(
     ledger: *Ledger,
     a: std.mem.Allocator,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     item: *const Item,
     difficulty: Difficulty,
     now: u32,
@@ -560,7 +569,7 @@ pub fn actor(
 pub fn enemyTemplate(
     ledger: *Ledger,
     a: std.mem.Allocator,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     item: *const Item,
     now: u32,
 ) !void {
@@ -687,7 +696,7 @@ fn infSounds(ledger: *Ledger, a: std.mem.Allocator, bytes: []const u8, now: u32)
 fn taunts(
     ledger: *Ledger,
     a: std.mem.Allocator,
-    archives: []const lab.Archive,
+    archives: []const Archive,
     item: *const Item,
     now: u32,
     depth: usize,
@@ -728,8 +737,8 @@ fn defaultPickup(ledger: *Ledger, a: std.mem.Allocator, item: *const Item, now: 
     }
 }
 
-fn find(archives: []const lab.Archive, name: []const u8) !?[]const u8 {
-    for (archives) |archive| return archive.find(name, 0) catch |err| switch (err) {
+fn find(archives: []const Archive, name: []const u8) !?[]const u8 {
+    for (archives) |archive| return archive.keepForLevel(name, 0) catch |err| switch (err) {
         error.ResourceNotFound => continue,
         else => return err,
     };
@@ -869,13 +878,11 @@ test "constructor sound registrations preserve order priority and names" {
         corpus.results_sha256,
     );
 
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OLOBJ", "OLWEAP", "OUTLAWS" }, &archives) |name, *archive| {
         const path = try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name});
-        archive.* = try lab.Archive.init(
-            try std.Io.Dir.cwd().readFileAlloc(std.testing.io, path, a, .limited(64 * 1024 * 1024)),
-        );
+        archive.* = try fixtures.archive(path);
     }
 
     for (corpus.cases) |case| {
@@ -984,17 +991,10 @@ test "enemy template sound ownership is cached across repeated constructors" {
         corpus.results_sha256,
     );
 
-    var archives: [3]lab.Archive = undefined;
+    var archives: [3]Archive = undefined;
 
     for ([_][]const u8{ "OLOBJ", "OLWEAP", "OUTLAWS" }, &archives) |name, *resource| {
-        resource.* = try lab.Archive.init(
-            try std.Io.Dir.cwd().readFileAlloc(
-                std.testing.io,
-                try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name}),
-                a,
-                .limited(64 * 1024 * 1024),
-            ),
-        );
+        resource.* = try fixtures.archive(try std.fmt.allocPrint(a, "inputs/OUTLAWS_CD1/OUTLAWS/{s}.LAB", .{name}));
     }
 
     for (corpus.enemies) |case| {

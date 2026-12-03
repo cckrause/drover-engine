@@ -16,6 +16,7 @@ const Player = @import("../player/movement.zig").Player;
 const collision = @import("../player/collision.zig");
 const actor_links = @import("../render/actor_links.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 const Vec2 = level_module.Vec2;
 
 pub const World = struct {
@@ -655,14 +656,7 @@ test "INF morph geometry and actor filters match Hideout execution" {
         .{ .ignore_unknown_fields = true },
     );
 
-    const data = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    );
-
-    const archive = try @import("../assets/lab.zig").Archive.init(data);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var level = try level_module.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     const angles = camera.Angles.init();
     var scene = try scene_module.Scene.init(a, &level, &angles);

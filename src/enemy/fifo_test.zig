@@ -13,6 +13,7 @@ const Target = @import("../player/target.zig").Target;
 const Actor = @import("../render/objects.zig").Actor;
 const inventory = @import("../player/inventory.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 const Snapshot = struct {
     health_bits: u32,
@@ -149,7 +150,7 @@ test "session drains older WAX selections before queued enemy damage" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -159,7 +160,6 @@ test "session drains older WAX selections before queued enemy damage" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         archive,
         &startup,

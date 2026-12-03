@@ -16,6 +16,8 @@ const inventory = @import("../player/inventory.zig");
 const weapon = @import("../player/weapon.zig");
 const scene = @import("../render/scene.zig");
 const bits = @import("../util/bits.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 const Snapshot = struct {
     health_bits: u32,
@@ -255,7 +257,7 @@ test "enemy rays preserve nested noise83 state and RNG while actors are added" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -265,7 +267,6 @@ test "enemy rays preserve nested noise83 state and RNG while actors are added" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         archive,
         &startup,
@@ -320,7 +321,7 @@ test "enemy rays preserve nested noise83 state and RNG while actors are added" {
     session.player.radius = 1.5;
 
     session.actor_links.move(@import("../render/actor_links.zig").player_id, 0);
-    const archives = [_]lab.Archive{
+    const archives = [_]Archive{
         session.object_archive,
         session.weapon_archive,
         session.system_archive,
@@ -507,7 +508,7 @@ test "alternating player and enemy pellets share the shared random stream" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive = try lab.Archive.init(try read(a, path));
+    const archive = try fixtures.archive(path);
     var startup = try @import("../campaign.zig").Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -517,7 +518,6 @@ test "alternating player and enemy pellets share the shared random stream" {
         a,
         @import("../render/test_workspace.zig").get(),
         @import("../render/test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         archive,
         &startup,
@@ -549,7 +549,7 @@ test "alternating player and enemy pellets share the shared random stream" {
     session.player.energy = 100;
     session.aim_count = 0;
 
-    const archives = [_]lab.Archive{
+    const archives = [_]Archive{
         session.object_archive,
         session.weapon_archive,
         session.system_archive,

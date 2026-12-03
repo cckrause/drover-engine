@@ -9,6 +9,7 @@ const bits = @import("../util/bits.zig");
 
 const level = @import("../assets/level.zig");
 const engine = @import("engine.zig");
+const fixtures = @import("../testing/fixtures.zig");
 
 pub const Source = struct {
     basename: []const u8,
@@ -133,18 +134,8 @@ test "ambient layer rounding uses nearest even and rejects malformed positions" 
 
 test "Hideout object list contains no enabled point-sound records" {
     const a = std.testing.allocator;
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        "inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB",
-        a,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const archive = try @import("../assets/lab.zig").Archive.init(bytes);
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var geometry = try level.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
     defer geometry.deinit();
     var objects = try level.Objects.parse(a, try archive.find("HIDEOUT.OBB", 0));

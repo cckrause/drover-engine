@@ -538,23 +538,18 @@ pub fn apply(session: anytype, audio: anytype, value: State) !void {
     )) return error.UnsupportedSavedPlayerCharacter;
 
     const a = session.arena.allocator();
-    const archives = [_]@import(
-        "../assets/lab.zig",
-    ).Archive{
+    const archives = [_]@import("../platform/ResourceStore.zig").Archive{
         session.object_archive,
         session.weapon_archive,
         session.geometry_archive,
         session.system_archive,
     };
 
-    const cid_bytes = for (archives) |archive| {
-        break archive.find(value.definition, 0) catch |err| switch (err) {
-            error.ResourceNotFound => continue,
-            else => return err,
-        };
+    const cid_archive = for (archives) |archive| {
+        if (try archive.contains(value.definition, 0)) break archive;
     } else return error.MissingSavedPlayerDefinition;
 
-    var cid = try @import("../assets/item.zig").Item.parse(a, cid_bytes);
+    var cid = try cid_archive.parsed(value.definition, 0, @import("../assets/item.zig").Item.parse, .{a});
     defer cid.deinit();
 
     try @import("../audio/registration.zig").player(session, &cid, session.animation_time);

@@ -49,6 +49,8 @@ const save_menu = @import("save/menu.zig");
 const save_player_module = @import("save/player_module.zig");
 const save_stream = @import("save/stream.zig");
 const settings = @import("settings.zig");
+const ResourceStore = @import("platform/ResourceStore.zig");
+const Archive = ResourceStore.Archive;
 const c = platform.c;
 
 comptime {
@@ -263,23 +265,22 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
         if (!explicit_patch) patch = .none;
     }
 
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        init.io,
-        data_path,
-        init.gpa,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| {
+    // Archive entries for the whole run, reserved once here.
+    const resources = try ResourceStore.create(init.gpa, init.io, .{
+        .block_bytes = @intCast(memory_limits.current.resource_bytes),
+        .records = memory_limits.current.resource_handles,
+    });
+
+    defer resources.destroy(init.gpa);
+
+    resources.mount(.system_1, data_path) catch |err| {
         std.log.err("cannot read {s}: {s}", .{ data_path, @errorName(err) });
         return err;
     };
 
-    defer init.gpa.free(bytes);
-    var patch_archives = try patches.Patches.load(init.gpa, init.io, patch);
-    defer patch_archives.deinit(init.gpa);
-    var archive = try lab.Archive.init(bytes);
+    try patches.mount(resources, patch);
 
-    archive.front = patch_archives.front();
-
+    const archive = resources.archive(.system_1);
     var mounts = mission.Mounts.init(init.gpa, data_path, archive);
     defer mounts.deinit();
     var shell = Shell{ .screen = try menu.Menu.initKind(init.gpa, archive, initial_menu) };
@@ -313,13 +314,12 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             if (build_options.mission) |name| try mission.select(&shell.startup.?, name);
 
             const diagnostic_level = try shell.startup.?.levelForDiagnostics();
-            try mounts.selectDisc(init.io, diagnostic_level.disc);
+            try mounts.selectDisc(diagnostic_level.disc);
 
             session = try Session.openWithState(
                 init.gpa,
                 render_workspace,
                 scratch,
-                init.io,
                 mounts.path(),
                 mounts.system(),
                 &shell.startup.?,
@@ -380,7 +380,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
     window.display = &display;
 
-    const audio = try audio_runtime.Runtime.open(init.gpa, init.io, data_path, archive);
+    const audio = try audio_runtime.Runtime.open(init.gpa, data_path, archive);
     defer audio.deinit();
 
     const audio_device = try audio_platform.Device.open(init.gpa);
@@ -496,8 +496,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 const next_entry = startup.currentEvent().?;
                 if (next_entry.kind != .level) return error.UnsupportedCampaignStoryEvent;
 
-                try mounts.selectDisc(init.io, next_entry.disc);
-                try audio.remount(init.io, mounts.path(), mounts.system());
+                try mounts.selectDisc(next_entry.disc);
+                try audio.remount(mounts.path(), mounts.system());
 
                 const opened_at = c.SDL_GetTicks();
                 warnViewBox(&view);
@@ -505,7 +505,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     init.gpa,
                     render_workspace,
                     scratch,
-                    init.io,
                     mounts.path(),
                     mounts.system(),
                     startup,
@@ -541,7 +540,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
                 try loaded.revive(loaded.animation_time);
                 try audio_device.sync(audio);
-                try mounts.selectDisc(init.io, 0);
+                try mounts.selectDisc(0);
                 try loaded.removePlayer(loaded.animation_time);
                 try shell.startup.?.restartInLevel();
 
@@ -571,9 +570,10 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 const engine_now = loaded.animation_time +% (opened_at -% player_input.last_sample);
 
                 warnViewBox(&view);
+                // Restart closes the old level on every path.
+                session = null;
                 const next = try loaded.restart(
                     init.gpa,
-                    init.io,
                     mounts.path(),
                     mounts.system(),
                     &shell.startup.?,
@@ -581,7 +581,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 );
 
                 startRequest(next);
-                loaded.deinit(init.gpa);
 
                 session = next;
 
@@ -638,9 +637,10 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     const engine_now = loaded.animation_time +% (opened_at -% player_input.last_sample);
 
                     warnViewBox(&view);
+                    // Restart closes the old level on every path.
+                    session = null;
                     const next = try loaded.restart(
                         init.gpa,
-                        init.io,
                         mounts.path(),
                         mounts.system(),
                         &shell.startup.?,
@@ -648,7 +648,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     );
 
                     startRequest(next);
-                    loaded.deinit(init.gpa);
 
                     session = next;
 
@@ -1060,8 +1059,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                     try startup.beginHost(init.gpa, init.io, data_path, archive);
                                     const level_entry = startup.currentEvent() orelse return error.CampaignHasNoLevel;
 
-                                    try mounts.selectDisc(init.io, level_entry.disc);
-                                    try audio.remount(init.io, mounts.path(), mounts.system());
+                                    try mounts.selectDisc(level_entry.disc);
+                                    try audio.remount(mounts.path(), mounts.system());
 
                                     const opened_at = c.SDL_GetTicks();
                                     warnViewBox(&view);
@@ -1071,7 +1070,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                         init.gpa,
                                         render_workspace,
                                         scratch,
-                                        init.io,
                                         mounts.path(),
                                         mounts.system(),
                                         startup,
@@ -1281,8 +1279,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
                 const level_entry = startup.currentEvent() orelse return error.CampaignHasNoLevel;
 
-                try mounts.selectDisc(init.io, level_entry.disc);
-                try audio.remount(init.io, mounts.path(), mounts.system());
+                try mounts.selectDisc(level_entry.disc);
+                try audio.remount(mounts.path(), mounts.system());
 
                 const opened_at = c.SDL_GetTicks();
                 warnViewBox(&view);
@@ -1292,7 +1290,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     init.gpa,
                     render_workspace,
                     scratch,
-                    init.io,
                     mounts.path(),
                     mounts.system(),
                     startup,
@@ -1349,7 +1346,7 @@ fn warnViewBox(view: *view_box.State) void {
 
 fn runOptions(
     init: std.process.Init,
-    archive: lab.Archive,
+    archive: Archive,
     window: platform.Window,
     pixels: []u8,
     palette: *[256]u32,
@@ -1415,8 +1412,8 @@ fn playCampaignMovies(
 
         if (startup.recipe.paths.len != 0) return error.MovieSearchPathsNotImplemented;
 
-        try mounts.selectDisc(io, entry.disc);
-        try audio.remount(io, mounts.path(), mounts.system());
+        try mounts.selectDisc(entry.disc);
+        try audio.remount(mounts.path(), mounts.system());
 
         const path = try mission.moviePath(
             allocator,
@@ -1540,7 +1537,7 @@ fn restoreGame(
     const difficulty = try save_game.validate(header);
     const recipe = header.recipe.?;
 
-    try mounts.selectDisc(io, @intCast(header.mounted_disc));
+    try mounts.selectDisc(@intCast(header.mounted_disc));
 
     var restored = try campaign.Startup.restore(
         a,
@@ -1572,13 +1569,12 @@ fn restoreGame(
     placed = true;
 
     const startup = &shell.startup.?;
-    try audio.remount(io, mounts.path(), mounts.system());
+    try audio.remount(mounts.path(), mounts.system());
 
     const next = try Session.openForRestore(
         a,
         render_workspace,
         scratch,
-        io,
         mounts.path(),
         mounts.system(),
         startup,

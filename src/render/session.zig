@@ -85,6 +85,9 @@ const texture_animation = @import("texture_animation.zig");
 const weapon_render = @import("weapon.zig");
 const weapon_pose = @import("weapon_pose.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const ResourceStore = @import("../platform/ResourceStore.zig");
+const fixtures = @import("../testing/fixtures.zig");
+const Archive = ResourceStore.Archive;
 
 comptime {
     // Each user message becomes one effect of the frame.
@@ -233,17 +236,21 @@ pub const Session = struct {
     allocator: std.mem.Allocator,
     loaded_actor_sectors: []bool,
     costumes: std.StringHashMap(*nwx.Costume),
+    /// Map objects' item files, parsed once per level.
+    item_definitions: std.StringHashMap(item.Item),
     models: std.StringHashMap(*model_asset.Model),
     difficulty: campaign.Difficulty,
     /// Objects that take part in this game have one of these.
     object_mode_mask: level_module.ObjectAvailability,
     object_option0: bool,
     level_name: []const u8,
-    system_archive: lab.Archive,
-    geometry_archive: lab.Archive,
-    object_archive: lab.Archive,
-    texture_archive: lab.Archive,
-    weapon_archive: lab.Archive,
+    /// The level's part of it opens with the session and ends with it.
+    resources: *ResourceStore,
+    system_archive: Archive,
+    geometry_archive: Archive,
+    object_archive: Archive,
+    texture_archive: Archive,
+    weapon_archive: Archive,
     rendered_sector_visits: usize = 0,
     started_at: u32,
     animation_time: u32,
@@ -380,12 +387,11 @@ pub const Session = struct {
         allocator: std.mem.Allocator,
         render_workspace: *world.Workspace,
         scratch: *Scratch,
-        io: std.Io,
         data_path: []const u8,
-        system: lab.Archive,
+        system: Archive,
         startup: *campaign.Startup,
     ) !*Session {
-        return openWithState(allocator, render_workspace, scratch, io, data_path, system, startup, 0, .{});
+        return openWithState(allocator, render_workspace, scratch, data_path, system, startup, 0, .{});
     }
 
     pub fn campaignState(self: *Session, allocator: std.mem.Allocator) !CampaignState {
@@ -430,9 +436,8 @@ pub const Session = struct {
         allocator: std.mem.Allocator,
         render_workspace: *world.Workspace,
         scratch: *Scratch,
-        io: std.Io,
         data_path: []const u8,
-        system: lab.Archive,
+        system: Archive,
         startup: *campaign.Startup,
         now: u32,
         persistent: PersistentState,
@@ -442,7 +447,6 @@ pub const Session = struct {
             allocator,
             render_workspace,
             scratch,
-            io,
             data_path,
             system,
             startup,
@@ -454,15 +458,41 @@ pub const Session = struct {
         );
     }
 
+    fn restartInventory(self: *Session, now: u32) !void {
+        const archives = [_]Archive{
+            self.object_archive,
+            self.weapon_archive,
+            self.geometry_archive,
+            self.system_archive,
+        };
+
+        self.inventory.clock = now;
+        try self.inventory.releaseAllSounds();
+
+        const definition = self.inventory.player_definition;
+        const cid_archive = for (archives) |archive| {
+            if (try archive.contains(definition, 0)) break archive;
+        } else return error.MissingInventoryConfiguration;
+
+        var cid = try cid_archive.parsed(definition, 0, item.Item.parse, .{self.arena.allocator()});
+        defer cid.deinit();
+
+        try self.inventory.startItems(self.arena.allocator(), &archives, &cid);
+    }
+
+    /// Opens the level again from its start. This session is closed on every
+    /// path, so callers must not use or deinit it afterwards.
     pub fn restart(
         self: *Session,
         allocator: std.mem.Allocator,
-        io: std.Io,
         data_path: []const u8,
-        system: lab.Archive,
+        system: Archive,
         startup: *campaign.Startup,
         now: u32,
     ) !*Session {
+        var closed = false;
+        errdefer if (!closed) self.deinit(allocator);
+
         if (self.game_type.isNetwork()) return error.NetworkRespawnNotPorted;
 
         const request = startup.selected_level orelse return error.MissingRestartLevel;
@@ -475,43 +505,21 @@ pub const Session = struct {
 
         if (self.sound_ledger.audio) |audio| audio.stopAll();
 
-        self.inventory.clock = now;
-        try self.inventory.releaseAllSounds();
-
-        const cid_bytes = for ([_]lab.Archive{
-            self.object_archive,
-            self.weapon_archive,
-            self.geometry_archive,
-            self.system_archive,
-        }) |archive| {
-            break archive.find(self.inventory.player_definition, 0) catch |err| switch (err) {
-                error.ResourceNotFound => continue,
-                else => return err,
-            };
-        } else return error.MissingInventoryConfiguration;
-
-        var cid = try item.Item.parse(self.arena.allocator(), cid_bytes);
-        defer cid.deinit();
-
-        try self.inventory.startItems(
-            self.arena.allocator(),
-            &.{
-                self.object_archive,
-                self.weapon_archive,
-                self.geometry_archive,
-                self.system_archive,
-            },
-            &cid,
-        );
+        try self.restartInventory(now);
 
         var carry = try self.campaignState(allocator);
         defer carry.deinit();
+        const render_workspace = self.render_workspace;
+        const scratch = self.scratch;
+
+        // The old level lets go of its resources before the new one loads.
+        self.deinit(allocator);
+        closed = true;
 
         return openImpl(
             allocator,
-            self.render_workspace,
-            self.scratch,
-            io,
+            render_workspace,
+            scratch,
             data_path,
             system,
             startup,
@@ -527,9 +535,8 @@ pub const Session = struct {
         allocator: std.mem.Allocator,
         render_workspace: *world.Workspace,
         scratch: *Scratch,
-        io: std.Io,
         data_path: []const u8,
-        system: lab.Archive,
+        system: Archive,
         startup: *campaign.Startup,
         now: u32,
         persistent: PersistentState,
@@ -538,7 +545,6 @@ pub const Session = struct {
             allocator,
             render_workspace,
             scratch,
-            io,
             data_path,
             system,
             startup,
@@ -554,9 +560,8 @@ pub const Session = struct {
         allocator: std.mem.Allocator,
         render_workspace: *world.Workspace,
         scratch: *Scratch,
-        io: std.Io,
         data_path: []const u8,
-        system: lab.Archive,
+        system: Archive,
         startup: *campaign.Startup,
         now: u32,
         persistent: PersistentState,
@@ -565,7 +570,6 @@ pub const Session = struct {
             allocator,
             render_workspace,
             scratch,
-            io,
             data_path,
             system,
             startup,
@@ -602,6 +606,7 @@ pub const Session = struct {
         object_numbers.close(self, self.animation_time);
         self.database.stopLinks();
         self.arena.deinit();
+        self.resources.endLevel();
         allocator.destroy(self);
     }
 
@@ -1777,10 +1782,7 @@ pub const Session = struct {
         try self.inventory.releaseAllSounds();
 
         const a = self.arena.allocator();
-        const definition = try item.Item.parse(
-            a,
-            try self.object_archive.find(self.startup.player_definition, 0x4954454d),
-        );
+        const definition = try self.object_archive.parsed(self.startup.player_definition, 0x4954454d, item.Item.parse, .{a});
 
         try self.inventory.startItems(
             a,
@@ -1825,12 +1827,9 @@ pub const Session = struct {
 
         const a = self.arena.allocator();
         const spawn = try level_module.Spawn.fromStart(&self.level, record);
-        const definition = try item.Item.parse(
-            a,
-            try self.object_archive.find(self.startup.player_definition, 0x4954454d),
-        );
+        const definition = try self.object_archive.parsed(self.startup.player_definition, 0x4954454d, item.Item.parse, .{a});
 
-        const physics = try movement.Physics.parse(try self.system_archive.find("AIR.PHY", 0));
+        const physics = try self.system_archive.parsed("AIR.PHY", 0, movement.Physics.parse, .{});
         const previous = self.player;
 
         self.spawn = spawn;
@@ -2023,9 +2022,7 @@ pub const Session = struct {
     pub fn changePalette(self: *Session, index: u8) !bool {
         if (self.palette_index == index) return false;
 
-        const palette = try texture.decodePalette(
-            try self.system_archive.find(self.level.palettes[index], 0x50435850),
-        );
+        const palette = try self.system_archive.parsed(self.level.palettes[index], 0x50435850, texture.decodePalette, .{});
 
         self.palette = texture.levelPalette(self.palette, palette);
         self.palette_index = index;
@@ -2050,6 +2047,22 @@ pub const Session = struct {
 
     pub fn loadActorsInSectors(self: *Session, visited_sectors: []const bool) !bool {
         return self.loadActors(visited_sectors, false);
+    }
+
+    /// Saving asks for every object not loaded yet, so parsing again each
+    /// time would keep adding to the level's storage.
+    fn itemDefinition(self: *Session, name: []const u8, bytes: []const u8) !item.Item {
+        if (self.item_definitions.get(name)) |value| return value;
+
+        const a = self.arena.allocator();
+        const parsed = item.Item.parse(a, bytes) catch |err| {
+            std.log.err("cannot parse object definition {s}: {s}", .{ name, @errorName(err) });
+            return err;
+        };
+
+        try self.item_definitions.put(try a.dupe(u8, name), parsed);
+
+        return parsed;
     }
 
     pub fn loadActors(self: *Session, visited_sectors: []const bool, all_enemies: bool) !bool {
@@ -2112,10 +2125,7 @@ pub const Session = struct {
 
             if (!sector_requested and definition_bytes == null) continue;
 
-            const definition = if (definition_bytes) |bytes| item.Item.parse(a, bytes) catch |err| {
-                std.log.err("cannot parse object definition {s}: {s}", .{ name, @errorName(err) });
-                return err;
-            } else null;
+            const definition = if (definition_bytes) |bytes| try self.itemDefinition(name, bytes) else null;
 
             const definition_ptr = if (definition) |*value| value else null;
 
@@ -2661,9 +2671,8 @@ pub const Session = struct {
         allocator: std.mem.Allocator,
         render_workspace: *world.Workspace,
         scratch: *Scratch,
-        io: std.Io,
         data_path: []const u8,
-        system: lab.Archive,
+        system: Archive,
         startup: *campaign.Startup,
         now: u32,
         persistent: PersistentState,
@@ -2718,6 +2727,10 @@ pub const Session = struct {
         self.database.startLinks();
         errdefer self.database.stopLinks();
 
+        try system.store.beginLevel();
+        errdefer system.store.endLevel();
+
+        self.resources = system.store;
         self.game_type = startup.engine.game_type;
         self.mode = startup.mode;
         errdefer self.arena.deinit();
@@ -2740,12 +2753,34 @@ pub const Session = struct {
 
         const directory = std.fs.path.dirname(data_path) orelse ".";
         const archives = title.current.level_archives;
-        const geometry = try loadArchive(a, io, directory, archives.geometry, system.front);
+        const geometry = try mountLevelArchive(
+            system.store,
+            directory,
+            archives.geometry,
+            .geometry,
+        );
 
         self.geometry_archive = geometry;
-        self.texture_archive = try loadArchive(a, io, directory, archives.textures, system.front);
-        self.object_archive = try loadArchive(a, io, directory, archives.objects, system.front);
-        self.weapon_archive = try loadArchive(a, io, directory, archives.weapons, system.front);
+        self.texture_archive = try mountLevelArchive(
+            system.store,
+            directory,
+            archives.textures,
+            .textures,
+        );
+
+        self.object_archive = try mountLevelArchive(
+            system.store,
+            directory,
+            archives.objects,
+            .objects,
+        );
+
+        self.weapon_archive = try mountLevelArchive(
+            system.store,
+            directory,
+            archives.weapons,
+            .weapons,
+        );
 
         const level_path = try std.fmt.allocPrint(a, "{s}.lvb", .{request.name});
         const object_path = try std.fmt.allocPrint(a, "{s}.obb", .{request.name});
@@ -2760,10 +2795,11 @@ pub const Session = struct {
 
         if (self.game_type.isNetwork()) {
             const item_path = try std.fmt.allocPrint(a, "{s}.itm", .{request.name});
-            const item_bytes = try geometry.find(item_path, 0x4954454d);
-            if (item_bytes.len < 8) return error.TruncatedLevelItem;
+            const level_item = try geometry.borrow(item_path, 0x4954454d);
+            defer level_item.release();
+            if (level_item.bytes.len < 8) return error.TruncatedLevelItem;
 
-            const item_word = std.mem.readInt(u32, item_bytes[4..8], .little);
+            const item_word = std.mem.readInt(u32, level_item.bytes[4..8], .little);
             const checksum = self.level.token_checksum ^ item_word;
 
             if (self.game_type == .hosting) {
@@ -2915,12 +2951,9 @@ pub const Session = struct {
             now,
         );
 
-        const definition = try item.Item.parse(
-            a,
-            try self.object_archive.find(startup.player_definition, 0x4954454d),
-        );
+        const definition = try self.object_archive.parsed(startup.player_definition, 0x4954454d, item.Item.parse, .{a});
 
-        const physics = try movement.Physics.parse(try system.find("AIR.PHY", 0));
+        const physics = try system.parsed("AIR.PHY", 0, movement.Physics.parse, .{});
 
         self.player = try movement.Player.init(&definition, physics, self.spawn);
         self.player_choreographies = player_choreography.Table.fromItem(&definition);
@@ -2950,9 +2983,7 @@ pub const Session = struct {
 
         if (retain_player) self.player.auto_pitch = persistent.auto_pitch;
 
-        self.player.water_physics = (try movement.Physics.parse(
-            try system.find("WATER.PHY", 0),
-        )).withWaterItem(&definition);
+        self.player.water_physics = (try system.parsed("WATER.PHY", 0, movement.Physics.parse, .{})).withWaterItem(&definition);
 
         self.player_audio_config = try player_audio.Config.fromItem(&definition);
         self.player_audio_state = persistent.player_audio;
@@ -2984,18 +3015,16 @@ pub const Session = struct {
         );
 
         const level_item_path = try std.fmt.allocPrint(a, "{s}.ITM", .{self.level_name});
-        const level_item_bytes: ?[]const u8 = for ([_]lab.Archive{
+        const level_item_bytes: ?[]const u8 = for ([_]Archive{
             self.object_archive,
             self.weapon_archive,
             self.geometry_archive,
             system,
         }) |archive| {
-            const found = archive.find(level_item_path, 0) catch |err| switch (err) {
+            break archive.keepForLevel(level_item_path, 0) catch |err| switch (err) {
                 error.ResourceNotFound => continue,
                 else => return err,
             };
-
-            break found;
         } else null;
 
         var level_definition = if (level_item_bytes) |bytes| try item.Item.parse(
@@ -3149,19 +3178,17 @@ pub const Session = struct {
 
         if (self.level.cmaps.len == 0) return error.MissingLevelColorMap;
 
-        const system_palette = if (system.find("SYSPAL.PCX", 0x50435850)) |data|
-            try texture.decodePalette(data)
+        const system_palette = if (system.parsed("SYSPAL.PCX", 0x50435850, texture.decodePalette, .{})) |colors|
+            colors
         else |err| switch (err) {
             error.ResourceNotFound => persistent.base_palette,
             else => return err,
         };
 
-        const palette = try texture.decodePalette(
-            try system.find(self.level.palettes[0], 0x50435850),
-        );
+        const palette = try system.parsed(self.level.palettes[0], 0x50435850, texture.decodePalette, .{});
 
         self.palette = texture.levelPalette(system_palette, palette);
-        self.color_map = try texture.decodeColorMap(a, try system.find(self.level.cmaps[0], 0));
+        self.color_map = try system.parsed(self.level.cmaps[0], 0, texture.decodeColorMap, .{a});
         self.depth_map = texture.defaultDepthMap();
         self.blend_table = shades.build(self.palette, self.level.shades);
         self.system_archive = system;
@@ -3178,6 +3205,7 @@ pub const Session = struct {
         @memset(self.loaded_actor_sectors, false);
 
         self.costumes = std.StringHashMap(*nwx.Costume).init(a);
+        self.item_definitions = std.StringHashMap(item.Item).init(a);
         self.models = std.StringHashMap(*model_asset.Model).init(a);
         self.projectile_configs = std.StringHashMap(*const projectile.Config).init(a);
         self.started_at = now;
@@ -3238,7 +3266,7 @@ pub const Session = struct {
             self.inf = try inf_module.Runtime.loadPreparedWithWorld(
                 a,
                 &self.level,
-                try geometry.find(inf_path, 0x494e4646),
+                try geometry.keepForLevel(inf_path, 0x494e4646),
                 &self.scene,
                 &self.angles,
                 now,
@@ -3296,12 +3324,13 @@ pub const Session = struct {
 
     fn preferredGeometryResource(
         a: std.mem.Allocator,
-        archive: lab.Archive,
+        archive: Archive,
         binary: []const u8,
         text_extension: []const u8,
     ) ![]const u8 {
-        return archive.find(binary, 0) catch |err| switch (err) {
-            error.ResourceNotFound => archive.find(
+        // The level and object parsers keep names that point into these bytes.
+        return archive.keepForLevel(binary, 0) catch |err| switch (err) {
+            error.ResourceNotFound => archive.keepForLevel(
                 try std.fmt.allocPrint(a, "{s}.{s}", .{ std.fs.path.stem(binary), text_extension }),
                 0,
             ),
@@ -4122,9 +4151,9 @@ pub const Session = struct {
         try enemy_session.preload(self, allocator);
     }
 
-    fn objectResource(self: *const Session, system: lab.Archive, name: []const u8) !?[]const u8 {
-        return self.object_archive.find(name, 0) catch |err| switch (err) {
-            error.ResourceNotFound => system.find(name, 0) catch |second| switch (second) {
+    fn objectResource(self: *const Session, system: Archive, name: []const u8) !?[]const u8 {
+        return self.object_archive.keepForLevel(name, 0) catch |err| switch (err) {
+            error.ResourceNotFound => system.keepForLevel(name, 0) catch |second| switch (second) {
                 error.ResourceNotFound => null,
                 else => return second,
             },
@@ -4144,20 +4173,17 @@ fn soundRequest(
     } };
 }
 
-fn loadArchive(
-    allocator: std.mem.Allocator,
-    io: std.Io,
+fn mountLevelArchive(
+    store: *ResourceStore,
     directory: []const u8,
     basename: []const u8,
-    front: []const lab.Archive,
-) !lab.Archive {
-    const path = try std.fs.path.join(allocator, &.{ directory, basename });
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        allocator,
-        .limited(128 * 1024 * 1024),
-    ) catch |err| {
+    slot: ResourceStore.Slot,
+) !Archive {
+    var buffer: [std.fs.max_path_bytes]u8 = undefined;
+    const path = std.fmt.bufPrint(&buffer, "{s}/{s}", .{ directory, basename }) catch
+        return error.NameTooLong;
+
+    store.mount(slot, path) catch |err| {
         std.log.err(
             "cannot load renderer archive {s}: {s}; {s} belongs next to the game data",
             .{ path, @errorName(err), basename },
@@ -4166,28 +4192,14 @@ fn loadArchive(
         return err;
     };
 
-    var archive = try lab.Archive.init(bytes);
-
-    archive.front = front;
-
-    return archive;
+    return store.archive(slot);
 }
 
 test "Death Match host receives a Dry Gulch start from its server" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.initHost(
         a,
         .{
@@ -4222,13 +4234,12 @@ test "Death Match host receives a Dry Gulch start from its server" {
 
     try startup.beginHost(a, std.testing.io, path, system);
 
-    const audio = try audio_runtime.Runtime.open(a, std.testing.io, path, system);
+    const audio = try audio_runtime.Runtime.open(a, path, system);
     defer audio.deinit();
     const session = try Session.open(
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,
@@ -4341,18 +4352,8 @@ test "Death Match host receives a Dry Gulch start from its server" {
 test "mission restart restores the current level with retained globals and constructor clocks" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -4362,13 +4363,13 @@ test "mission restart restores the current level with retained globals and const
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,
     );
 
-    defer old.deinit(a);
+    var old_open = true;
+    defer if (old_open) old.deinit(a);
 
     try std.testing.expect(startup.server.started);
     try std.testing.expectEqual(@as(u32, 0x36a11), startup.server.starts[0][0]);
@@ -4429,10 +4430,17 @@ test "mission restart restores the current level with retained globals and const
 
     try old.messages.post(200, 18, 89000);
 
-    const fresh = try old.restart(a, std.testing.io, path, system, &startup, 90000);
+    const level_name = try a.dupe(u8, old.level_name);
+    defer a.free(level_name);
+    const messages = old.messages.entries;
+    const first_parameter = old.messages.first_parameter;
+
+    // Restart closes the old level, so only what was copied above is left of it.
+    old_open = false;
+    const fresh = try old.restart(a, path, system, &startup, 90000);
     defer fresh.deinit(a);
 
-    try std.testing.expectEqualStrings(old.level_name, fresh.level_name);
+    try std.testing.expectEqualStrings(level_name, fresh.level_name);
     try std.testing.expectEqual(@as(u32, 90000), fresh.animation_time);
     try std.testing.expectEqual(@as(u32, 1000), fresh.actor_time);
     try std.testing.expectEqual(@as(f32, 0.016), fresh.frame_seconds);
@@ -4486,8 +4494,8 @@ test "mission restart restores the current level with retained globals and const
     try std.testing.expectEqual(@as(u32, 0), fresh.automap.mode);
     try std.testing.expectEqual(@as(f32, 1.25), fresh.automap.zoom);
     try std.testing.expect(!fresh.automap.reveal);
-    try std.testing.expectEqualDeep(old.messages.entries, fresh.messages.entries);
-    try std.testing.expectEqual(old.messages.first_parameter, fresh.messages.first_parameter);
+    try std.testing.expectEqualDeep(messages, fresh.messages.entries);
+    try std.testing.expectEqual(first_parameter, fresh.messages.first_parameter);
 
     const sounds = [_][]const u8{
         "door2.wav",
@@ -4532,9 +4540,6 @@ test "mission restart restores the current level with retained globals and const
         enemy_target.playback.last_time,
     );
 
-    try std.testing.expectEqual(@as(f32, 2), old.inventory.health);
-    try std.testing.expectEqual(@as(u32, 0x12345678), old.contact_state.random);
-
     try fresh.advance(a, &.{}, 16);
 
     try std.testing.expectEqual(@as(u32, 90016), fresh.animation_time);
@@ -4546,22 +4551,12 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
     const a = std.testing.allocator;
     const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     const mission = @import("../platform/mission.zig");
     var mounts = mission.Mounts.init(a, path, system);
     defer mounts.deinit();
-    const audio = try audio_runtime.Runtime.open(a, io, path, system);
+    const audio = try audio_runtime.Runtime.open(a, path, system);
     defer audio.deinit();
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
@@ -4573,7 +4568,6 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
             a,
             @import("test_workspace.zig").get(),
             @import("test_workspace.zig").scratch(),
-            io,
             path,
             system,
             &startup,
@@ -4627,14 +4621,13 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
     try mission.select(&ranch, "ranch");
     const event = try ranch.levelForDiagnostics();
 
-    try mounts.selectDisc(io, event.disc);
-    try audio.remount(io, mounts.path(), mounts.system());
+    try mounts.selectDisc(event.disc);
+    try audio.remount(mounts.path(), mounts.system());
 
     const fresh = try Session.openWithCampaignState(
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        io,
         mounts.path(),
         mounts.system(),
         &ranch,
@@ -4702,21 +4695,10 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
 
 test "bound Train restart registers its missing doubled door sound again" {
     const a = std.testing.allocator;
-    const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
-    const audio = try audio_runtime.Runtime.open(a, io, path, system);
+    const system = try fixtures.archive(path);
+    const audio = try audio_runtime.Runtime.open(a, path, system);
     defer audio.deinit();
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
@@ -4733,17 +4715,18 @@ test "bound Train restart registers its missing doubled door sound again" {
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        io,
         path,
         system,
         &startup,
     );
 
-    defer old.deinit(a);
+    var old_open = true;
+    defer if (old_open) old.deinit(a);
 
     try old.bindAudio(audio);
 
-    const fresh = try old.restart(a, io, path, system, &startup, 90000);
+    old_open = false;
+    const fresh = try old.restart(a, path, system, &startup, 90000);
     defer fresh.deinit(a);
     var records: usize = 0;
 
@@ -4793,18 +4776,8 @@ test "campaign completion admits at SYS drain and retains its final frame" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
 
     for (parsed.value.samples) |sample| {
         var startup = try campaign.Startup.prepare(a, system, .good);
@@ -4817,7 +4790,6 @@ test "campaign completion admits at SYS drain and retains its final frame" {
             a,
             @import("test_workspace.zig").get(),
             @import("test_workspace.zig").scratch(),
-            io,
             path,
             system,
             &startup,
@@ -4844,20 +4816,9 @@ test "campaign completion admits at SYS drain and retains its final frame" {
 
 test "SYS drain skips Train LAST_DOOR's TRIGGER and still admits END_LEVEL" {
     const a = std.testing.allocator;
-    const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -4867,7 +4828,6 @@ test "SYS drain skips Train LAST_DOOR's TRIGGER and still admits END_LEVEL" {
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        io,
         path,
         system,
         &startup,
@@ -4887,18 +4847,8 @@ test "SYS drain skips Train LAST_DOOR's TRIGGER and still admits END_LEVEL" {
 test "INF audio captures pre-player message and post-player task listener phases" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -4908,7 +4858,6 @@ test "INF audio captures pre-player message and post-player task listener phases
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,
@@ -4917,7 +4866,6 @@ test "INF audio captures pre-player message and post-player task listener phases
     defer session.deinit(a);
     const audio = audio_runtime.Runtime.open(
         a,
-        std.testing.io,
         path,
         system,
     ) catch |err| switch (err) {
@@ -5003,18 +4951,8 @@ test "queued sounds precede handcar admission and retain their captured listener
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const archive_bytes = std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    ) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
 
-    defer a.free(archive_bytes);
-    const system = try lab.Archive.init(archive_bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -5024,14 +4962,13 @@ test "queued sounds precede handcar admission and retain their captured listener
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,
     );
 
     defer session.deinit(a);
-    const sound = try audio_runtime.Runtime.open(a, std.testing.io, path, system);
+    const sound = try audio_runtime.Runtime.open(a, path, system);
     defer sound.deinit();
 
     session.active_audio = sound;
@@ -5202,15 +5139,8 @@ test "live vertical tasks retain double-mirror wall heights" {
     } else return error.MissingVerticalReference;
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    );
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -5221,7 +5151,6 @@ test "live vertical tasks retain double-mirror wall heights" {
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,
@@ -5370,15 +5299,8 @@ test "live runtime flag clears survive unrelated light tasks" {
     );
 
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(
-        std.testing.io,
-        path,
-        a,
-        .limited(64 * 1024 * 1024),
-    );
 
-    defer a.free(bytes);
-    const system = try lab.Archive.init(bytes);
+    const system = try fixtures.archive(path);
     var startup = try campaign.Startup.prepare(a, system, .good);
     defer startup.deinit(a);
 
@@ -5388,7 +5310,6 @@ test "live runtime flag clears survive unrelated light tasks" {
         a,
         @import("test_workspace.zig").get(),
         @import("test_workspace.zig").scratch(),
-        std.testing.io,
         path,
         system,
         &startup,

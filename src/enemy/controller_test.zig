@@ -21,6 +21,7 @@ const object_state = @import("../render/object_state.zig");
 const bits = @import("../util/bits.zig");
 const ActorFlags = @import("../actor_flags.zig").ActorFlags;
 const ActorKind = @import("../actor_flags.zig").ActorKind;
+const fixtures = @import("../testing/fixtures.zig");
 
 const Snapshot = struct {
     health_bits: u32,
@@ -107,8 +108,8 @@ fn compare(path: []const u8, expected_hash: []const u8, living: bool) !void {
 
     try std.testing.expectEqualStrings(expected_hash, corpus.results_sha256);
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
-    const weapon = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
+    const weapon = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
     var sector = std.mem.zeroes(level_module.Sector);
 
     sector.vadjoin = -1;
@@ -159,9 +160,8 @@ fn compare(path: []const u8, expected_hash: []const u8, living: bool) !void {
         var effects = controller.Effects.init(&effects_buffer);
         const sound = if (case.audio_active) try audio.Runtime.open(
             a,
-            std.testing.io,
             "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-            try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB")),
+            try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB"),
         ) else null;
 
         defer if (sound) |runtime| runtime.deinit();
@@ -422,8 +422,8 @@ fn compareStack(path: []const u8) !void {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
-    const weapons = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
+    const weapons = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
     const angles = camera.Angles.init();
 
     for (corpus.cases, 0..) |case, index| {
@@ -674,8 +674,8 @@ test "enemy throw targeting matches the reference range perturbation and angles"
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
-    const weapon = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
+    const weapon = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
     var sector = std.mem.zeroes(level_module.Sector);
 
     sector.vadjoin = -1;
@@ -782,8 +782,8 @@ test "enemy impulses activation and hit results retain cached AI clock" {
         corpus.results_sha256,
     );
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
-    const weapon = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
+    const weapon = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
     var sector = std.mem.zeroes(level_module.Sector);
 
     sector.vadjoin = -1;
@@ -929,8 +929,8 @@ test "special enemy factories boss callbacks civilian reflection and Sanchez mat
         .{ .ignore_unknown_fields = true },
     )).value.cases;
 
-    const archive = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB"));
-    const weapon = try lab.Archive.init(try read(a, "inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB"));
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLOBJ.LAB");
+    const weapon = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLWEAP.LAB");
     var sector = std.mem.zeroes(level_module.Sector);
 
     sector.vadjoin = -1;
