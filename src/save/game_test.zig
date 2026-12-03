@@ -444,3 +444,153 @@ test "live campaign save restores all nine levels and resumes" {
 
     try std.testing.expectEqual(@as(usize, 0), failures);
 }
+
+test "loading the same save again and again stays the same size" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
+    const test_memory = @import("../render/test_memory.zig");
+    const Block = @import("../memory/Block.zig");
+    const mission = @import("../platform/mission.zig");
+
+    const archive = try fixtures.archive(path);
+    var mounts = mission.Mounts.init(path, archive);
+    var startup = try campaign.Startup.prepare(a, archive, .good);
+    defer startup.deinit(a);
+
+    try mission.select(&startup, "hideout");
+    const event = try startup.levelForDiagnostics();
+    try mounts.selectDisc(event.disc);
+
+    const audio = try Runtime.open(a, mounts.path(), mounts.system());
+    defer audio.deinit();
+
+    const block = test_memory.block();
+    const scratch = test_memory.scratch();
+
+    const encoded = encoded: {
+        const old = try Session.openWithState(a, block, scratch, mounts.path(), mounts.system(), &startup, 90000, .{});
+        defer old.deinit();
+
+        try old.bindAudio(audio);
+        try audio.beginLevel(io, old.arena.allocator(), &old.level, old.geometry_archive, 90000);
+        try old.advanceWithAudio(a, &.{}, 16, audio);
+        try old.prepareMenu(a, audio);
+
+        const bytes = try game.write(
+            a,
+            old,
+            &startup,
+            audio,
+            mounts.active,
+            old.animation_time,
+            "SAME SIZE".* ++ [_]u8{0} ** 6,
+            .{ .width = 2, .height = 2, .pixels = &.{ 1, 2, 3, 4 } },
+        );
+
+        try old.closeSounds();
+
+        break :encoded bytes;
+    };
+
+    defer a.free(encoded);
+
+    // Each round loads the save the way the game does: a first read into
+    // scratch to check it, the old game and level closing, the new ones
+    // opening, and a second read into scratch to fill the level in.
+    var game_step: ?*Block.Step = null;
+    var resumed: campaign.Startup = undefined;
+    defer if (game_step) |step| {
+        resumed.database.stopLinks();
+        block.close(step);
+    };
+
+    var session: ?*Session = null;
+    defer if (session) |loaded| loaded.deinit();
+
+    const Sizes = struct { game: usize, level: usize, scratch: usize };
+    var first: ?Sizes = null;
+
+    for (0..4) |_| {
+        const checked = checked: {
+            const memory = scratch.take();
+            defer scratch.give();
+
+            var reader: stream.Reader = .{ .bytes = try memory.dupe(u8, encoded) };
+            const saved = try header.Header.read(memory, &reader);
+            const recipe = saved.recipe.?;
+
+            _ = try campaign.Startup.restoredLevel(memory, mounts.system(), recipe.filename, recipe.ordinal);
+
+            var filename: [24]u8 = undefined;
+            @memcpy(filename[0..recipe.filename.len], recipe.filename);
+
+            break :checked .{
+                .difficulty = try game.validate(saved),
+                .filename = filename,
+                .filename_len = recipe.filename.len,
+                .ordinal = recipe.ordinal,
+                .clock = saved.clock,
+            };
+        };
+
+        if (session) |old| {
+            try old.closeSounds();
+            old.deinit();
+            session = null;
+        }
+
+        if (game_step) |step| {
+            resumed.database.stopLinks();
+            block.close(step);
+            game_step = null;
+        }
+
+        game_step = block.open(.game);
+        resumed = try campaign.Startup.restore(
+            game_step.?.allocator(),
+            mounts.system(),
+            checked.difficulty,
+            checked.filename[0..checked.filename_len],
+            checked.ordinal,
+        );
+
+        const fresh = try Session.openForRestore(
+            a,
+            block,
+            scratch,
+            mounts.path(),
+            mounts.system(),
+            &resumed,
+            checked.clock,
+            .{},
+        );
+
+        session = fresh;
+
+        try fresh.bindAudio(audio);
+
+        {
+            const memory = scratch.take();
+            defer scratch.give();
+
+            var reader: stream.Reader = .{ .bytes = try memory.dupe(u8, encoded) };
+            const saved = try header.Header.read(memory, &reader);
+
+            try game.readBody(fresh, &resumed, audio, &reader, saved);
+        }
+
+        try audio.beginLevel(io, fresh.arena.allocator(), &fresh.level, fresh.geometry_archive, fresh.animation_time);
+        try fresh.advanceWithAudio(a, &.{}, 16, audio);
+
+        const sizes: Sizes = .{
+            .game = block.get(.game).held,
+            .level = block.get(.level).held,
+            .scratch = block.get(.scratch).held,
+        };
+
+        if (first) |expected| try std.testing.expectEqualDeep(expected, sizes) else first = sizes;
+    }
+
+    try session.?.closeSounds();
+}

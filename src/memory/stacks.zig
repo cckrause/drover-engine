@@ -1,10 +1,9 @@
 //! What each step of the block holds, in sizes of the target being compiled,
 //! and the stacks of steps the game can reach.
 //!
-//! Only sizes known in the source are counted. Each part sits in the step
-//! it moves to (#24); parts whose step is still open there stay where main
-//! reserves them today, in run. Movies stream through the scratch step.
-//! TODO: Count level data and the menus' pictures once they are on steps.
+//! Only sizes known in the source are counted. Movies stream through the
+//! scratch step; the old level is gone before the next one opens.
+//! TODO: Count level data and what the popup and options menus hold.
 
 const std = @import("std");
 
@@ -29,19 +28,19 @@ pub const Sizes = struct {
 pub const sizes: Sizes = .{
     .heap = limits.current.heap_bytes,
     .small_heap = limits.current.small_heap_bytes,
-    // Sound tables, archive directories, screen and, until #24 splits it, the
-    // whole resource store.
-    .run = limits.current.resource_bytes + layout.resource_handles_bytes +
-        layout.resource_store_bytes + layout.sound_state_bytes +
-        layout.framebuffer_bytes,
+    // Sound tables, archive directories and records, and the screen.
+    .run = layout.resource_handles_bytes + layout.resource_store_bytes +
+        layout.sound_state_bytes + layout.framebuffer_bytes,
     .game = layout.router_storage_bytes,
     .scratch_saving = layout.scratch_bytes,
     .scratch_movie = layout.movie_workspace_bytes + layout.movie_decoder_bytes,
-    // One session and its frame drawing: the old level is gone before the
-    // next one opens.
-    .level = layout.session_queue_bytes + layout.session_actor_bytes +
-        layout.software_frame_bytes,
-    .activity = 0,
+    // One level and its frame drawing, and the resource store's limit: run
+    // entries, level entries and borrows together stay under it, and most
+    // of it is the level's.
+    .level = limits.current.resource_bytes + layout.session_queue_bytes +
+        layout.session_actor_bytes + layout.software_frame_bytes,
+    // A menu screen's picture.
+    .activity = layout.framebuffer_bytes / 2,
 };
 
 pub const Stack = enum {

@@ -75,6 +75,7 @@ test {
     _ = @import("video/san.zig");
     _ = @import("video/audio_stream.zig");
     _ = @import("video/playback.zig");
+    _ = @import("video/frames.zig");
     _ = @import("video/smush_present.zig");
     _ = @import("video/campaign_test.zig");
     _ = @import("player/input.zig");

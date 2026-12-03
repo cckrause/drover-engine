@@ -13,36 +13,16 @@ const san = @import("../video/san.zig");
 const presentation = @import("../video/smush_present.zig");
 const Workspace = @import("../video/workspace.zig").Workspace;
 const Scratch = @import("../memory/Scratch.zig");
+const movie_frames = @import("../video/frames.zig");
 const movie_audio = @import("movie_audio.zig");
 const sdl = @import("sdl.zig");
 const c = sdl.c;
 
 pub const Result = enum { completed, cancelled, quit, frame_limit };
 
-/// The movie file, read a chunk at a time as the movie asks for it.
-const MovieFile = struct {
-    file: std.Io.File,
-    io: std.Io,
-
-    fn open(io: std.Io, path: []const u8) !MovieFile {
-        return .{ .file = try std.Io.Dir.cwd().openFile(io, path, .{}), .io = io };
-    }
-
-    fn close(self: MovieFile) void {
-        self.file.close(self.io);
-    }
-
-    fn input(self: *MovieFile) !san.Input {
-        return .{
-            .reader = .{ .context = self, .len = try self.file.length(self.io), .read = read },
-        };
-    }
-
-    fn read(context: *anyopaque, offset: u64, buffer: []u8) anyerror!void {
-        const self: *MovieFile = @ptrCast(@alignCast(context));
-        if (try self.file.readPositionalAll(self.io, buffer, offset) != buffer.len) return error.TruncatedSan;
-    }
-};
+const MovieFile = movie_frames.MovieFile;
+const copy = movie_frames.copy;
+pub const renderFrames = movie_frames.renderFrames;
 
 /// Plays the movie at `path`. Its storage comes from the scratch step and
 /// goes back when the movie ends.
@@ -182,47 +162,6 @@ pub fn playWithInput(
     }
 
     return outcome;
-}
-
-pub fn copy(frame: san.Frame, pixels: []u8) !void {
-    try presentation.blit(.{
-        .pixels = frame.pixels,
-        .width = frame.width,
-        .height = frame.height,
-        .x = frame.x,
-        .y = frame.y,
-    }, .{
-        .pixels = pixels,
-        .stride = 640,
-        .height = 480,
-        .clip = .{ .width = 640, .height = 480 },
-    }, .{ .fit = true });
-}
-
-pub fn renderFrames(
-    scratch: *Scratch,
-    io: std.Io,
-    path: []const u8,
-    count: usize,
-    pixels: []u8,
-) ![256]u32 {
-    const workspace = try Workspace.create(scratch.take());
-    defer scratch.give();
-    var file = try MovieFile.open(io, path);
-    defer file.close();
-    var movie = try san.Movie.init(workspace, try file.input());
-
-    @memset(pixels, 0);
-    var palette: [256]u32 = @splat(0);
-
-    for (0..count) |_| {
-        const frame = (try movie.next()) orelse return error.MovieFrameOutOfRange;
-        if (frame.palette_change == 2) @memset(pixels, 0);
-        palette = presentation.screenPalette(frame.palette);
-        try copy(frame, pixels);
-    }
-
-    return palette;
 }
 
 test "movie loop cancels on Escape and releases its audio for restart" {

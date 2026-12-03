@@ -243,3 +243,69 @@ test "memory budget: Hideout hands blood's actor slots out again instead of taki
     try std.testing.expectEqual(settled.?, session.actor_slots.len);
     try std.testing.expect(session.actor_slots.ptr == slots_before);
 }
+
+test "memory budget: leaving a level for a story movie and coming back keeps the same peak" {
+    const a = std.testing.allocator;
+    const Block = @import("../memory/Block.zig");
+    const Scratch = @import("../memory/Scratch.zig");
+    const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
+    const movie_path = "inputs/OUTLAWS_CD1/OUTLAWS/IN_SHB.SAN";
+
+    const system = try fixtures.archive(data_path);
+
+    std.Io.Dir.cwd().access(std.testing.io, movie_path, .{}) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+
+    // A block of its own, so the peak is this test's alone.
+    const storage = try std.heap.page_allocator.alignedAlloc(
+        u8,
+        .fromByteUnits(std.heap.page_size_min),
+        64 * 1024 * 1024,
+    );
+
+    defer std.heap.page_allocator.free(storage);
+    var block: Block = undefined;
+
+    block.init(storage, .{ .budget = storage.len, .setting = .fixed });
+
+    var scratch = Scratch.init(&block);
+    const game_step = block.open(.game);
+    defer block.close(game_step);
+
+    var startup = try campaign.Startup.prepare(game_step.allocator(), system, .good);
+    defer startup.database.stopLinks();
+
+    _ = try startup.levelForDiagnostics();
+
+    const pixels = try a.alloc(u8, 640 * 480);
+    defer a.free(pixels);
+
+    var carry: ?Session.CampaignState = null;
+    defer if (carry) |*state| state.deinit();
+
+    var peaks: [3]usize = undefined;
+
+    for (&peaks) |*peak| {
+        const session = try (if (carry) |*state|
+            Session.openWithCampaignState(a, &block, &scratch, data_path, system, &startup, 0, .{}, state)
+        else
+            Session.open(a, &block, &scratch, data_path, system, &startup));
+
+        {
+            defer session.deinit();
+
+            for (0..120) |_| try session.advance(a, &.{}, 16);
+
+            if (carry) |*state| state.deinit();
+            carry = try session.campaignState(a);
+        }
+
+        _ = try @import("../video/frames.zig").renderFrames(&scratch, std.testing.io, movie_path, 60, pixels);
+        peak.* = block.peak;
+    }
+
+    try std.testing.expectEqual(peaks[0], peaks[1]);
+    try std.testing.expectEqual(peaks[1], peaks[2]);
+}
