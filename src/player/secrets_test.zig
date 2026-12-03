@@ -93,14 +93,14 @@ test "Hideout secret discovery updates the live HUD once and retains primary fla
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try std.testing.expectEqual(@as(u32, 4), session.secrets.total);
 

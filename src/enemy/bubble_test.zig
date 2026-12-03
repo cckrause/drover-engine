@@ -230,14 +230,14 @@ test "Hideout underwater bubbles grow live actor lists and preserve saved-next s
         "../render/session.zig",
     ).Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     session.player.sector = 66;
     session.player.position = .{ .x = 465.5, .y = -10, .z = 460 };

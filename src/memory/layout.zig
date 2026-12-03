@@ -39,7 +39,7 @@ pub const movie_decoder_bytes: u64 = @sizeOf(codec.Decoder) + @sizeOf(pcm.Decode
 // The window picture and the copy of the game a menu shows behind it, both
 // reserved once in main.
 pub const framebuffer_bytes: u64 = 2 * 640 * 480;
-// The software renderer's frame storage, reserved once in main, sized for a
+// The software renderer's frame storage, in each level step, sized for a
 // 640-wide view and the largest shipped level.
 pub const software_frame_bytes: u64 = @sizeOf(world.Workspace);
 

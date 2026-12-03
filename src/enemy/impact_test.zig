@@ -279,14 +279,14 @@ test "wall impact flags positions actors RNG rate and mark replacement" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     session.player.position = .{ .x = 10000, .y = 0, .z = 10000 };
 
@@ -381,14 +381,14 @@ test "weapon pellets interleave actual impact RNG and actor creation" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const old_sectors = session.level.sectors;
     const old_states = session.scene.sectors;
     var vertices = [_]level.Vec2{

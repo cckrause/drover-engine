@@ -97,14 +97,14 @@ test "shootable lamps retain callback order playback and fragments added on the 
 
         const session = try Session.open(
             a,
-            @import("../render/test_workspace.zig").get(),
-            @import("../render/test_workspace.zig").scratch(),
+            @import("../render/test_memory.zig").block(),
+            @import("../render/test_memory.zig").scratch(),
             path,
             system,
             &startup,
         );
 
-        defer session.deinit(a);
+        defer session.deinit();
         const source: usize = for (session.actor_slots, 0..) |slot, index| {
             if (slot != null) break index;
         } else return error.MissingTestActor;

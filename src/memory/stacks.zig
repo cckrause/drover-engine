@@ -30,15 +30,17 @@ pub const sizes: Sizes = .{
     .heap = limits.current.heap_bytes,
     .small_heap = limits.current.small_heap_bytes,
     // Sound tables, archive directories, screen and, until #24 splits it, the
-    // whole resource store; frame drawing until #24 decides its step.
+    // whole resource store.
     .run = limits.current.resource_bytes + layout.resource_handles_bytes +
         layout.resource_store_bytes + layout.sound_state_bytes +
-        layout.framebuffer_bytes + layout.software_frame_bytes,
+        layout.framebuffer_bytes,
     .game = layout.router_storage_bytes,
     .scratch_saving = layout.scratch_bytes,
     .scratch_movie = layout.movie_workspace_bytes + layout.movie_decoder_bytes,
-    // One session: the old level is gone before the next one opens.
-    .level = layout.session_queue_bytes + layout.session_actor_bytes,
+    // One session and its frame drawing: the old level is gone before the
+    // next one opens.
+    .level = layout.session_queue_bytes + layout.session_actor_bytes +
+        layout.software_frame_bytes,
     .activity = 0,
 };
 

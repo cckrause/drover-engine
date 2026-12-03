@@ -77,14 +77,14 @@ test "Hideout pickup session dispatches real canteen and ammunition contacts" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         data_path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const initial_player = session.player;
     const canteen = try objectIndex(session, 0x36bc8);
     const ammunition = try objectIndex(session, 0x364de);

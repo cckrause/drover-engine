@@ -1,6 +1,8 @@
-//! Playing a level asks for no memory: once the level is open, the frame
-//! allocator and the session's own allocator (which the router shares) fail
-//! every request, and the level's storage never grows.
+//! Playing a level asks the heap for no memory: once the level is open, the
+//! frame allocator and the session's own allocator (which the router shares)
+//! fail every request. The level step takes what the level first uses on
+//! the way, such as a picture or a sector's sight lines, and then stops
+//! growing.
 //!
 //! Needs the installed game data; skips without it.
 
@@ -19,7 +21,7 @@ fn press(packet: *input.Packet, slot: input.Slot, frame: usize, period: usize, o
     else if (phase == 1) .{ .flags = .{ .released = true } } else .{};
 }
 
-test "memory budget: Hideout plays twelve thousand frames of walking, shooting and using without asking for memory" {
+test "memory budget: Hideout plays twelve thousand frames of walking, shooting and using, and the level stops growing" {
     var watch = std.testing.FailingAllocator.init(std.testing.allocator, .{});
     const a = watch.allocator();
     const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
@@ -32,14 +34,14 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         data_path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     watch.fail_index = watch.alloc_index;
     watch.resize_fail_index = watch.resize_index;
@@ -48,7 +50,9 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
         watch.resize_fail_index = std.math.maxInt(usize);
     }
 
-    const level_storage = session.arena.queryCapacity();
+    // By then the walk has seen every place and picture it uses.
+    const settled_frame = 8000;
+    var settled: usize = 0;
     const health = session.inventory.health;
     const actors = session.actors.len;
     var frame: usize = 0;
@@ -85,7 +89,9 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
             return err;
         };
 
-        if (session.arena.queryCapacity() != level_storage) {
+        if (frame == settled_frame) settled = session.arena.held;
+
+        if (frame > settled_frame and session.arena.held != settled) {
             std.debug.print("frame {d} grew the level's storage\n", .{frame});
             return error.TestUnexpectedResult;
         }
@@ -169,13 +175,13 @@ fn playLevel(
 ) !void {
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         mounts.path(),
         mounts.system(),
         startup,
     );
-    defer session.deinit(a);
+    defer session.deinit();
 
     try session.bindAudio(audio);
     try audio.beginLevel(std.testing.io, &session.level, session.geometry_archive, 0);
@@ -203,8 +209,8 @@ test "memory budget: Hideout hands blood's actor slots out again instead of taki
 
     _ = try startup.levelForDiagnostics();
 
-    const session = try Session.open(a, @import("test_workspace.zig").get(), @import("test_workspace.zig").scratch(), data_path, system, &startup);
-    defer session.deinit(a);
+    const session = try Session.open(a, @import("test_memory.zig").block(), @import("test_memory.zig").scratch(), data_path, system, &startup);
+    defer session.deinit();
 
     const slots_before = session.actor_slots.ptr;
     var settled: ?usize = null;

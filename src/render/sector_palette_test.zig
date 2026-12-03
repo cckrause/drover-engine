@@ -78,14 +78,14 @@ test "player sector changes switch palettes as the reference relinks do" {
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     var effects_buffer: inventory.EffectBuffer = undefined;
     var effects = inventory.Effects.init(&effects_buffer);

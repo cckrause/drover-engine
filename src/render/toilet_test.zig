@@ -29,14 +29,14 @@ test "Hideout toilet seat jumps cross the dry opening and return with audio and 
 
         const session = try Session.open(
             a,
-            @import("test_workspace.zig").get(),
-            @import("test_workspace.zig").scratch(),
+            @import("test_memory.zig").block(),
+            @import("test_memory.zig").scratch(),
             path,
             system,
             &startup,
         );
 
-        defer session.deinit(a);
+        defer session.deinit();
         const audio = try audio_runtime.Runtime.open(a, path, system);
         defer audio.deinit();
 

@@ -65,14 +65,14 @@ test "all three campaign difficulties retain the full-viewport world rendering r
 
         const session = try Session.open(
             a,
-            @import("test_workspace.zig").get(),
-            @import("test_workspace.zig").scratch(),
+            @import("test_memory.zig").block(),
+            @import("test_memory.zig").scratch(),
             data_path,
             system,
             &startup,
         );
 
-        defer session.deinit(a);
+        defer session.deinit();
 
         session.view.bottom = 479;
 
@@ -92,9 +92,9 @@ test "all three campaign difficulties retain the full-viewport world rendering r
 
         @memset(pixels, 17);
         // A frame that reveals nothing new allocates nothing at all.
-        const level_storage = session.arena.queryCapacity();
+        const level_storage = session.arena.held;
         _ = try session.renderWorld(pixels, 0);
-        try std.testing.expectEqual(level_storage, session.arena.queryCapacity());
+        try std.testing.expectEqual(level_storage, session.arena.held);
         std.crypto.hash.sha2.Sha256.hash(pixels, &actual, .{});
         try std.testing.expectEqualSlices(u8, &expected, &actual);
         const yaw = session.player.yaw;
@@ -150,14 +150,14 @@ test "campaign HUD and weapon use the reference viewport and independently rende
 
         const session = try Session.open(
             a,
-            @import("test_workspace.zig").get(),
-            @import("test_workspace.zig").scratch(),
+            @import("test_memory.zig").block(),
+            @import("test_memory.zig").scratch(),
             data_path,
             system,
             &startup,
         );
 
-        defer session.deinit(a);
+        defer session.deinit();
 
         try std.testing.expectEqual(@as(i32, 439), session.view.bottom);
         try std.testing.expectEqual(@as(i32, 240), session.view.center_y);
@@ -206,14 +206,14 @@ test "cleared slope flags retain renderer pointers and prepared wall caches" {
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         data_path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     session.view.bottom = 479;
 
@@ -315,14 +315,14 @@ test "Hideout wall texture messages execute independent ATX instances" {
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         data_path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const instance = for (session.texture_animations.instances) |*instance| {
         if (instance.target.wall != null and instance.slot == 1 and std.ascii.eqlIgnoreCase(
             session.level.textures[instance.resource],
@@ -405,14 +405,14 @@ test "player input advances the loaded level and updates the software camera" {
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         data_path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const before = session.player.position;
     var input: @import("../player/input.zig").State = .{ .previous_time = 1000 };
 
@@ -458,14 +458,14 @@ test "walking past adjoining Hideout sectors keeps collision and rendering activ
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         data_path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const pixels = try a.alloc(u8, 640 * 480);
     defer a.free(pixels);
 
@@ -502,14 +502,14 @@ test "backward walking and left strafing reveal animated decorations after turni
 
         const session = try Session.open(
             a,
-            @import("test_workspace.zig").get(),
-            @import("test_workspace.zig").scratch(),
+            @import("test_memory.zig").block(),
+            @import("test_memory.zig").scratch(),
             data_path,
             system,
             &startup,
         );
 
-        defer session.deinit(a);
+        defer session.deinit();
         const pixels = try a.alloc(u8, 640 * 480);
         defer a.free(pixels);
         var input: @import("../player/input.zig").State = .{ .previous_time = 1000 };

@@ -23,14 +23,14 @@ test "Hideout fires and reloads the installed pistol through the production fram
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const pixels = try a.alloc(u8, 640 * 480);
     defer a.free(pixels);
 

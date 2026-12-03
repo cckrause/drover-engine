@@ -164,14 +164,14 @@ test "Town and Train missions load actors and advance at every difficulty" {
             "../render/session.zig",
         ).Session.open(
             allocator,
-            @import("../render/test_workspace.zig").get(),
-            @import("../render/test_workspace.zig").scratch(),
+            @import("../render/test_memory.zig").block(),
+            @import("../render/test_memory.zig").scratch(),
             path,
             archive,
             &startup,
         );
 
-        defer session.deinit(allocator);
+        defer session.deinit();
 
         try std.testing.expectEqualStrings(name, session.level_name);
 

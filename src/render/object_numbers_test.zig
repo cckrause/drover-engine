@@ -81,15 +81,15 @@ test "Hideout's object numbers follow the reference load order" {
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
     var closed = false;
-    defer if (!closed) session.deinit(a);
+    defer if (!closed) session.deinit();
     const db = &startup.database;
     const last = db.last[1];
 
@@ -200,7 +200,7 @@ test "Hideout's object numbers follow the reference load order" {
 
     for (session.generators.records.items, 0..) |record, index| generators[index] = record.number;
 
-    session.deinit(a);
+    session.deinit();
     closed = true;
 
     try std.testing.expect(db.repeats == null);

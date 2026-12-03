@@ -40,14 +40,14 @@ test "3DO real Hideout dynamite and Town knife render and collect through moveme
 
         const session = try Session.open(
             a,
-            @import("test_workspace.zig").get(),
-            @import("test_workspace.zig").scratch(),
+            @import("test_memory.zig").block(),
+            @import("test_memory.zig").scratch(),
             path,
             archive,
             &startup,
         );
 
-        defer session.deinit(a);
+        defer session.deinit();
         const source = for (session.objects.entries, 0..) |object, index| {
             if (object.id == case.id) break index;
         } else return error.MissingModelPlacement;

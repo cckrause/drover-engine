@@ -142,14 +142,14 @@ test "live collision dispatch wakes every enemy wrapper and preserves Sanchez ga
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const source = for (session.targets, 0..) |target, index| {
         if (target != null) break index;
     } else return error.MissingOriginalEnemyPlacement;
@@ -229,14 +229,14 @@ test "player noise preserves radii recipient masks and synchronous order" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try enemy_session.preload(session, a);
     var sources: std.ArrayList(usize) = .empty;
@@ -372,14 +372,14 @@ test "live Hideout session schedules enemies and completes death playback" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try enemy_session.preload(session, a);
 
@@ -467,14 +467,14 @@ test "left turn and strafe then walk toward Hideout road enemy keeps alerts live
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const road_enemy = for (session.objects.entries, 0..) |object, index| {
         if (object.id == 0x2f07d) break index;
     } else return error.MissingOriginalEnemyPlacement;
@@ -571,14 +571,14 @@ test "map scenery and pickups receive sector removal before appended actors" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const source = for (session.actor_slots, session.targets, 0..) |slot, target, index| {
         if (slot != null and target == null) break index;
     } else return error.MissingOriginalSceneryPlacement;
@@ -666,14 +666,14 @@ test "corpse construction follows independent outer resource after restore" {
     for (corpus.cases) |case| {
         const session = try Session.open(
             a,
-            @import("../render/test_workspace.zig").get(),
-            @import("../render/test_workspace.zig").scratch(),
+            @import("../render/test_memory.zig").block(),
+            @import("../render/test_memory.zig").scratch(),
             path,
             archive,
             &startup,
         );
 
-        defer session.deinit(a);
+        defer session.deinit();
 
         session.animation_time = 1000;
         const source = (try enemy_session.spawnItem(

@@ -277,8 +277,8 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     testing.log_level = .err;
     const host_level_open = Session.open(
         a,
-        @import("render/test_workspace.zig").get(),
-        @import("render/test_workspace.zig").scratch(),
+        @import("render/test_memory.zig").block(),
+        @import("render/test_memory.zig").scratch(),
         path,
         system,
         &host,
@@ -287,7 +287,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     testing.log_level = log_level;
 
     const host_level = try host_level_open;
-    defer host_level.deinit(a);
+    defer host_level.deinit();
 
     try testing.expectEqual(@as(u32, 0x37169dc6), host.server.record.parameter);
     host.networkLevelLoaded();
@@ -373,14 +373,15 @@ test "two games on local UDP: a joiner gets its client number, the game record a
 
     const join_level = try Session.open(
         a,
-        @import("render/test_workspace.zig").get(),
-        @import("render/test_workspace.zig").scratch(),
+        // The other machine's level, open next to the host's.
+        @import("render/test_memory.zig").secondBlock(),
+        @import("render/test_memory.zig").scratch(),
         path,
         join_system,
         &joiner,
     );
 
-    defer join_level.deinit(a);
+    defer join_level.deinit();
 
     try joiner.endJoinedLevel();
     joiner.networkLevelLoaded();

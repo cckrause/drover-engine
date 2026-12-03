@@ -220,14 +220,14 @@ test "automap live Session combines explored walls weapon HUD and secret text li
         "session.zig",
     ).Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         data_path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     var packet = @import("../player/input.zig").Packet{};
 
     packet.entries[

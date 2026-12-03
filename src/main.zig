@@ -20,7 +20,9 @@ const build_options = @import("build_options");
 const audio_runtime = @import("audio/runtime.zig");
 const memory_limits = @import("memory/limits.zig");
 const memory_layout = @import("memory/layout.zig");
+const Block = @import("memory/Block.zig");
 const Counter = @import("memory/Counter.zig");
+const memory_pages = @import("memory/pages.zig");
 const Scratch = @import("memory/Scratch.zig");
 const MemoryBudget = @import("platform/MemoryBudget.zig");
 const asset_installer = @import("platform/asset_installer.zig");
@@ -44,7 +46,6 @@ const saved_game = @import("platform/saved_game.zig");
 const platform = @import("platform/sdl.zig");
 const settings_file = @import("platform/settings.zig");
 const trigger_movie = @import("platform/trigger_movie.zig");
-const world = @import("render/backends/software/world.zig");
 const display_palette = @import("render/display_palette.zig");
 const view_box = @import("render/view_box.zig");
 const save_game = @import("save/game.zig");
@@ -109,9 +110,24 @@ pub fn main(init: std.process.Init) !void {
     bounded.gpa = memory.allocator();
     bounded.io = runtime_io.io();
 
-    run(bounded, memory) catch |err| {
+    // The one block, lent out by what is running. Its pages come straight
+    // from the system; for now it sits next to the old heap, which still
+    // holds the parts not yet moved onto steps.
+    const range = try memory_pages.take(memory_limits.block_range_bytes);
+    defer memory_pages.giveBack(range);
+    var block: Block = undefined;
+
+    block.init(range, .{
+        .budget = memory_limits.block_bytes,
+        .setting = memory_limits.current.setting,
+    });
+
+    run(bounded, memory, &block) catch |err| {
+        if (block.first_failure) |failure| std.log.err("{f}", .{failure});
+
         if (err == error.OutOfMemory or err == error.MemoryBudgetExceeded or c_memory.exhausted()) {
             printMemoryUse(memory);
+            printBlockUse(&block);
             const state = memory.stats();
             std.log.err("memory profile {s} exceeded: capacity {d} MiB, reserved {d} bytes, peak {d} bytes; fix residency or review the build profile", .{
                 @tagName(
@@ -129,7 +145,32 @@ pub fn main(init: std.process.Init) !void {
     };
 
     printMemoryUse(memory);
+    printBlockUse(&block);
     try checkMemory(memory);
+}
+
+/// What each step of the block held at most, and what it left as waste.
+fn printBlockUse(block: *const Block) void {
+    std.debug.print("\nblock at exit\n", .{});
+    memory_bar.row("most held at once", "{d:>6.1} MiB", .{memory_bar.mib(block.peak)});
+    memory_bar.row("failed requests", "{d:>6}", .{block.failures});
+
+    for (std.enums.values(Block.Name)) |name| {
+        const step = block.get(name);
+
+        if (step.peak == 0) continue;
+
+        memory_bar.row(@tagName(name), "{d:>6.1} MiB at most, {d:.1} MiB wasted", .{
+            memory_bar.mib(step.peak),
+            memory_bar.mib(@max(step.most_wasted, step.wasted)),
+        });
+
+        for (step.parts[0..step.part_count]) |part| {
+            if (part.peak == 0) continue;
+
+            memory_bar.row(part.name, "  {d:>6.1} MiB at most", .{memory_bar.mib(part.peak)});
+        }
+    }
 }
 
 /// How much of the budget the run used at its busiest, as a bar.
@@ -154,7 +195,7 @@ fn checkMemory(memory: *MemoryBudget) error{MemoryBudgetExceeded}!void {
     if (c_memory.exhausted()) return error.MemoryBudgetExceeded;
 }
 
-fn run(init: std.process.Init, memory: *MemoryBudget) !void {
+fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     var args = std.process.Args.Iterator.init(init.minimal.args);
     _ = args.skip();
 
@@ -319,16 +360,13 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
     var shell = Shell{ .screen = try menu.Menu.initKind(init.gpa, archive, initial_menu) };
     defer shell.deinit(init.gpa);
     var palette = try shell.screen.render(pixels, 0);
-    // Frame drawing storage for every level, reserved once here.
-    const render_workspace = try world.Workspace.create(init.gpa);
-    defer render_workspace.destroy(init.gpa);
     // Scratch memory every level lends to saving and loading, reserved once here.
     const scratch_storage = try init.gpa.alloc(u8, memory_layout.scratch_bytes);
     defer init.gpa.free(scratch_storage);
     var scratch_memory = Scratch.init(scratch_storage);
     const scratch = &scratch_memory;
     var session: ?*Session = null;
-    defer if (session) |loaded| loaded.deinit(init.gpa);
+    defer if (session) |loaded| loaded.deinit();
 
     if (headless) {
         if (diagnostic_start) |difficulty| {
@@ -351,7 +389,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
             session = try Session.openWithState(
                 init.gpa,
-                render_workspace,
+                block,
                 scratch,
                 mounts.path(),
                 mounts.system(),
@@ -493,7 +531,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 player_input.suspendMenu();
                 try loaded.closeSounds();
                 try audio_device.sync(audio);
-                loaded.deinit(init.gpa);
+                loaded.deinit();
 
                 session = null;
                 try startup.finishLevel();
@@ -537,7 +575,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 warnViewBox(&view);
                 const next = try Session.openWithCampaignState(
                     init.gpa,
-                    render_workspace,
+                    block,
                     scratch,
                     mounts.path(),
                     mounts.system(),
@@ -789,7 +827,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                 warnViewBox(&view);
                                 const restored = try restoreGame(
                                     init.gpa,
-                                    render_workspace,
+                                    block,
                                     scratch,
                                     init.io,
                                     bytes_in,
@@ -820,7 +858,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     persistent_state = loaded.persistentState();
                     engine_clock_offset = player_input.last_sample -% loaded.animation_time;
 
-                    loaded.deinit(init.gpa);
+                    loaded.deinit();
                     session = null;
                     const mouse = mission_menu.mouseState();
                     try shell.endGame(
@@ -990,7 +1028,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                         defer init.gpa.free(bytes_in);
                         const restored = try restoreGame(
                             init.gpa,
-                            render_workspace,
+                            block,
                             scratch,
                             init.io,
                             bytes_in,
@@ -1103,7 +1141,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                     persistent_state.base_palette = palette;
                                     session = try Session.openWithState(
                                         init.gpa,
-                                        render_workspace,
+                                        block,
                                         scratch,
                                         mounts.path(),
                                         mounts.system(),
@@ -1200,7 +1238,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
                                 switch (try network_join.run(
                                     init.gpa,
-                                    render_workspace,
+                                    block,
                                     scratch,
                                     init.io,
                                     archive,
@@ -1324,7 +1362,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 persistent_state.base_palette = palette;
                 session = try Session.openWithState(
                     init.gpa,
-                    render_workspace,
+                    block,
                     scratch,
                     mounts.path(),
                     mounts.system(),
@@ -1557,7 +1595,7 @@ fn startRequest(session: *Session) void {
 
 fn restoreGame(
     a: std.mem.Allocator,
-    render_workspace: *world.Workspace,
+    block: *Block,
     scratch: *Scratch,
     io: std.Io,
     bytes: []const u8,
@@ -1597,7 +1635,7 @@ fn restoreGame(
 
     try device.sync(audio);
 
-    if (session.*) |old| old.deinit(a);
+    if (session.*) |old| old.deinit();
 
     session.* = null;
 
@@ -1611,7 +1649,7 @@ fn restoreGame(
 
     const next = try Session.openForRestore(
         a,
-        render_workspace,
+        block,
         scratch,
         mounts.path(),
         mounts.system(),
@@ -1620,7 +1658,7 @@ fn restoreGame(
         persistent,
     );
 
-    errdefer next.deinit(a);
+    errdefer next.deinit();
 
     try next.bindAudio(audio);
     try save_game.readBody(next, startup, audio, &reader, header);

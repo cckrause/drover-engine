@@ -47,8 +47,8 @@ test "campaign movie completion and cancellation gate the reference first level"
                 error.MoviePlaybackPending,
                 Session.open(
                     allocator,
-                    @import("../render/test_workspace.zig").get(),
-                    @import("../render/test_workspace.zig").scratch(),
+                    @import("../render/test_memory.zig").block(),
+                    @import("../render/test_memory.zig").scratch(),
                     "missing/OUTLAWS.LAB",
                     archive,
                     &startup,

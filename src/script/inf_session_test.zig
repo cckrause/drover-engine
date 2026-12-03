@@ -68,14 +68,14 @@ test "Hideout activation ray matches 320 reference traces" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     for (fixture.value.cases, 0..) |case, index| {
         var player = session.player;
@@ -127,14 +127,14 @@ test "Hideout nudge opens TOOLSEC through the live INF task" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     session.player.sector = 337;
     session.player.position = .{ .x = 429.5, .y = 0, .z = 211.5 };
@@ -190,14 +190,14 @@ test "Hideout automatic swinging door opens and closes through queued messages" 
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try std.testing.expectEqual(@as(usize, 32), session.inf.elevators.len);
     try std.testing.expectEqual(@as(u32, 0xf03a2f29), session.contact_state.random);
@@ -255,14 +255,14 @@ test "Hideout INF selected keys retain success and failure sound requests" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const brass = for (session.level.sectors, 0..) |sector, i| {
         if (std.mem.eql(u8, sector.name, "MHBRASS")) break i;
     } else return error.MissingBrassDoor;
@@ -314,14 +314,14 @@ test "Train starting room door and first moving-ground gap work with audio" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try placeAtTrainDoor(session);
 
@@ -414,14 +414,14 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try placeAtTrainDoor(session);
 

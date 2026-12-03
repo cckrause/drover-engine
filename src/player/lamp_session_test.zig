@@ -25,15 +25,15 @@ test "portable lamp commits input oil HUD lighting and restart state" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
     var session_open = true;
-    defer if (session_open) session.deinit(a);
+    defer if (session_open) session.deinit();
     const original_player = session.player;
     const pixels = try a.alloc(u8, 640 * 480);
     defer a.free(pixels);
@@ -164,7 +164,7 @@ test "portable lamp commits input oil HUD lighting and restart state" {
 
     session_open = false;
     const restarted = try session.restart(a, path, archive, &startup, session.animation_time);
-    defer restarted.deinit(a);
+    defer restarted.deinit();
 
     try std.testing.expectEqual(scoped_lamp.fuel_elapsed, restarted.lamp_state.fuel_elapsed);
     try std.testing.expectEqual(scoped_lamp.flicker_time, restarted.lamp_state.flicker_time);

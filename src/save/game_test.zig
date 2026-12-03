@@ -34,8 +34,8 @@ fn liveSaveRoundTrip(
 
     const old = try Session.openWithState(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         mounts.path(),
         mounts.system(),
         &startup,
@@ -43,7 +43,7 @@ fn liveSaveRoundTrip(
         .{},
     );
 
-    defer old.deinit(a);
+    defer old.deinit();
     const audio = try Runtime.open(a, mounts.path(), mounts.system());
     defer audio.deinit();
 
@@ -117,7 +117,7 @@ fn liveSaveRoundTrip(
     try std.testing.expectEqual(@as(?u32, 92000), old.inventory.sheriff_due);
 
     // A second save of the same level adds nothing to the level's storage.
-    const level_storage = old.arena.queryCapacity();
+    const level_storage = old.arena.held;
     const again = try game.write(
         a,
         old,
@@ -130,7 +130,7 @@ fn liveSaveRoundTrip(
     );
 
     a.free(again);
-    try std.testing.expectEqual(level_storage, old.arena.queryCapacity());
+    try std.testing.expectEqual(level_storage, old.arena.held);
 
     var arena = std.heap.ArenaAllocator.init(a);
     defer arena.deinit();
@@ -150,7 +150,7 @@ fn liveSaveRoundTrip(
     try old.closeSounds();
 
     // The game closes the old level before a restore; the test keeps it to
-    // compare, so the restored one gets a store of its own.
+    // compare, so the restored one gets a store and a block of its own.
     const restore_archive = try fixtures.privateArchive(path);
     defer fixtures.closeArchive(restore_archive);
     var restore_mounts = @import("../platform/mission.zig").Mounts.init(a, path, restore_archive);
@@ -160,8 +160,8 @@ fn liveSaveRoundTrip(
 
     const fresh = try Session.openForRestore(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").secondBlock(),
+        @import("../render/test_memory.zig").scratch(),
         restore_mounts.path(),
         restore_mounts.system(),
         &resumed,
@@ -169,7 +169,7 @@ fn liveSaveRoundTrip(
         old.persistentState(),
     );
 
-    defer fresh.deinit(a);
+    defer fresh.deinit();
 
     try fresh.bindAudio(audio);
     try game.readBody(fresh, &resumed, audio, &reader, saved);
@@ -313,8 +313,8 @@ test "campaign opens all nine levels across both discs" {
             const session = (if (carry) |*state|
                 Session.openWithCampaignState(
                     a,
-                    @import("../render/test_workspace.zig").get(),
-                    @import("../render/test_workspace.zig").scratch(),
+                    @import("../render/test_memory.zig").block(),
+                    @import("../render/test_memory.zig").scratch(),
                     mounts.path(),
                     mounts.system(),
                     &startup,
@@ -325,8 +325,8 @@ test "campaign opens all nine levels across both discs" {
             else
                 Session.openWithState(
                     a,
-                    @import("../render/test_workspace.zig").get(),
-                    @import("../render/test_workspace.zig").scratch(),
+                    @import("../render/test_memory.zig").block(),
+                    @import("../render/test_memory.zig").scratch(),
                     mounts.path(),
                     mounts.system(),
                     &startup,
@@ -347,7 +347,7 @@ test "campaign opens all nine levels across both discs" {
                 continue :story;
             };
 
-            defer session.deinit(a);
+            defer session.deinit();
             const visible = try a.alloc(bool, session.level.sectors.len);
             defer a.free(visible);
 

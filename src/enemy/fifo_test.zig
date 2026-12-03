@@ -158,14 +158,14 @@ test "session drains older WAX selections before queued enemy damage" {
 
     const session = try Session.open(
         a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const sectors = try a.alloc(bool, session.level.sectors.len);
 
     @memset(sectors, false);

@@ -96,14 +96,14 @@ test "Hideout fall damage commits health audio HUD and lethal continuation" {
 
         const session = try Session.open(
             a,
-            @import("../render/test_workspace.zig").get(),
-            @import("../render/test_workspace.zig").scratch(),
+            @import("../render/test_memory.zig").block(),
+            @import("../render/test_memory.zig").scratch(),
             data_path,
             system,
             &startup,
         );
 
-        defer session.deinit(a);
+        defer session.deinit();
         const audio = try Audio.open(a, data_path, system);
         defer audio.deinit();
         const original_player = session.player;

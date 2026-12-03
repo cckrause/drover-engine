@@ -34,6 +34,7 @@ const enemy_lifecycle = @import("../enemy/lifecycle.zig");
 const sanchez = @import("../enemy/sanchez.zig");
 const enemy_session = @import("../enemy/session.zig");
 const title = @import("../game/title.zig");
+const Block = @import("../memory/Block.zig");
 const Scratch = @import("../memory/Scratch.zig");
 const network_database = @import("../network/database.zig");
 const network_dead_reckoning = @import("../network/dead_reckoning.zig");
@@ -109,7 +110,9 @@ pub const Session = struct {
     enemy_native_effects: inventory_module.Effects = .init(&.{}),
     rail_audio_state: rail_audio.State = .{},
     impact_state: shot_impact.State = .{},
-    arena: std.heap.ArenaAllocator,
+    /// The level step: everything the level takes, given back at once when
+    /// the session closes.
+    arena: *Block.Step,
     level: level_module.Level,
     objects: level_module.Objects,
     inf: inf_module.Runtime,
@@ -163,8 +166,8 @@ pub const Session = struct {
     scope_explosion_flash: i32 = 0,
     generators: generator.State,
     scope_view: camera.View,
-    /// Borrowed from whoever opened the session; it outlives the session.
-    /// The main and scope views share it, drawn one after the other.
+    /// Frame drawing storage in the level step. The main and scope views
+    /// share it, drawn one after the other.
     render_workspace: *world.Workspace,
     /// Borrowed like the frame drawing storage; saving and loading lend it
     /// out for as long as they run.
@@ -385,13 +388,13 @@ pub const Session = struct {
 
     pub fn open(
         allocator: std.mem.Allocator,
-        render_workspace: *world.Workspace,
+        block: *Block,
         scratch: *Scratch,
         data_path: []const u8,
         system: Archive,
         startup: *campaign.Startup,
     ) !*Session {
-        return openWithState(allocator, render_workspace, scratch, data_path, system, startup, 0, .{});
+        return openWithState(allocator, block, scratch, data_path, system, startup, 0, .{});
     }
 
     pub fn campaignState(self: *Session, allocator: std.mem.Allocator) !CampaignState {
@@ -434,7 +437,7 @@ pub const Session = struct {
 
     pub fn openWithCampaignState(
         allocator: std.mem.Allocator,
-        render_workspace: *world.Workspace,
+        block: *Block,
         scratch: *Scratch,
         data_path: []const u8,
         system: Archive,
@@ -445,7 +448,7 @@ pub const Session = struct {
     ) !*Session {
         return openImpl(
             allocator,
-            render_workspace,
+            block,
             scratch,
             data_path,
             system,
@@ -491,7 +494,7 @@ pub const Session = struct {
         now: u32,
     ) !*Session {
         var closed = false;
-        errdefer if (!closed) self.deinit(allocator);
+        errdefer if (!closed) self.deinit();
 
         if (self.game_type.isNetwork()) return error.NetworkRespawnNotPorted;
 
@@ -509,16 +512,16 @@ pub const Session = struct {
 
         var carry = try self.campaignState(allocator);
         defer carry.deinit();
-        const render_workspace = self.render_workspace;
+        const block = self.arena.block;
         const scratch = self.scratch;
 
         // The old level lets go of its resources before the new one loads.
-        self.deinit(allocator);
+        self.deinit();
         closed = true;
 
         return openImpl(
             allocator,
-            render_workspace,
+            block,
             scratch,
             data_path,
             system,
@@ -533,7 +536,7 @@ pub const Session = struct {
 
     pub fn openWithState(
         allocator: std.mem.Allocator,
-        render_workspace: *world.Workspace,
+        block: *Block,
         scratch: *Scratch,
         data_path: []const u8,
         system: Archive,
@@ -543,7 +546,7 @@ pub const Session = struct {
     ) !*Session {
         return openImpl(
             allocator,
-            render_workspace,
+            block,
             scratch,
             data_path,
             system,
@@ -558,7 +561,7 @@ pub const Session = struct {
 
     pub fn openForRestore(
         allocator: std.mem.Allocator,
-        render_workspace: *world.Workspace,
+        block: *Block,
         scratch: *Scratch,
         data_path: []const u8,
         system: Archive,
@@ -568,7 +571,7 @@ pub const Session = struct {
     ) !*Session {
         return openImpl(
             allocator,
-            render_workspace,
+            block,
             scratch,
             data_path,
             system,
@@ -602,12 +605,14 @@ pub const Session = struct {
         enemy_session.releaseSectorPickupSounds(self, sector);
     }
 
-    pub fn deinit(self: *Session, allocator: std.mem.Allocator) void {
+    /// Closes the level step; the session itself lives in it.
+    pub fn deinit(self: *Session) void {
+        const step = self.arena;
+
         object_numbers.close(self, self.animation_time);
         self.database.stopLinks();
-        self.arena.deinit();
         self.resources.endLevel();
-        allocator.destroy(self);
+        step.block.close(step);
     }
 
     pub fn render(self: *Session, pixels: []u8, ticks: u32) ![256]u32 {
@@ -2684,7 +2689,7 @@ pub const Session = struct {
 
     fn openImpl(
         allocator: std.mem.Allocator,
-        render_workspace: *world.Workspace,
+        block: *Block,
         scratch: *Scratch,
         data_path: []const u8,
         system: Archive,
@@ -2695,10 +2700,11 @@ pub const Session = struct {
         carry: ?*const CampaignState,
         restoring: bool,
     ) !*Session {
-        const self = try allocator.create(Session);
-        errdefer allocator.destroy(self);
+        const step = block.open(.level);
+        errdefer block.close(step);
+        const self = try step.allocatorFor("session").create(Session);
 
-        self.arena = std.heap.ArenaAllocator.init(allocator);
+        self.arena = step;
         self.allocator = allocator;
         self.active_audio = null;
         self.movie_host = null;
@@ -2748,7 +2754,6 @@ pub const Session = struct {
         self.resources = system.store;
         self.game_type = startup.engine.game_type;
         self.mode = startup.mode;
-        errdefer self.arena.deinit();
 
         const a = self.arena.allocator();
 
@@ -3177,7 +3182,7 @@ pub const Session = struct {
 
         @memset(self.scope_pixels, 0);
 
-        self.render_workspace = render_workspace;
+        self.render_workspace = try world.Workspace.create(self.arena.allocatorFor("frame drawing"));
         self.scratch = scratch;
         self.view.bottom = 439;
 
@@ -4273,14 +4278,14 @@ test "Death Match host receives a Dry Gulch start from its server" {
     defer audio.deinit();
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try std.testing.expectEqualStrings("drygulch", session.level_name);
     try std.testing.expectEqualStrings("NULL", session.level.music);
@@ -4396,15 +4401,15 @@ test "mission restart restores the current level with retained globals and const
 
     const old = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
     var old_open = true;
-    defer if (old_open) old.deinit(a);
+    defer if (old_open) old.deinit();
 
     try std.testing.expect(startup.server.started);
     try std.testing.expectEqual(@as(u32, 0x36a11), startup.server.starts[0][0]);
@@ -4474,7 +4479,7 @@ test "mission restart restores the current level with retained globals and const
     old_open = false;
 
     const fresh = try old.restart(a, path, system, &startup, 90000);
-    defer fresh.deinit(a);
+    defer fresh.deinit();
 
     try std.testing.expectEqualStrings(level_name, fresh.level_name);
     try std.testing.expectEqual(@as(u32, 90000), fresh.animation_time);
@@ -4602,8 +4607,8 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
     const departed = block: {
         const old = try Session.openWithState(
             a,
-            @import("test_workspace.zig").get(),
-            @import("test_workspace.zig").scratch(),
+            @import("test_memory.zig").block(),
+            @import("test_memory.zig").scratch(),
             path,
             system,
             &startup,
@@ -4611,7 +4616,7 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
             .{},
         );
 
-        defer old.deinit(a);
+        defer old.deinit();
 
         try old.bindAudio(audio);
         try audio.beginLevel(io, &old.level, old.geometry_archive, 90000);
@@ -4662,8 +4667,8 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
 
     const fresh = try Session.openWithCampaignState(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         mounts.path(),
         mounts.system(),
         &ranch,
@@ -4672,7 +4677,7 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
         &carry,
     );
 
-    defer fresh.deinit(a);
+    defer fresh.deinit();
 
     try std.testing.expectEqual(
         inventory_module.LevelRules{ .drop_ammo = true, .drop_weapons = true },
@@ -4750,22 +4755,22 @@ test "bound Train restart registers its missing doubled door sound again" {
 
     const old = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
     var old_open = true;
-    defer if (old_open) old.deinit(a);
+    defer if (old_open) old.deinit();
 
     try old.bindAudio(audio);
 
     old_open = false;
 
     const fresh = try old.restart(a, path, system, &startup, 90000);
-    defer fresh.deinit(a);
+    defer fresh.deinit();
     var records: usize = 0;
 
     for (audio.registrations.items, audio.registration_refs.items) |record, refs| {
@@ -4826,8 +4831,8 @@ test "campaign completion admits at SYS drain and retains its final frame" {
 
         const session = try Session.openWithState(
             a,
-            @import("test_workspace.zig").get(),
-            @import("test_workspace.zig").scratch(),
+            @import("test_memory.zig").block(),
+            @import("test_memory.zig").scratch(),
             path,
             system,
             &startup,
@@ -4835,7 +4840,7 @@ test "campaign completion admits at SYS drain and retains its final frame" {
             .{},
         );
 
-        defer session.deinit(a);
+        defer session.deinit();
 
         try network_server.requestEndLevel(session.router);
         try session.advance(a, &.{}, 1);
@@ -4864,8 +4869,8 @@ test "SYS drain skips Train LAST_DOOR's TRIGGER and still admits END_LEVEL" {
 
     const session = try Session.openWithState(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         system,
         &startup,
@@ -4873,7 +4878,7 @@ test "SYS drain skips Train LAST_DOOR's TRIGGER and still admits END_LEVEL" {
         .{},
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try session.inf.postSystem(.{ .code = .trigger });
     try network_server.requestEndLevel(session.router);
@@ -4894,14 +4899,14 @@ test "INF audio captures pre-player message and post-player task listener phases
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const audio = audio_runtime.Runtime.open(
         a,
         path,
@@ -4998,14 +5003,14 @@ test "queued sounds precede handcar admission and retain their captured listener
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const sound = try audio_runtime.Runtime.open(a, path, system);
     defer sound.deinit();
 
@@ -5187,14 +5192,14 @@ test "live vertical tasks retain double-mirror wall heights" {
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const owned = session.arena.allocator();
 
     session.level = try level_module.Level.parse(
@@ -5346,14 +5351,14 @@ test "live runtime flag clears survive unrelated light tasks" {
 
     const session = try Session.open(
         a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const owned = session.arena.allocator();
     var held = for (session.inf.elevators) |elevator| {
         if (elevator.automatic_door) break elevator;
