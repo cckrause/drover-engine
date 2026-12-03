@@ -3,7 +3,13 @@
 
 const std = @import("std");
 
-pub const Part = struct { letter: u8, name: []const u8, bytes: u64 };
+pub const Part = struct {
+    letter: u8,
+    name: []const u8,
+    bytes: u64,
+    /// Drawn from the right edge, as the small heap that sits apart.
+    right: bool = false,
+};
 
 /// Wide enough for the longest label, so values start in one column.
 const label_width = 28;
@@ -47,26 +53,44 @@ pub fn mib(bytes: u64) f64 {
 }
 
 /// Fills `buffer` with `parts` in order, the whole buffer standing for
-/// `capacity` bytes. Each part ends where its running total falls, rounded,
-/// so small parts can't add up to a bar that is too long.
+/// `capacity` bytes: left parts from the left edge, right parts from the
+/// right edge. Each part ends where its running total falls, rounded, so
+/// small parts can't add up to a bar that is too long.
 pub fn draw(buffer: []u8, parts: []const Part, capacity: u64) void {
     std.debug.assert(capacity > 0);
 
+    @memset(buffer, '.');
+
+    const left = fill(buffer, parts, capacity, false);
+    const right = fill(buffer, parts, capacity, true);
+
+    std.debug.assert(left + right <= capacity);
+}
+
+/// Draws the parts of one side; returns the bytes they stand for.
+fn fill(buffer: []u8, parts: []const Part, capacity: u64, right: bool) u64 {
     const width: u64 = buffer.len;
     var total: u64 = 0;
     var start: usize = 0;
 
     for (parts) |part| {
+        if (part.right != right) continue;
+
         total += part.bytes;
         std.debug.assert(total <= capacity);
 
         const end: usize = @intCast((total * width + capacity / 2) / capacity);
 
-        @memset(buffer[start..end], part.letter);
+        if (right) {
+            @memset(buffer[buffer.len - end .. buffer.len - start], part.letter);
+        } else {
+            @memset(buffer[start..end], part.letter);
+        }
+
         start = end;
     }
 
-    @memset(buffer[start..], '.');
+    return total;
 }
 
 test "parts fill the bar in order and free space is dots" {
@@ -90,4 +114,15 @@ test "rounding follows the running total so the bar never runs long" {
     }, 100);
 
     try std.testing.expectEqualStrings("ABBCCCCCCC", &buffer);
+}
+
+test "right parts fill from the right edge" {
+    var buffer: [10]u8 = undefined;
+
+    draw(&buffer, &.{
+        .{ .letter = 'A', .name = "a", .bytes = 30 },
+        .{ .letter = 'H', .name = "h", .bytes = 20, .right = true },
+    }, 100);
+
+    try std.testing.expectEqualStrings("AAA.....HH", &buffer);
 }

@@ -24,7 +24,7 @@ pub fn build(b: *std.Build) void {
     const memory_profile = b.option(
         memory_profiles.Profile,
         "memory-profile",
-        "Fixed shipping memory profile",
+        "Memory profile: original_pc (fixed, for players) or development (growing)",
     ) orelse .original_pc;
 
     options.addOption([]const u8, "memory_profile", @tagName(memory_profile));
@@ -185,7 +185,7 @@ fn addMemoryChecks(
     check.root_module.addOptions("build_options", options);
     b.step(
         "check-memory",
-        "Check the target's memory layout without SDL or execution",
+        "Check the target's memory layout and that its deepest stack fits, without SDL or execution",
     ).dependOn(&check.step);
 
     const report = b.addExecutable(.{ .name = "memory-report", .root_module = b.createModule(.{
@@ -195,9 +195,10 @@ fn addMemoryChecks(
     }) });
 
     report.root_module.addOptions("build_options", options);
+
     b.step(
         "memory-report",
-        "Print the selected profile and target-sized storage accounting",
+        "Print the selected profile, target-sized storage and the block's deepest stack",
     ).dependOn(&b.addRunArtifact(report).step);
 }
 
