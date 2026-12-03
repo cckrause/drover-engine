@@ -9,24 +9,47 @@
 const std = @import("std");
 
 pub const Store = struct {
-    allocator: std.mem.Allocator,
-    entries: std.ArrayList(Entry) = .empty,
+    /// Known keys in the order they were first set, so the file keeps its order.
+    entries: [known_keys.len]Entry = undefined,
+    count: usize = 0,
     dirty: bool = false,
 
-    pub const Entry = struct { key: []u8, value: []u8 };
+    pub const Entry = struct {
+        /// Index into `known_keys`.
+        key: usize,
+        value: [max_value_bytes]u8 = undefined,
+        len: usize = 0,
 
-    pub fn init(allocator: std.mem.Allocator) Store {
-        return .{ .allocator = allocator };
-    }
-
-    pub fn deinit(self: *Store) void {
-        for (self.entries.items) |entry| {
-            self.allocator.free(entry.key);
-            self.allocator.free(entry.value);
+        pub fn name(entry: *const Entry) []const u8 {
+            return known_keys[entry.key];
         }
 
-        self.entries.deinit(self.allocator);
-    }
+        pub fn text(entry: *const Entry) []const u8 {
+            return entry.value[0..entry.len];
+        }
+    };
+
+    /// Every key the engine reads or writes, which is every key its own
+    /// settings file can hold. Anything else is refused.
+    pub const known_keys = [_][]const u8{
+        "v1.0\\View Box",
+        "v1.0\\Gamma",
+        "v1.0\\Palette Tinting",
+        "v1.0\\Network Driver",
+        "Users\\Default User\\Multiplayer\\Default Game",
+        "Users\\Default User\\Multiplayer\\Start Options",
+        "Users\\Default User\\Multiplayer\\End Game After N Minutes",
+        "Users\\Default User\\Multiplayer\\End Game After N Kills",
+        "Users\\Default User\\Multiplayer\\Minutes To End Game",
+        "Users\\Default User\\Multiplayer\\Kills To End Game",
+        "Users\\Default User\\Multiplayer\\Maximum Players",
+        "Users\\Default User\\Multiplayer\\Network Name",
+        "Users\\Default User\\Multiplayer\\Character",
+    };
+
+    /// Longer than any value the menus write; the longest is the 19-letter
+    /// network name.
+    pub const max_value_bytes = 64;
 
     pub fn path(
         buffer: []u8,
@@ -74,38 +97,44 @@ pub const Store = struct {
         try self.put(try path(&buffer, user, section, name), value);
     }
 
-    pub fn get(self: *const Store, key: []const u8) ?[]const u8 {
-        for (self.entries.items) |entry| if (std.ascii.eqlIgnoreCase(
-            entry.key,
-            key,
-        )) return entry.value;
+    pub fn get(self: *const Store, name: []const u8) ?[]const u8 {
+        for (self.entries[0..self.count]) |*entry| if (std.ascii.eqlIgnoreCase(
+            known_keys[entry.key],
+            name,
+        )) return entry.text();
 
         return null;
     }
 
-    pub fn put(self: *Store, key: []const u8, value: []const u8) !void {
+    pub fn put(self: *Store, name: []const u8, value: []const u8) !void {
         if (std.mem.indexOfAny(
             u8,
             value,
             "\r\n\x00",
-        ) != null or std.mem.indexOfAny(u8, key, "\r\n\x00=") != null)
+        ) != null or std.mem.indexOfAny(u8, name, "\r\n\x00=") != null)
             return error.InvalidSettingText;
 
-        const copy = try self.allocator.dupe(u8, value);
-        errdefer self.allocator.free(copy);
+        if (value.len > max_value_bytes) return error.SettingTooLong;
+
+        const index = for (known_keys, 0..) |known, index| {
+            if (std.ascii.eqlIgnoreCase(known, name)) break index;
+        } else return error.UnknownSetting;
 
         self.dirty = true;
 
-        for (self.entries.items) |*entry| if (std.ascii.eqlIgnoreCase(entry.key, key)) {
-            self.allocator.free(entry.value);
-            entry.value = copy;
-            return;
+        const entry = for (self.entries[0..self.count]) |*entry| {
+            if (entry.key == index) break entry;
+        } else added: {
+            std.debug.assert(self.count < known_keys.len);
+
+            self.entries[self.count] = .{ .key = index };
+            self.count += 1;
+
+            break :added &self.entries[self.count - 1];
         };
 
-        const key_copy = try self.allocator.dupe(u8, key);
-        errdefer self.allocator.free(key_copy);
-
-        try self.entries.append(self.allocator, .{ .key = key_copy, .value = copy });
+        @memcpy(entry.value[0..value.len], value);
+        entry.len = value.len;
     }
 };
 
@@ -162,12 +191,13 @@ test "registry paths of the root and of a user's section" {
         try Store.path(&buffer, "", "SOUND", "Master Volume"),
     );
 
-    var store = Store.init(std.testing.allocator);
-    defer store.deinit();
+    var store: Store = .{};
 
     try store.write(null, null, "Gamma", "2");
     try store.write(null, null, "gamma", "3");
 
     try std.testing.expectEqualStrings("3", (try store.read(null, null, "Gamma")).?);
     try std.testing.expect(try store.read("", "SOUND", "Master Volume") == null);
+    try std.testing.expectError(error.UnknownSetting, store.write("", "SOUND", "Master Volume", "100"));
+    try std.testing.expectError(error.SettingTooLong, store.write(null, null, "Gamma", "1" ** 65));
 }

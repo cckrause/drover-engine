@@ -1,8 +1,9 @@
 //! The menu shell: which screen is open, what was selected on it, and what
 //! the host should do next.
 //!
-//! It owns the campaign once a difficulty is confirmed, and the flags the
-//! host polls for load, options and multiplayer. A screen keeps its own
+//! It owns the campaign once a difficulty is confirmed, in a game step of
+//! the block that closes when the game ends, and the flags the host polls
+//! for load, options and multiplayer. A screen keeps its own
 //! selection, so leaving and re-entering a menu lands on the previous item.
 //! Cancelling a submenu re-opens the menu above it, which resets its palette
 //! and input state. A campaign with no story is an error, not a default.
@@ -12,6 +13,7 @@ const MouseButtons = @import("../mouse_buttons.zig").MouseButtons;
 
 const lab = @import("../assets/lab.zig");
 const campaign = @import("../campaign.zig");
+const Block = @import("../memory/Block.zig");
 const menu = @import("menu.zig");
 const fixtures = @import("../testing/fixtures.zig");
 const Archive = @import("../platform/ResourceStore.zig").Archive;
@@ -20,20 +22,49 @@ pub const MouseState = struct { x: i32 = 0, y: i32 = 0, buttons: MouseButtons = 
 
 pub const Shell = struct {
     screen: menu.Menu,
+    block: *Block,
     startup: ?campaign.Startup = null,
+    game_step: ?*Block.Step = null,
     main_selection: i32 = 0,
     difficulty_selection: i32 = 0,
     load_requested: bool = false,
     options_requested: bool = false,
     multiplayer_requested: bool = false,
 
-    pub fn init(allocator: std.mem.Allocator, archive: Archive) !Shell {
-        return .{ .screen = try menu.Menu.init(allocator, archive) };
+    pub fn init(allocator: std.mem.Allocator, archive: Archive, block: *Block) !Shell {
+        return .{ .screen = try menu.Menu.init(allocator, archive), .block = block };
     }
 
     pub fn deinit(self: *Shell, allocator: std.mem.Allocator) void {
-        if (self.startup) |*startup| startup.deinit(allocator);
+        self.closeGame();
         self.screen.deinit(allocator);
+    }
+
+    /// Opens the game step a new campaign or network game takes its memory
+    /// from. Only one game is open at a time.
+    pub fn openGame(self: *Shell) std.mem.Allocator {
+        std.debug.assert(self.startup == null and self.game_step == null);
+
+        self.game_step = self.block.open(.game);
+
+        return self.game_step.?.allocator();
+    }
+
+    /// The open game's memory.
+    pub fn gameMemory(self: *const Shell) std.mem.Allocator {
+        return self.game_step.?.allocator();
+    }
+
+    /// Ends the game, if one is open, and gives back its step with all the
+    /// game took.
+    pub fn closeGame(self: *Shell) void {
+        const step = self.game_step orelse return;
+
+        if (self.startup) |*startup| startup.database.stopLinks();
+
+        self.startup = null;
+        self.game_step = null;
+        self.block.close(step);
     }
 
     pub fn endGame(
@@ -48,10 +79,9 @@ pub const Shell = struct {
         if (self.startup) |*startup| {
             startup.router.close();
             startup.router.network.unload();
-            startup.deinit(allocator);
         }
 
-        self.startup = null;
+        self.closeGame();
     }
 
     pub fn accept(
@@ -106,12 +136,15 @@ pub const Shell = struct {
                 }
 
                 const difficulty = try campaign.Difficulty.fromSelection(result);
+                const game = self.openGame();
+
                 self.startup = campaign.Startup.prepare(
-                    allocator,
+                    game,
                     archive,
                     difficulty,
                 ) catch |err| switch (err) {
                     error.NoStoryCampaign => {
+                        self.closeGame();
                         try self.open(
                             allocator,
                             archive,
@@ -188,7 +221,7 @@ test "CD1 main-game transitions preserve descriptor selection and sample the cur
     const allocator = std.testing.allocator;
 
     const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
-    var shell = try Shell.init(allocator, archive);
+    var shell = try Shell.init(allocator, archive, @import("../render/test_memory.zig").block());
     defer shell.deinit(allocator);
 
     shell.screen.select(-1, 1);
@@ -297,7 +330,7 @@ test "1.1.1 multiplayer entry returns to the saved main selection" {
     const allocator = std.testing.allocator;
 
     const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB");
-    var shell = try Shell.init(allocator, archive);
+    var shell = try Shell.init(allocator, archive, @import("../render/test_memory.zig").block());
     defer shell.deinit(allocator);
 
     shell.screen.select(1, 10);

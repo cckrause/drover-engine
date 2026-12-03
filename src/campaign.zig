@@ -778,13 +778,26 @@ pub const Startup = struct {
         );
     }
 
-    pub fn restore(
+    /// The level a save's campaign position names, checked the way `restore`
+    /// checks it, without making a game. Its name stays valid for the run.
+    pub fn restoredLevel(
         allocator: std.mem.Allocator,
         archive: Archive,
-        difficulty: Difficulty,
         filename: []const u8,
         ordinal: u32,
-    ) !Startup {
+    ) !rcp.Entry {
+        const recipe = try restoredRecipe(allocator, archive, filename, ordinal);
+        defer recipe.deinit(allocator);
+
+        return recipe.story[ordinal - 1];
+    }
+
+    fn restoredRecipe(
+        allocator: std.mem.Allocator,
+        archive: Archive,
+        filename: []const u8,
+        ordinal: u32,
+    ) !rcp.Recipe {
         if (filename.len >= 24) return error.CampaignFilenameTooLong;
 
         // The recipe keeps names that point into its bytes.
@@ -792,9 +805,22 @@ pub const Startup = struct {
         const recipe = try rcp.Recipe.parse(allocator, data);
         errdefer recipe.deinit(allocator);
         if (ordinal == 0 or ordinal > recipe.story.len) return error.InvalidSaveCampaignPosition;
+        if (recipe.story[ordinal - 1].kind != .level) return error.InvalidSaveCampaignPosition;
+
+        return recipe;
+    }
+
+    pub fn restore(
+        allocator: std.mem.Allocator,
+        archive: Archive,
+        difficulty: Difficulty,
+        filename: []const u8,
+        ordinal: u32,
+    ) !Startup {
+        const recipe = try restoredRecipe(allocator, archive, filename, ordinal);
+        errdefer recipe.deinit(allocator);
 
         const index = ordinal - 1;
-        if (recipe.story[index].kind != .level) return error.InvalidSaveCampaignPosition;
 
         var request: StartRequest = .{};
 

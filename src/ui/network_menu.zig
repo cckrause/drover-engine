@@ -654,8 +654,7 @@ test "1.1.1 multiplayer setup opens with the reference assets and returns Host" 
     const fonts = try dialog.Fonts.load(archive);
     var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
     defer cursor.deinit();
-    var store = settings.Store.init(a);
-    defer store.deinit();
+    var store: settings.Store = .{};
 
     try store.write("", "Multiplayer", "Network Name", "Jessie");
 
@@ -716,8 +715,7 @@ test "1.1.1 host selection and nested options use the reference dialog assets" {
     const fonts = try dialog.Fonts.load(archive);
     var cursor = try nwx.Costume.parse(a, try archive.find("CURSOR.NWX", 0x57415846));
     defer cursor.deinit();
-    var store = settings.Store.init(a);
-    defer store.deinit();
+    var store: settings.Store = .{};
 
     try store.write("", "Multiplayer", "Default Game", "Test Game");
 

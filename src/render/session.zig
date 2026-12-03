@@ -4295,7 +4295,7 @@ test "Death Match host receives a Dry Gulch start from its server" {
 
     try session.bindAudio(audio);
     try audio.engine.updateListener(session.audioListener());
-    try audio.beginLevel(std.testing.io, &session.level, session.geometry_archive, 0);
+    try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
 
     try std.testing.expect(audio.script == null);
     try audio.beginAmbient(&session.level, &session.objects, startup.difficulty);
@@ -4595,8 +4595,7 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
 
     const system = try fixtures.archive(path);
     const mission = @import("../platform/mission.zig");
-    var mounts = mission.Mounts.init(a, path, system);
-    defer mounts.deinit();
+    var mounts = mission.Mounts.init(path, system);
     const audio = try audio_runtime.Runtime.open(a, path, system);
     defer audio.deinit();
     var startup = try campaign.Startup.prepare(a, system, .good);
@@ -4619,7 +4618,7 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
         defer old.deinit();
 
         try old.bindAudio(audio);
-        try audio.beginLevel(io, &old.level, old.geometry_archive, 90000);
+        try audio.beginLevel(io, old.arena.allocator(), &old.level, old.geometry_archive, 90000);
 
         old.inventory.clock = 91000;
         const health_slot = try old.inventory.acquire(
@@ -4918,7 +4917,11 @@ test "INF audio captures pre-player message and post-player task listener phases
 
     defer audio.deinit();
 
-    audio.visibility = try @import("../audio/occlusion.zig").Cache.init(a, &session.level);
+    audio.level_memory = session.arena.allocator();
+    audio.visibility = try @import("../audio/occlusion.zig").Cache.init(
+        session.arena.allocator(),
+        &session.level,
+    );
     session.player.sector = 337;
     session.player.position = .{ .x = 429.5, .y = 0, .z = 211.5 };
     session.player.yaw = 0;

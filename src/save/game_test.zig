@@ -23,8 +23,7 @@ fn liveSaveRoundTrip(
     archive: Archive,
     level_name: []const u8,
 ) !void {
-    var mounts = @import("../platform/mission.zig").Mounts.init(a, path, archive);
-    defer mounts.deinit();
+    var mounts = @import("../platform/mission.zig").Mounts.init(path, archive);
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
 
@@ -48,7 +47,7 @@ fn liveSaveRoundTrip(
     defer audio.deinit();
 
     try old.bindAudio(audio);
-    try audio.beginLevel(io, &old.level, old.geometry_archive, 90000);
+    try audio.beginLevel(io, old.arena.allocator(), &old.level, old.geometry_archive, 90000);
     try old.advanceWithAudio(a, &.{}, 16, audio);
     try old.prepareMenu(a, audio);
 
@@ -153,8 +152,7 @@ fn liveSaveRoundTrip(
     // compare, so the restored one gets a store and a block of its own.
     const restore_archive = try fixtures.privateArchive(path);
     defer fixtures.closeArchive(restore_archive);
-    var restore_mounts = @import("../platform/mission.zig").Mounts.init(a, path, restore_archive);
-    defer restore_mounts.deinit();
+    var restore_mounts = @import("../platform/mission.zig").Mounts.init(path, restore_archive);
 
     try restore_mounts.selectDisc(event.disc);
 
@@ -215,7 +213,7 @@ fn liveSaveRoundTrip(
         value.logic_id != removed_id.?,
     );
 
-    try audio.beginLevel(io, &fresh.level, fresh.geometry_archive, fresh.animation_time);
+    try audio.beginLevel(io, fresh.arena.allocator(), &fresh.level, fresh.geometry_archive, fresh.animation_time);
     try audio.beginEmptyAmbient();
 
     if (fresh.saved_music) |music| try audio.restoreMusic(
@@ -289,8 +287,7 @@ test "campaign opens all nine levels across both discs" {
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
 
     const archive = try fixtures.archive(path);
-    var mounts = @import("../platform/mission.zig").Mounts.init(a, path, archive);
-    defer mounts.deinit();
+    var mounts = @import("../platform/mission.zig").Mounts.init(path, archive);
     var startup = try campaign.Startup.prepare(a, archive, .good);
     defer startup.deinit(a);
     var carry: ?Session.CampaignState = null;

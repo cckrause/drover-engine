@@ -14,26 +14,16 @@ const fixtures = @import("../testing/fixtures.zig");
 const Archive = @import("ResourceStore.zig").Archive;
 
 pub const Mounts = struct {
-    arena: std.heap.ArenaAllocator,
     initial_path: []const u8,
     initial_system: Archive,
     second_path: ?[]const u8 = null,
+    /// The second disc's path is worked out when a campaign first needs it,
+    /// in the middle of a game, so it has room of its own here.
+    second_path_storage: [2 * std.fs.max_path_bytes]u8 = undefined,
     active: u8 = 1,
 
-    pub fn init(
-        allocator: std.mem.Allocator,
-        initial_path: []const u8,
-        initial_system: Archive,
-    ) Mounts {
-        return .{
-            .arena = std.heap.ArenaAllocator.init(allocator),
-            .initial_path = initial_path,
-            .initial_system = initial_system,
-        };
-    }
-
-    pub fn deinit(self: *Mounts) void {
-        self.arena.deinit();
+    pub fn init(initial_path: []const u8, initial_system: Archive) Mounts {
+        return .{ .initial_path = initial_path, .initial_system = initial_system };
     }
 
     /// Each disc's system archive has a slot of its own and is mounted once,
@@ -43,7 +33,11 @@ pub const Mounts = struct {
         if (disc != 1 and disc != 2) return error.UnsupportedCampaignDisc;
 
         if (disc == 2 and self.second_path == null) {
-            const second_path = try dataPath(self.arena.allocator(), self.initial_path, 2);
+            var storage = std.heap.FixedBufferAllocator.init(&self.second_path_storage);
+            const second_path = dataPath(storage.allocator(), self.initial_path, 2) catch |err| switch (err) {
+                error.OutOfMemory => return error.NameTooLong,
+                else => return err,
+            };
 
             try self.initial_system.store.mount(.system_2, second_path);
             self.second_path = second_path;

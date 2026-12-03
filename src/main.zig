@@ -261,13 +261,17 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
     if (movie_path != null and (diagnostic_start != null or initial_menu != .main)) return error.IncompatibleMovieArguments;
 
+    // Everything that lasts the whole run, taken before any game opens on top.
+    const run_step = block.open(.run);
+    defer block.close(run_step);
+    const screen_memory = run_step.allocatorFor("screen");
+
     // Storage for every movie, reserved once here.
     const movie_workspace = try MovieWorkspace.create(init.gpa);
     defer movie_workspace.destroy(init.gpa);
 
     if (movie_path) |path| {
-        const pixels = try init.gpa.alloc(u8, menu.width * menu.height);
-        defer init.gpa.free(pixels);
+        const pixels = try screen_memory.alloc(u8, menu.width * menu.height);
         var palette: [256]u32 = @splat(0);
 
         if (headless) {
@@ -300,12 +304,10 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
         return;
     }
 
-    const pixels = try init.gpa.alloc(u8, menu.width * menu.height);
-    defer init.gpa.free(pixels);
-    // The picture a menu shows behind it, reserved once here. A save runs
-    // while it is in use, so it cannot come from the scratch memory.
-    const behind_menu = try init.gpa.alloc(u8, pixels.len);
-    defer init.gpa.free(behind_menu);
+    const pixels = try screen_memory.alloc(u8, menu.width * menu.height);
+    // The picture a menu shows behind it. A save runs while it is in use, so
+    // it cannot come from the scratch memory.
+    const behind_menu = try screen_memory.alloc(u8, pixels.len);
 
     @memset(pixels, 0);
 
@@ -339,13 +341,15 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
         if (!explicit_patch) patch = .none;
     }
 
-    // Archive entries for the whole run, reserved once here.
-    const resources = try ResourceStore.create(init.gpa, init.io, .{
+    // Archive directories and, until the store moves onto the steps, its
+    // whole block of entries.
+    const archive_memory = run_step.allocatorFor("archives");
+    const resources = try ResourceStore.create(archive_memory, init.io, .{
         .block_bytes = @intCast(memory_limits.current.resource_bytes),
         .records = memory_limits.current.resource_handles,
     });
 
-    defer resources.destroy(init.gpa);
+    defer resources.destroy(archive_memory);
 
     resources.mount(.system_1, data_path) catch |err| {
         std.log.err("cannot read {s}: {s}", .{ data_path, @errorName(err) });
@@ -355,9 +359,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     try patches.mount(resources, patch);
 
     const archive = resources.archive(.system_1);
-    var mounts = mission.Mounts.init(init.gpa, data_path, archive);
-    defer mounts.deinit();
-    var shell = Shell{ .screen = try menu.Menu.initKind(init.gpa, archive, initial_menu) };
+    var mounts = mission.Mounts.init(data_path, archive);
+    var shell = Shell{
+        .screen = try menu.Menu.initKind(init.gpa, archive, initial_menu),
+        .block = block,
+    };
     defer shell.deinit(init.gpa);
     var palette = try shell.screen.render(pixels, 0);
     // Scratch memory every level lends to saving and loading, reserved once here.
@@ -431,8 +437,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
     var window = startup_window.?;
 
-    var store = settings.Store.init(init.gpa);
-    defer store.deinit();
+    var store: settings.Store = .{};
 
     try settings_file.load(init.gpa, init.io, &store);
 
@@ -451,7 +456,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
     window.display = &display;
 
-    const audio = try audio_runtime.Runtime.open(init.gpa, data_path, archive);
+    const audio = try audio_runtime.Runtime.open(
+        run_step.allocatorFor("sound tables"),
+        data_path,
+        archive,
+    );
     defer audio.deinit();
 
     const audio_device = try audio_platform.Device.open(init.gpa);
@@ -590,7 +599,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
                 try next.bindAudio(audio);
                 try audio.engine.updateListener(next.audioListener());
-                try audio.beginLevel(init.io, &next.level, next.geometry_archive, c.SDL_GetTicks());
+                try audio.beginLevel(init.io, next.arena.allocator(), &next.level, next.geometry_archive, c.SDL_GetTicks());
                 try audio.beginAmbient(&next.level, &next.objects, startup.difficulty);
                 try audio_device.sync(audio);
 
@@ -659,7 +668,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 try next.bindAudio(audio);
                 shell.startup.?.bindLevel();
                 try audio.engine.updateListener(next.audioListener());
-                try audio.beginLevel(init.io, &next.level, next.geometry_archive, c.SDL_GetTicks());
+                try audio.beginLevel(init.io, next.arena.allocator(), &next.level, next.geometry_archive, c.SDL_GetTicks());
                 try audio.beginAmbient(&next.level, &next.objects, shell.startup.?.difficulty);
                 try audio_device.sync(audio);
                 player_input.clearLevelKeys();
@@ -728,6 +737,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                     try audio.engine.updateListener(next.audioListener());
                     try audio.beginLevel(
                         init.io,
+                        next.arena.allocator(),
                         &next.level,
                         next.geometry_archive,
                         c.SDL_GetTicks(),
@@ -1120,7 +1130,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                             .cancel => {},
                             .selected => |selection| {
                                 shell.startup = try campaign.Startup.initHost(
-                                    init.gpa,
+                                    shell.openGame(),
                                     try network_menu_platform.hostChoice(&selection),
                                 );
 
@@ -1129,7 +1139,12 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                 startup.router.now = c.SDL_GetTicks() -% engine_clock_offset;
 
                                 if (try hostSession(startup, &network_opener)) {
-                                    try startup.beginHost(init.gpa, init.io, data_path, archive);
+                                    try startup.beginHost(
+                                        shell.gameMemory(),
+                                        init.io,
+                                        data_path,
+                                        archive,
+                                    );
                                     const level_entry = startup.currentEvent() orelse return error.CampaignHasNoLevel;
 
                                     try mounts.selectDisc(level_entry.disc);
@@ -1154,6 +1169,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                     try audio.engine.updateListener(session.?.audioListener());
                                     try audio.beginLevel(
                                         init.io,
+                                        session.?.arena.allocator(),
                                         &session.?.level,
                                         session.?.geometry_archive,
                                         c.SDL_GetTicks(),
@@ -1198,8 +1214,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                     continue :main_loop;
                                 }
 
-                                shell.startup.?.deinit(init.gpa);
-                                shell.startup = null;
+                                shell.closeGame();
                             },
                         },
                         .join => switch (try network_menu_platform.runJoin(
@@ -1226,7 +1241,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                 ) orelse return error.InvalidJoinHost;
 
                                 network_opener.host = join_selection.host[0..host_length :0];
-                                shell.startup = try campaign.Startup.initJoin(init.gpa, .{
+                                shell.startup = try campaign.Startup.initJoin(shell.openGame(), .{
                                     .session_name = std.mem.sliceTo(&join_selection.name, 0),
                                     .password = std.mem.sliceTo(&join_selection.password, 0),
                                 });
@@ -1259,8 +1274,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                 )) {
                                     .quit, .frame_limit => break :main_loop,
                                     .menu => {
-                                        shell.startup.?.deinit(init.gpa);
-                                        shell.startup = null;
+                                        shell.closeGame();
                                     },
                                     .level => |loaded| {
                                         session = loaded;
@@ -1270,6 +1284,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                         try audio.engine.updateListener(session.?.audioListener());
                                         try audio.beginLevel(
                                             init.io,
+                                            session.?.arena.allocator(),
                                             &session.?.level,
                                             session.?.geometry_archive,
                                             opened_at,
@@ -1376,6 +1391,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 try audio.engine.updateListener(session.?.audioListener());
                 try audio.beginLevel(
                     init.io,
+                    session.?.arena.allocator(),
                     &session.?.level,
                     session.?.geometry_archive,
                     c.SDL_GetTicks(),
@@ -1615,17 +1631,14 @@ fn restoreGame(
 
     try mounts.selectDisc(@intCast(header.mounted_disc));
 
-    var restored = try campaign.Startup.restore(
-        a,
+    // A save that does not fit its campaign leaves the old game running.
+    const selected = try campaign.Startup.restoredLevel(
+        arena.allocator(),
         mounts.system(),
-        difficulty,
         recipe.filename,
         recipe.ordinal,
     );
 
-    var placed = false;
-    errdefer if (!placed) restored.deinit(a);
-    const selected = restored.currentEvent().?;
     if (!std.ascii.eqlIgnoreCase(
         selected.name,
         header.level_name,
@@ -1639,10 +1652,15 @@ fn restoreGame(
 
     session.* = null;
 
-    if (shell.startup) |*old| old.deinit(a);
-
-    shell.startup = restored;
-    placed = true;
+    // The old game closes before the restored one opens in its place.
+    shell.closeGame();
+    shell.startup = try campaign.Startup.restore(
+        shell.openGame(),
+        mounts.system(),
+        difficulty,
+        recipe.filename,
+        recipe.ordinal,
+    );
 
     const startup = &shell.startup.?;
     try audio.remount(mounts.path(), mounts.system());
@@ -1665,7 +1683,7 @@ fn restoreGame(
     try audio.engine.updateListener(next.audioListener());
 
     const host_time = c.SDL_GetTicks();
-    try audio.beginLevel(io, &next.level, next.geometry_archive, host_time);
+    try audio.beginLevel(io, next.arena.allocator(), &next.level, next.geometry_archive, host_time);
 
     if (next.saved_music) |music| try audio.restoreMusic(io, music.name, music.cue, host_time);
 

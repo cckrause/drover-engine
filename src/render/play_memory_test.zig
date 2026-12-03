@@ -127,8 +127,7 @@ test "memory budget: every campaign level opens and plays in the original's reso
     };
 
     const system = store.archive(.system_1);
-    var mounts = mission.Mounts.init(a, data_path, system);
-    defer mounts.deinit();
+    var mounts = mission.Mounts.init(data_path, system);
     const audio = try @import("../audio/runtime.zig").Runtime.open(a, data_path, system);
     defer audio.deinit();
     var levels: usize = 0;
@@ -184,7 +183,7 @@ fn playLevel(
     defer session.deinit();
 
     try session.bindAudio(audio);
-    try audio.beginLevel(std.testing.io, &session.level, session.geometry_archive, 0);
+    try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
     defer audio.endLevel();
 
     var frame: usize = 0;

@@ -80,36 +80,36 @@ pub fn save(a: std.mem.Allocator, io: std.Io, store: *Store) !void {
 pub fn format(store: *const Store, writer: *std.Io.Writer) !void {
     var previous: ?[]const u8 = null;
 
-    for (store.entries.items) |entry| {
+    for (store.entries[0..store.count]) |*entry| {
+        const key = entry.name();
         const split = std.mem.lastIndexOfScalar(
             u8,
-            entry.key,
+            key,
             '\\',
         ) orelse return error.InvalidSettingText;
 
-        const section = entry.key[0..split];
+        const section = key[0..split];
 
         if (previous == null or !std.ascii.eqlIgnoreCase(previous.?, section)) {
             try writer.print("[{s}]\n", .{section});
             previous = section;
         }
 
-        try writer.print("{s}={s}\n", .{ entry.key[split + 1 ..], entry.value });
+        try writer.print("{s}={s}\n", .{ key[split + 1 ..], entry.text() });
     }
 }
 
 test "settings file round trip" {
     const a = std.testing.allocator;
-    var store = Store.init(a);
-    defer store.deinit();
+    var store: Store = .{};
 
     try parse(
         &store,
-        "[v1.0]\r\nView Box=9\nGamma=-2\n[Users\\Default User\\SOUND]\nMaster Volume=100\n",
+        "[v1.0]\r\nView Box=9\nGamma=-2\n[Users\\Default User\\Multiplayer]\nNetwork Name=Jessie\n",
     );
 
     try std.testing.expectEqualStrings("9", (try store.read(null, null, "View Box")).?);
-    try std.testing.expectEqualStrings("100", (try store.read("", "SOUND", "Master Volume")).?);
+    try std.testing.expectEqualStrings("Jessie", (try store.read("", "Multiplayer", "Network Name")).?);
 
     var text: std.Io.Writer.Allocating = .init(a);
     defer text.deinit();
@@ -117,7 +117,7 @@ test "settings file round trip" {
     try format(&store, &text.writer);
 
     try std.testing.expectEqualStrings(
-        "[v1.0]\nView Box=9\nGamma=-2\n[Users\\Default User\\SOUND]\nMaster Volume=100\n",
+        "[v1.0]\nView Box=9\nGamma=-2\n[Users\\Default User\\Multiplayer]\nNetwork Name=Jessie\n",
         text.written(),
     );
 

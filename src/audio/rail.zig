@@ -225,6 +225,10 @@ test "rail audio matches instance ownership and threshold operations" {
 
         defer runtime.deinit();
 
+        var level_memory = std.heap.ArenaAllocator.init(a);
+        defer level_memory.deinit();
+
+        runtime.level_memory = level_memory.allocator();
         runtime.engine.effects_volume = 127;
 
         var state: State = .{};
@@ -426,6 +430,12 @@ test "rail and ambient ownership survives instance reuse and exhaustion" {
 
         defer runtime.deinit();
 
+        // Ambient sounds and loops live in the level's memory; no level is open.
+        var level_memory = std.heap.ArenaAllocator.init(a);
+        defer level_memory.deinit();
+
+        runtime.level_memory = level_memory.allocator();
+
         if (case_index == 0) inline for (.{ "RAIL.WAV", "THUNK.WAV", "PULL.WAV" }) |name| {
             var digest: [32]u8 = undefined;
             std.crypto.hash.sha2.Sha256.hash(try runtime.archives[1].find(name, 0), &digest, .{});
@@ -494,15 +504,15 @@ test "rail and ambient ownership survives instance reuse and exhaustion" {
                 runtime.resource_flags.items[resource].loop = true;
                 try runtime.beginEmptyAmbient();
 
-                runtime.ambient.?.sources = try a.alloc(@import("ambient.zig").Source, 1);
-                runtime.ambient.?.actions = try a.alloc(@import("ambient.zig").Action, 1);
+                runtime.ambient.?.sources = try runtime.level_memory.?.alloc(@import("ambient.zig").Source, 1);
+                runtime.ambient.?.actions = try runtime.level_memory.?.alloc(@import("ambient.zig").Action, 1);
                 runtime.ambient.?.sources[0] = .{
                     .basename = op.name.?,
                     .position = point,
                     .layer = 0,
                 };
 
-                runtime.ambient_resources = try a.alloc(u32, 1);
+                runtime.ambient_resources = try runtime.level_memory.?.alloc(u32, 1);
                 runtime.ambient_resources[0] = resource;
             } else if (std.mem.eql(u8, op.kind, "poll")) {
                 try runtime.advanceAmbient(op.now, op.layer);

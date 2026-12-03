@@ -323,7 +323,10 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
 
     defer level.deinit();
 
-    try runtime.beginLevel(std.testing.io, &level, geometry, 100);
+    var level_memory = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer level_memory.deinit();
+
+    try runtime.beginLevel(std.testing.io, level_memory.allocator(), &level, geometry, 100);
     try std.testing.expectEqual(@as(?u32, 200982), runtime.music_deadline);
     try device.sync(runtime);
 
@@ -403,6 +406,9 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
         runtime.visibility == null and runtime.script == null and runtime.player == null,
     );
 
-    try runtime.beginLevel(std.testing.io, &level, geometry, 100);
+    var next_level_memory = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer next_level_memory.deinit();
+
+    try runtime.beginLevel(std.testing.io, next_level_memory.allocator(), &level, geometry, 100);
     try std.testing.expectEqual(@as(?u32, 200982), runtime.music_deadline);
 }

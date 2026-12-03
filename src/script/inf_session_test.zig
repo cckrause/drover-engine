@@ -334,7 +334,7 @@ test "Train starting room door and first moving-ground gap work with audio" {
     defer audio.deinit();
 
     try audio.engine.updateListener(session.audioListener());
-    try audio.beginLevel(std.testing.io, &session.level, session.geometry_archive, 0);
+    try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
     try audio.beginAmbient(&session.level, &session.objects, startup.difficulty);
 
     var controls: input.State = .{ .previous_time = 1000 };
@@ -434,7 +434,7 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
     defer audio.deinit();
 
     try audio.engine.updateListener(session.audioListener());
-    try audio.beginLevel(std.testing.io, &session.level, session.geometry_archive, 0);
+    try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
     try audio.beginAmbient(&session.level, &session.objects, startup.difficulty);
 
     var controls: input.State = .{ .previous_time = 1000 };
