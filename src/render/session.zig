@@ -2212,7 +2212,7 @@ pub const Session = struct {
                     defer raw.release();
                     const loaded = try a.create(model_asset.Model);
 
-                    loaded.* = try model_asset.Model.parse(
+                    loaded.* = try model_asset.Model.parseKept(
                         a,
                         raw.bytes,
                         &.{ self.object_archive, self.texture_archive, self.system_archive },
@@ -2858,7 +2858,11 @@ pub const Session = struct {
         };
 
         self.angles = camera.Angles.init();
-        self.scene = try scene_module.Scene.init(a, &self.level, &self.angles);
+        self.scene = try scene_module.Scene.initKept(
+            self.arena.allocatorFor("geometry"),
+            &self.level,
+            &self.angles,
+        );
         self.difficulty = startup.difficulty;
 
         try self.openNetworkLists(startup);

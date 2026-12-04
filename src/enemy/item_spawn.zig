@@ -73,7 +73,7 @@ pub fn model(session: anytype, name: []const u8) !*Model {
     const raw = try borrow(session, name);
     defer raw.release();
 
-    value.* = try Model.parse(
+    value.* = try Model.parseKept(
         a,
         raw.bytes,
         &.{ session.object_archive, session.texture_archive, session.system_archive },

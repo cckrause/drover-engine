@@ -359,7 +359,7 @@ fn loadModel(session: anytype, name: []const u8) !*model_asset.Model {
     defer raw.release();
     const loaded = try a.create(model_asset.Model);
 
-    loaded.* = try model_asset.Model.parse(
+    loaded.* = try model_asset.Model.parseKept(
         a,
         raw.bytes,
         &.{ session.object_archive, session.texture_archive, session.system_archive },
