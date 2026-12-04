@@ -2228,16 +2228,17 @@ pub const Session = struct {
                 const animation = if (definition_ptr) |value| value.animation else try std.fmt.allocPrint(a, "{s}.3DO", .{std.fs.path.stem(object.name)});
                 const key = try std.ascii.allocUpperString(a, animation);
                 const model = self.models.get(key) orelse blk: {
-                    const bytes = try self.objectResource(self.system_archive, animation) orelse {
+                    const raw = try self.borrowObjectResource(animation) orelse {
                         if (definition_ptr == null) continue;
                         return error.ResourceNotFound;
                     };
 
+                    defer raw.release();
                     const loaded = try a.create(model_asset.Model);
 
                     loaded.* = try model_asset.Model.parse(
                         a,
-                        bytes,
+                        raw.bytes,
                         &.{ self.object_archive, self.texture_archive, self.system_archive },
                     );
 
@@ -2290,7 +2291,7 @@ pub const Session = struct {
             var key_buffer: lab.NameBuffer = undefined;
             const key = try lab.upperName(&key_buffer, animation);
             const costume = self.costumes.get(key) orelse blk: {
-                const bytes = try self.objectResource(self.system_archive, animation) orelse {
+                const raw = try self.borrowObjectResource(animation) orelse {
                     if (definition == null) {
                         std.log.warn(
                             "object {s} has neither an item definition nor {s}; no actor is created",
@@ -2304,9 +2305,10 @@ pub const Session = struct {
                     return error.ResourceNotFound;
                 };
 
+                defer raw.release();
                 const loaded = try a.create(nwx.Costume);
 
-                loaded.* = try nwx.Costume.parse(a, bytes);
+                loaded.* = try nwx.Costume.parse(a, raw.bytes);
                 try self.costumes.put(try a.dupe(u8, key), loaded);
                 break :blk loaded;
             };
@@ -4236,6 +4238,16 @@ pub const Session = struct {
 
     fn loadEnemies(self: *Session, allocator: std.mem.Allocator) !void {
         try enemy_session.preload(self, allocator);
+    }
+
+    /// Borrows a placed object's file, from the object archive or the system
+    /// one, until it is parsed.
+    fn borrowObjectResource(self: *const Session, name: []const u8) !?ResourceStore.Borrowed {
+        for ([_]Archive{ self.object_archive, self.system_archive }) |archive| {
+            if (try archive.contains(name, 0)) return try archive.borrow(name, 0);
+        }
+
+        return null;
     }
 
     fn objectResource(self: *const Session, system: Archive, name: []const u8) !?[]const u8 {

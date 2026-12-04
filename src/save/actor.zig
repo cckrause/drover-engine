@@ -14,6 +14,7 @@ const Vec3 = @import("../assets/level.zig").Vec3;
 const Actor = @import("../render/objects.zig").Actor;
 const model_asset = @import("../assets/model.zig");
 const nwx = @import("../assets/nwx.zig");
+const ResourceStore = @import("../platform/ResourceStore.zig");
 const bits = @import("../util/bits.zig");
 const ActorFlags = @import("../actor_flags.zig").ActorFlags;
 const ActorKind = @import("../actor_flags.zig").ActorKind;
@@ -322,12 +323,10 @@ fn resourceName(map: anytype, pointer: anytype) ![]const u8 {
     return error.UnregisteredSavedActorResource;
 }
 
-fn asset(session: anytype, name: []const u8) ![]const u8 {
-    for ([_]@import("../platform/ResourceStore.zig").Archive{ session.object_archive, session.weapon_archive, session.system_archive }) |archive| {
-        return archive.keepForLevel(name, 0) catch |err| switch (err) {
-            error.ResourceNotFound => continue,
-            else => return err,
-        };
+/// Borrows a costume or model file until it is parsed.
+fn asset(session: anytype, name: []const u8) !ResourceStore.Borrowed {
+    for ([_]ResourceStore.Archive{ session.object_archive, session.weapon_archive, session.system_archive }) |archive| {
+        if (try archive.contains(name, 0)) return archive.borrow(name, 0);
     }
 
     return error.ResourceNotFound;
@@ -341,7 +340,10 @@ fn loadCostume(session: anytype, name: []const u8) !*nwx.Costume {
 
     const loaded = try a.create(nwx.Costume);
 
-    loaded.* = try nwx.Costume.parse(a, try asset(session, name));
+    const raw = try asset(session, name);
+    defer raw.release();
+
+    loaded.* = try nwx.Costume.parse(a, raw.bytes);
     try session.costumes.put(try a.dupe(u8, key), loaded);
 
     return loaded;
@@ -353,11 +355,13 @@ fn loadModel(session: anytype, name: []const u8) !*model_asset.Model {
     const key = try lab.upperName(&key_buffer, name);
     if (session.models.get(key)) |existing| return existing;
 
+    const raw = try asset(session, name);
+    defer raw.release();
     const loaded = try a.create(model_asset.Model);
 
     loaded.* = try model_asset.Model.parse(
         a,
-        try asset(session, name),
+        raw.bytes,
         &.{ session.object_archive, session.texture_archive, session.system_archive },
     );
 
