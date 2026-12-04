@@ -4591,7 +4591,7 @@ test "mission restart restores the current level with retained globals and const
 
     for (fresh.inf.elevators) |elevator| if (elevator.automatic_door) {
         try std.testing.expect(door < sounds.len);
-        try std.testing.expect(std.ascii.eqlIgnoreCase(sounds[door], elevator.sounds[0].?));
+        try std.testing.expect(std.ascii.eqlIgnoreCase(sounds[door], fresh.inf.soundName(elevator.sounds[0].?)));
         door += 1;
     };
 
