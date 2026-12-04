@@ -219,8 +219,8 @@ test "save compression preserves packet and 1024-byte flush boundaries" {
         .{ .input = "AA", .encoded = "\x01\xaf\xaf" },
         .{ .input = "AAA", .encoded = "\x82A" },
         .{ .input = "ABBBCCCDDE", .encoded = "\x00\xaf\x82B\x82C\x02\xaa\xaa\xab" },
-        .{ .input = "X" ** 129, .encoded = "\xffX\x80X" },
-        .{ .input = "X" ** 1025, .encoded = "\xffX" ** 8 ++ "\x00\xb6" },
+        .{ .input = &@as([129]u8, @splat('X')), .encoded = "\xffX\x80X" },
+        .{ .input = &@as([1025]u8, @splat('X')), .encoded = "\xffX\xffX\xffX\xffX\xffX\xffX\xffX\xffX\x00\xb6" },
     }) |case| {
         var writer = Writer{ .allocator = a, .compressed = true };
         defer writer.deinit();

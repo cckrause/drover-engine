@@ -353,7 +353,7 @@ pub const LevelRules = packed struct(u32) {
 };
 
 pub const Inventory = struct {
-    slots: [26]?OwnedItem = [_]?OwnedItem{null} ** 26,
+    slots: [26]?OwnedItem = @splat(null),
     sound_host: ?SoundHost = null,
     health: f32 = 10,
     player_flags: PlayerFlags = .{},
@@ -919,7 +919,7 @@ pub const Inventory = struct {
         if (!pickup.enabled) return false;
 
         var accepted = false;
-        var reload_slots = [_]bool{false} ** 10;
+        var reload_slots: [10]bool = @splat(false);
 
         for (pickup.entries) |entry| {
             var index = self.find(entry.name);

@@ -3734,7 +3734,7 @@ pub const Session = struct {
                 .range = shot.range,
                 .pitch = shot.pitch,
                 .yaw = shot.yaw,
-                .kind = @intFromEnum(shot.kind),
+                .kind = @backingInt(shot.kind),
                 .exclude_source = source,
             };
 
@@ -3771,7 +3771,7 @@ pub const Session = struct {
                     .actor => |victim| {
                         const source_index = if (victim.index == shooting.local_player) shooting.local_player else self.actors[victim.index].source_index orelse return error.MissingShotActor;
                         const damage = shooting.DamageInput{
-                            .kind = @intFromEnum(shot.kind),
+                            .kind = @backingInt(shot.kind),
                             .damage = shot.damage,
                             .mass = shot.mass,
                             .speed = shot.rate,
@@ -4970,7 +4970,7 @@ test "INF audio captures pre-player message and post-player task listener phases
     session.player.floor_cache = 0;
 
     var packet: player_input.Packet = .{};
-    packet.entries[@intFromEnum(player_input.Slot.nudge)].flags = .{ .pressed = true };
+    packet.entries[@backingInt(player_input.Slot.nudge)].flags = .{ .pressed = true };
     try session.advanceWithAudio(&packet, 16, audio);
     session.player.velocity.x = 10;
     const before_player = session.audioListener();

@@ -113,7 +113,7 @@ test "Sanchez constructor template dormant clock and message gate" {
 
         for ([_]u32{ 0x100000, 0x200000, 0x800000 }, 0..) |difficulty, index| {
             var actor = state.actor(&costume);
-            var target = (try Target.load(a, &.{ objects, weapons }, &definition, @as(Difficulty, @enumFromInt(difficulty)))).?;
+            var target = (try Target.load(a, &.{ objects, weapons }, &definition, @as(Difficulty, @fromBackingInt(@intCast(difficulty))))).?;
 
             try std.testing.expect(target.sanchez);
             try std.testing.expectEqual(health[item_index][index], floatBits(target.damage.health));

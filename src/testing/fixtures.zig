@@ -113,7 +113,7 @@ pub fn bytesArchive(bytes: []const u8, slot: ResourceStore.Slot) !Archive {
 
 /// A mounted archive with no entries.
 pub fn emptyArchive(slot: ResourceStore.Slot) !Archive {
-    return bytesArchive("LABN" ++ [_]u8{0} ** 12, slot);
+    return bytesArchive("LABN" ++ @as([12]u8, @splat(0)), slot);
 }
 
 pub fn closeArchive(opened: Archive) void {

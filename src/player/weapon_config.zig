@@ -143,8 +143,8 @@ pub const Config = struct {
             i32,
         ) or kick_angle > std.math.maxInt(i32)) return error.InvalidWeaponKick;
 
-        for (result.modes) |mode| inline for (std.meta.fields(Mode)) |member| {
-            if (!std.math.isFinite(@field(mode, member.name))) return error.InvalidWeaponFloat;
+        for (result.modes) |mode| inline for (@typeInfo(Mode).@"struct".field_names) |name| {
+            if (!std.math.isFinite(@field(mode, name))) return error.InvalidWeaponFloat;
         };
 
         return result;

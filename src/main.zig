@@ -1635,7 +1635,7 @@ fn reportStartup(startup: *const campaign.Startup, session: *const Session) void
         startup.recipe.name,
         startup.request.path(),
         @tagName(startup.difficulty),
-        @intFromEnum(startup.difficulty),
+        @backingInt(startup.difficulty),
         startup.player_definition,
         startup.character_code,
         startup.completed_movies,

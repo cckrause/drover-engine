@@ -690,7 +690,7 @@ test "block decoder rejects unsupported and truncated objects before reading" {
     var decoder = try Decoder.init(&storage, 8, 8);
 
     try std.testing.expectError(error.TruncatedSmushObject, decoder.decode(&.{}));
-    var object = [_]u8{0} ** 104;
+    var object: [104]u8 = @splat(0);
 
     object[0] = 47;
     object[6] = 8;
@@ -716,7 +716,7 @@ test "block decoder rejects unsupported and truncated objects before reading" {
 test "RLE truncates the final run and buffer rotation retains key and delta history" {
     var storage: [Decoder.storageBytes(8, 8)]u8 = undefined;
     var decoder = try Decoder.init(&storage, 8, 8);
-    var object = [_]u8{0} ** 42;
+    var object: [42]u8 = @splat(0);
 
     object[0] = 47;
     object[6] = 8;
@@ -730,26 +730,26 @@ test "RLE truncates the final run and buffer rotation retains key and delta hist
     object[41] = 11;
 
     const first = (try decoder.decode(&object)).?;
-    try std.testing.expectEqualSlices(u8, &(@as([64]u8, @splat(11))), first.pixels);
+    try std.testing.expectEqualSlices(u8, &@as([64]u8, @splat(11)), first.pixels);
 
     object[14] = 1;
     object[16] = 4;
     object[17] = 0;
 
     const key = (try decoder.decode(object[0..40])).?;
-    try std.testing.expectEqualSlices(u8, &(@as([64]u8, @splat(10))), key.pixels);
+    try std.testing.expectEqualSlices(u8, &@as([64]u8, @splat(10)), key.pixels);
 
     object[14] = 2;
     object[16] = 3;
 
     const delta = (try decoder.decode(object[0..40])).?;
-    try std.testing.expectEqualSlices(u8, &(@as([64]u8, @splat(11))), delta.pixels);
+    try std.testing.expectEqualSlices(u8, &@as([64]u8, @splat(11)), delta.pixels);
 }
 
 test "delta sequence gaps retain the last displayed frame and do not rotate" {
     var storage: [Decoder.storageBytes(8, 8)]u8 = undefined;
     var decoder = try Decoder.init(&storage, 8, 8);
-    var object = [_]u8{0} ** 104;
+    var object: [104]u8 = @splat(0);
 
     object[0] = 47;
     object[6] = 8;
@@ -789,7 +789,7 @@ test "all 512 generated tile masks match the reference" {
 test "frame skipping consumes sequence state but preserves referenced buffers" {
     var storage: [Decoder.storageBytes(8, 8)]u8 = undefined;
     var decoder = try Decoder.init(&storage, 8, 8);
-    var object = [_]u8{0} ** 104;
+    var object: [104]u8 = @splat(0);
 
     object[0] = 47;
     object[6] = 8;
@@ -819,5 +819,5 @@ test "frame skipping consumes sequence state but preserves referenced buffers" {
     object[40] = 0;
 
     const next = (try decoder.decode(object[0..41])).?;
-    try std.testing.expectEqualSlices(u8, &(@as([64]u8, @splat(17))), next.pixels);
+    try std.testing.expectEqualSlices(u8, &@as([64]u8, @splat(17)), next.pixels);
 }

@@ -262,7 +262,7 @@ pub fn ramp(from: []const u32, target: []const u32, to: []u32, percent: i32) voi
 }
 
 test "keeps the height store for a box past the right edge" {
-    var pixels = [_]u8{0} ** (8 * 4);
+    var pixels: [8 * 4]u8 = @splat(0);
     const surface = try Surface.init(&pixels, 8, 4);
 
     fill(surface, null, 6, 0, 4, 3, 7);

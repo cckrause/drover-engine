@@ -82,7 +82,7 @@ pub fn postDamage(session: anytype, pending: shooting.PendingHit) !bool {
 }
 
 pub fn playerMessage(session: anytype, bytes: []const u8) !void {
-    switch (@as(MessageCode, @enumFromInt(message.get(bytes, message.number_offset)))) {
+    switch (@as(MessageCode, @fromBackingInt(@intCast(message.get(bytes, message.number_offset))))) {
         .damage => try playerShot(session, bytes),
         .push => {
             if (bytes.len < message.words_size) return error.MalformedNetworkMessage;
@@ -288,7 +288,7 @@ fn takeShot(session: anytype, input: shooting.DamageInput, sender: u32) !void {
     if (was_alive and session.inventory.health == 0) session.pending_player_death = null;
 
     const answer: MessageCode = if (session.inventory.health <= 0) .hit_killed else .hit_survived;
-    var reply = message.objectRequest(@intFromEnum(answer), session.router.own_client);
+    var reply = message.objectRequest(@backingInt(answer), session.router.own_client);
 
     message.set(&reply, message.reply_offset, sender);
     message.set(&reply, message.sender_offset, session.player_number);

@@ -401,7 +401,7 @@ fn readSigned(data: []const u8, offset: usize) i32 {
 }
 
 fn fixture() [58]u8 {
-    var data = [_]u8{0} ** 58;
+    var data: [58]u8 = @splat(0);
 
     std.mem.writeInt(u32, data[4..8], 8, .little);
     std.mem.writeInt(u32, data[8..12], 4, .little);
@@ -433,7 +433,7 @@ test "LAF bounds, signed offsets, centering, transparency and newline baseline" 
 
     for (&table, 0..) |*entry, i| entry.* = @as(u8, @intCast(i)) +% 10;
 
-    var pixels = [_]u8{99} ** 64;
+    var pixels: [64]u8 = @splat(99);
     try font.drawCentered(&pixels, 8, 8, "A\r\nA", 4, 2, &table);
 
     try std.testing.expectEqualSlices(u8, &.{ 99, 99, 11, 99, 99, 99, 99, 99 }, pixels[0..8]);
@@ -450,11 +450,11 @@ test "clipped glyph path retains its top clipping behavior" {
 
     for (&table, 0..) |*entry, i| entry.* = @intCast(i);
 
-    var pixels = [_]u8{99} ** 16;
+    var pixels: [16]u8 = @splat(99);
     try font.drawCentered(&pixels, 4, 4, "A", 1, 1, &table);
 
     try std.testing.expectEqualSlices(u8, &.{ 5, 99, 99, 99, 7, 99, 99, 99 }, pixels[0..8]);
-    try std.testing.expectEqualSlices(u8, &([_]u8{99} ** 8), pixels[8..16]);
+    try std.testing.expectEqualSlices(u8, &@as([8]u8, @splat(99)), pixels[8..16]);
 
     var negative_advance = data;
     negative_advance[38] = @bitCast(@as(i8, -1));

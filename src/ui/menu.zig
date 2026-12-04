@@ -92,7 +92,7 @@ pub const Menu = struct {
             .background = try pcx.decode(allocator, background.bytes),
             .palette = undefined,
             .fonts = undefined,
-            .labels = .{""} ** items.len,
+            .labels = @splat(""),
         };
 
         errdefer self.background.deinit(allocator);
@@ -425,7 +425,7 @@ fn controlMenu(kind: Kind) Menu {
         .background = undefined,
         .palette = undefined,
         .fonts = undefined,
-        .labels = .{""} ** items.len,
+        .labels = @splat(""),
     };
 }
 
@@ -438,7 +438,7 @@ test "menu overlap uses the documented order and disabled labels cannot be selec
 }
 
 test "hover palette uses 220/228 ramps with the reference timing and truncation" {
-    var original = [_]u32{0} ** 256;
+    var original: [256]u32 = @splat(0);
 
     original[220] = 0x64500a;
     original[228] = 0x00146e;
@@ -563,7 +563,7 @@ test "version label uses archive line reading and absent-file build-date fallbac
 
     try std.testing.expectEqualStrings("Mar 14 1997 16:16:15 -- v. 1.0", unterminated);
 
-    const long_line = [_]u8{'a'} ** 100;
+    const long_line: [100]u8 = @splat('a');
     const truncated = try versionLabel(allocator, &long_line);
     defer allocator.free(truncated);
 

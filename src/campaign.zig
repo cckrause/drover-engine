@@ -34,7 +34,7 @@ pub const StartRequest = extern struct {
     game_type: GameType = .campaign,
     mode: u32 = 0,
     parameter: u32 = 0,
-    filename: [24]u8 = [_]u8{0} ** 24,
+    filename: [24]u8 = @splat(0),
 
     pub fn init(basename: []const u8) !StartRequest {
         if (basename.len + 4 >= 24) return error.CampaignFilenameTooLong;
@@ -286,7 +286,7 @@ pub const Startup = struct {
         self.setScenario(0);
 
         self.server.configuration.options[2] = true;
-        const record: network_message.GameRecord = @bitCast(self.request);
+        const record = std.mem.bytesToValue(network_message.GameRecord, std.mem.asBytes(&self.request));
         try network_server.postGameInfo(&self.router, &record);
         self.engine.game_type = self.request.game_type;
 
@@ -573,7 +573,7 @@ pub const Startup = struct {
         if (!self.router.session_open or self.router.own_client != 1) return error.NetworkHostSessionNotOpen;
 
         self.server_on = true;
-        const record: network_message.GameRecord = @bitCast(self.request);
+        const record = std.mem.bytesToValue(network_message.GameRecord, std.mem.asBytes(&self.request));
 
         try network_server.postGameInfo(&self.router, &record);
         self.setScenario(3);
@@ -919,7 +919,7 @@ pub const Startup = struct {
         self.selected_level = event;
 
         if (self.engine.game_type.isMultiplayer()) {
-            self.engine.mode_mask = @intFromEnum(self.difficulty);
+            self.engine.mode_mask = @backingInt(self.difficulty);
             self.engine.game_860 = 0;
             self.engine.game_864 = 0;
         } else self.bindLevel();
@@ -984,7 +984,7 @@ pub const Startup = struct {
     }
 
     pub fn bindLevel(self: *Startup) void {
-        self.engine.mode_mask = @intFromEnum(self.difficulty);
+        self.engine.mode_mask = @backingInt(self.difficulty);
         self.engine.game_860 = 0;
         self.engine.game_864 = 0;
         self.engine.previous_scenario = self.engine.scenario;
@@ -1402,7 +1402,7 @@ test "main-game launch record layout and difficulty masks" {
         request.mode | @as(u32, @bitCast(request.flags)) | request.parameter | request.reserved,
     );
 
-    try std.testing.expectEqual(@as(u32, 0x800000), @intFromEnum(try Difficulty.fromSelection(2)));
+    try std.testing.expectEqual(@as(u32, 0x800000), @backingInt(try Difficulty.fromSelection(2)));
     try std.testing.expectError(error.InvalidDifficulty, Difficulty.fromSelection(3));
     try std.testing.expectError(
         error.CampaignFilenameTooLong,
@@ -1440,7 +1440,7 @@ test "v1.1.1 host request uses the reference mode table and RCM name" {
     router.reset();
 
     const request = try StartRequest.initHost("DRYGULCH", 6, false);
-    const record: network_message.GameRecord = @bitCast(request);
+    const record = std.mem.bytesToValue(network_message.GameRecord, std.mem.asBytes(&request));
 
     try network_server.postGameInfo(&router, &record);
 

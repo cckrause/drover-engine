@@ -89,7 +89,7 @@ test "inventory selection health use and drops match player/ execution" {
     for (parsed.value.cases, 0..) |case, case_index| {
         const has_drop = blk: {
             for (case.inputs) |entries| for (entries) |entry| {
-                if (entry[0] == @intFromEnum(input.Slot.drop)) break :blk true;
+                if (entry[0] == @backingInt(input.Slot.drop)) break :blk true;
             };
 
             break :blk false;

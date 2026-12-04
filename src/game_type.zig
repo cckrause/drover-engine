@@ -13,10 +13,10 @@ pub const GameType = enum(u32) {
     }
 
     pub fn isSinglePlayer(self: GameType) bool {
-        return @intFromEnum(self) >= 1 and @intFromEnum(self) <= 3;
+        return @backingInt(self) >= 1 and @backingInt(self) <= 3;
     }
 
     pub fn isMultiplayer(self: GameType) bool {
-        return @intFromEnum(self) >= 4 and @intFromEnum(self) <= 6;
+        return @backingInt(self) >= 4 and @backingInt(self) <= 6;
     }
 };

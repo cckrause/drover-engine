@@ -173,7 +173,7 @@ fn payload(data: []const u8, found: ?Entry) ![]const u8 {
 }
 
 test "lookup preserves duplicate order, case and optional resource type" {
-    var data = [_]u8{0} ** 81;
+    var data: [81]u8 = @splat(0);
     @memcpy(data[0..4], "LABN");
 
     std.mem.writeInt(u32, data[4..8], 0x10000, .little);
@@ -200,7 +200,7 @@ test "lookup preserves duplicate order, case and optional resource type" {
 }
 
 test "directory, string and payload extents are validated before lookup" {
-    var data = [_]u8{0} ** 34;
+    var data: [34]u8 = @splat(0);
     @memcpy(data[0..4], "LABN");
 
     std.mem.writeInt(u32, data[8..12], 1, .little);
@@ -232,7 +232,7 @@ test "lookup names are built in a fixed buffer and refused when too long" {
     try std.testing.expectEqualStrings("PDYNAM.3DO", try upperName(&buffer, "pdynam.3do"));
     try std.testing.expectEqualStrings("bang.wav", try printName(&buffer, "{s}.wav", .{"bang"}));
 
-    const long = "x" ** (max_name_len + 1);
+    const long = &@as([max_name_len + 1]u8, @splat('x'));
 
     try std.testing.expectError(error.ResourceNameTooLong, upperName(&buffer, long));
     try std.testing.expectError(error.ResourceNameTooLong, printName(&buffer, "{s}", .{long}));

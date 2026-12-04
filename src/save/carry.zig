@@ -39,7 +39,7 @@ const costume_bytes = 1 + text(255) + 4 + 2 + 4 + 4 + 4 + 4 + 4 + 1 + text(32);
 
 const weapon_bytes = text(63) + text(31) + text(63) + text(31) + 1 + 4 + 4 + 2 + 3 * 2 +
     3 * 2 + 2 + 2 + 2 + 3 * 2 + 3 * 2 + 11 * sound_bytes +
-    3 * @typeInfo(Mode).@"struct".fields.len * 4 + 4 + 4 + 1 + 1 + 4 + 4 + 4 + text(31) +
+    3 * @typeInfo(Mode).@"struct".field_names.len * 4 + 4 + 4 + 1 + 1 + 4 + 4 + 4 + text(31) +
     text(31);
 
 const item_bytes = 4 + 4 + text(31) + text(31) + text(31) + 1 + 1 + text(255) +
@@ -281,12 +281,12 @@ test "the slot holds the longest carry the save reader accepts" {
 }
 
 const longest_native = "Weapon_PistolHandler";
-const longest_sound: sound.Record = .{ .name = "X" ** 13, .registered_at = 0, .zero_tail = true };
+const longest_sound: sound.Record = .{ .name = &@as([13]u8, @splat('X')), .registered_at = 0, .zero_tail = true };
 
 fn longestPlayer() player_save.State {
     return .{
         .character = 'J',
-        .definition = "D" ** 31,
+        .definition = &@as([31]u8, @splat('D')),
         .word_1c = 0,
         .health = 0,
         .energy = 0,
@@ -300,7 +300,7 @@ fn longestPlayer() player_save.State {
         .browse_cursor = 0,
         .browsing = false,
         .inventory = @splat(longestItem()),
-        .name_138 = "M" ** 31,
+        .name_138 = &@as([31]u8, @splat('M')),
     };
 }
 
@@ -308,13 +308,13 @@ fn longestItem() player_save.Inventory {
     return .{
         .allocation_size = 0x250,
         .item_class = 0,
-        .name = "I" ** 31,
-        .ground_item = "G" ** 31,
+        .name = &@as([31]u8, @splat('I')),
+        .ground_item = &@as([31]u8, @splat('G')),
         .native = longest_native,
         .no_show = false,
         .no_drop = false,
-        .wax_resource = "W" ** 255,
-        .instance = .{ .resource = "R" ** 255, .playback = .{}, .native = "B" ** 32 },
+        .wax_resource = &@as([255]u8, @splat('W')),
+        .instance = .{ .resource = &@as([255]u8, @splat('R')), .playback = .{}, .native = &@as([32]u8, @splat('B')) },
         .success_sound = longest_sound,
         .failure_sound = longest_sound,
         .flags = 0,
@@ -327,10 +327,10 @@ fn longestItem() player_save.Inventory {
 
 fn longestWeapon() player_save.Weapon {
     return .{
-        .native_88 = "N" ** 63,
-        .costume_name = "C" ** 31,
-        .native_e8 = "E" ** 63,
-        .scope_item = "S" ** 31,
+        .native_88 = &@as([63]u8, @splat('N')),
+        .costume_name = &@as([31]u8, @splat('C')),
+        .native_e8 = &@as([63]u8, @splat('E')),
+        .scope_item = &@as([31]u8, @splat('S')),
         .has_scope = true,
         .scope_x = 0,
         .scope_y = 0,
@@ -355,7 +355,7 @@ fn longestWeapon() player_save.Weapon {
         .loaded = 0,
         .capacity = 0,
         .multiples = 0,
-        .projectile = "P" ** 31,
-        .ammo = "A" ** 31,
+        .projectile = &@as([31]u8, @splat('P')),
+        .ammo = &@as([31]u8, @splat('A')),
     };
 }

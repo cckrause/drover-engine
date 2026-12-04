@@ -43,7 +43,7 @@ test "Hideout fires and reloads the installed pistol through the production fram
 
     var packet: input.Packet = .{};
     packet.entries[
-        @intFromEnum(
+        @backingInt(
             input.Slot.fire,
         )
     ] = .{ .value = 1, .flags = .{ .absolute = true, .pressed = true } };
@@ -53,7 +53,7 @@ test "Hideout fires and reloads the installed pistol through the production fram
 
     for (0..50) |frame| {
         if (frame == 1) packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.fire,
             )
         ] = .{ .flags = .{ .released = true } };
@@ -95,14 +95,14 @@ test "Hideout fires and reloads the installed pistol through the production fram
     const reserve = session.inventory.slots[ammo].?.count;
 
     packet.entries[
-        @intFromEnum(
+        @backingInt(
             input.Slot.reload,
         )
     ] = .{ .value = 1, .flags = .{ .absolute = true, .pressed = true } };
 
     for (0..60) |frame| {
         if (frame == 1) packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.reload,
             )
         ] = .{ .flags = .{ .released = true } };
@@ -118,7 +118,7 @@ test "Hideout fires and reloads the installed pistol through the production fram
     try std.testing.expectEqual(@as(u32, 1), session.weapon_state.shot_count);
 
     packet.entries[
-        @intFromEnum(
+        @backingInt(
             input.Slot.weapon,
         )
     ] = .{ .value = 3, .flags = .{ .absolute = true, .pressed = true } };
@@ -143,7 +143,7 @@ test "Hideout fires and reloads the installed pistol through the production fram
 
     _ = try session.inventory.acquire(definition, 1);
     packet.entries[
-        @intFromEnum(
+        @backingInt(
             input.Slot.weapon,
         )
     ] = .{ .value = 3, .flags = .{ .absolute = true, .pressed = true } };
@@ -155,14 +155,14 @@ test "Hideout fires and reloads the installed pistol through the production fram
     try std.testing.expect(session.player.scope_active);
     try std.testing.expectEqual(@as(i32, 106), session.scope_view.width);
 
-    packet.entries[@intFromEnum(input.Slot.weapon)].value = 0;
+    packet.entries[@backingInt(input.Slot.weapon)].value = 0;
     try session.advance(&packet, 16);
     _ = try session.render(pixels, session.animation_time);
 
     try std.testing.expectEqual(@as(usize, 0), session.weapon_state.bound_slot);
     try std.testing.expect(!session.weapon_state.scope);
 
-    packet.entries[@intFromEnum(input.Slot.weapon)].value = 3;
+    packet.entries[@backingInt(input.Slot.weapon)].value = 3;
     try session.advance(&packet, 16);
     _ = try session.render(pixels, session.animation_time);
 

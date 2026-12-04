@@ -91,7 +91,7 @@ const Capture = struct {
         try self.shots.append(
             self.allocator,
             .{
-                @intFromEnum(shot.kind),
+                @backingInt(shot.kind),
                 @intFromBool(shot.impact_effect),
                 @bitCast(shot.damage),
                 @bitCast(shot.mass),
@@ -155,7 +155,7 @@ const PacketCapture = struct {
         try self.shots.append(
             self.allocator,
             .{
-                @intFromEnum(shot.kind),
+                @backingInt(shot.kind),
                 @intFromBool(shot.impact_effect),
                 @bitCast(shot.damage),
                 @bitCast(shot.mass),

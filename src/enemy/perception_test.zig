@@ -138,15 +138,13 @@ test "enemy FOV, sampled actor rays and navigation points match the reference" {
     var geometry: level.Level = undefined;
     geometry.sectors = &sectors;
 
-    var states = [_]scene.SectorState{
-        .{
-            .flags = .{},
-            .runtime_flags = .{},
-            .floor_slope = null,
-            .ceiling_slope = null,
-            .walls = &.{},
-        },
-    } ** 2;
+    var states: [2]scene.SectorState = @splat(.{
+        .flags = .{},
+        .runtime_flags = .{},
+        .floor_slope = null,
+        .ceiling_slope = null,
+        .walls = &.{},
+    });
 
     var state: scene.Scene = undefined;
 

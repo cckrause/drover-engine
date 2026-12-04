@@ -152,9 +152,9 @@ pub const Config = struct {
         }
 
         if (try item.stringValue("WEAPON")) |name| {
-            inline for (std.meta.fields(Weapon)) |field| {
-                if (std.ascii.eqlIgnoreCase(name, field.name)) {
-                    self.weapon = @enumFromInt(field.value);
+            inline for (comptime std.meta.tags(Weapon)) |weapon| {
+                if (std.ascii.eqlIgnoreCase(name, @tagName(weapon))) {
+                    self.weapon = weapon;
                     self.hitscan = self.weapon != .fist;
                 }
             }
