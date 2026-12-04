@@ -183,16 +183,7 @@ test "weapon metadata rejects invalid floating point conversions" {
             "../assets/item.zig",
         ).Field{.{ .name = name, .value = .{ .float = std.math.nan(f32) } }};
 
-        var item: Item = .{
-            .arena = std.heap.ArenaAllocator.init(std.testing.allocator),
-            .name = "",
-            .function = "",
-            .animation = "",
-            .fields = &entries,
-            .ignored_directives = &.{},
-        };
-
-        defer item.arena.deinit();
+        const item: Item = .{ .fields = &entries };
 
         try std.testing.expectError(
             error.InvalidWeaponFloat,

@@ -205,7 +205,7 @@ fn verifyVerticalFixture(
         try runtime.reserveLists();
         defer runtime.deinit();
 
-        runtime.elevators = try runtime.arena.allocator().dupe(inf.Elevator, &.{.{
+        runtime.elevators = try runtime.arena.?.allocator().dupe(inf.Elevator, &.{.{
             .sector = case.primary,
             .kind = @enumFromInt(case.kind),
             .speed = 0,
@@ -214,7 +214,7 @@ fn verifyVerticalFixture(
         }});
 
         for (case.slaves) |slave| try runtime.elevators[0].slaves.append(
-            runtime.arena.allocator(),
+            runtime.arena.?.allocator(),
             .{ .sector = slave },
         );
 
@@ -409,7 +409,7 @@ test "plane speed reads live heights and newest matching receiver" {
         try runtime.reserveLists();
         defer runtime.deinit();
 
-        const mem = runtime.arena.allocator();
+        const mem = runtime.arena.?.allocator();
         runtime.elevators = try mem.alloc(inf.Elevator, case.classes.len);
 
         for (runtime.elevators, case.classes) |*elevator, definition| {

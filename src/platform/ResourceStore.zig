@@ -10,6 +10,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 
+const item_module = @import("../assets/item.zig");
 const lab = @import("../assets/lab.zig");
 const Block = @import("../memory/Block.zig");
 const Scratch = @import("../memory/Scratch.zig");
@@ -26,6 +27,12 @@ level_records: usize = 0,
 run_memory: ?std.mem.Allocator,
 /// The open level's memory, from `beginLevel` until `endLevel`.
 level_memory: ?std.mem.Allocator = null,
+/// Where the open level's item records go, made on the first item asked for.
+level_item_memory: ?std.mem.Allocator = null,
+level_items: ?item_module.Store = null,
+/// Items asked for with no level open, by tests and tools, kept for the run
+/// in its memory. The game only reads items while a level is open.
+run_items: ?item_module.Store = null,
 scratch: *Scratch,
 borrows: [max_borrows]Span = undefined,
 borrow_count: usize = 0,
@@ -196,14 +203,37 @@ pub fn archive(self: *ResourceStore, slot: Slot) Archive {
     return .{ .store = self, .slot = slot };
 }
 
-/// Starts keeping the level's entries in `level_memory`, which must outlive
-/// `endLevel`. Only one level is open at a time: the previous level must
-/// have ended before the next one loads.
-pub fn beginLevel(self: *ResourceStore, level_memory: std.mem.Allocator) !void {
+pub const LevelMemory = struct {
+    entries: std.mem.Allocator,
+    /// The item store and every record parsed for the level.
+    items: std.mem.Allocator,
+};
+
+/// Starts keeping the level's entries and item records in `memory`, which
+/// must outlive `endLevel`. Only one level is open at a time: the previous
+/// level must have ended before the next one loads.
+pub fn beginLevel(self: *ResourceStore, memory: LevelMemory) !void {
     if (self.level_memory != null) return error.LevelResourcesAlreadyOpen;
 
     std.debug.assert(self.level_records == 0);
-    self.level_memory = level_memory;
+    std.debug.assert(self.level_items == null);
+    self.level_memory = memory.entries;
+    self.level_item_memory = memory.items;
+}
+
+/// The directory entry of each file kept for the open level, in `buffer`.
+pub fn levelEntries(self: *const ResourceStore, buffer: []lab.Entry) ![]const lab.Entry {
+    const records = self.records[self.records.len - self.level_records ..];
+    if (records.len > buffer.len) return error.LevelEntryBufferTooSmall;
+
+    for (records, buffer[0..records.len]) |record, *entry| {
+        const owner = &self.mounts[@intFromEnum(record.slot)];
+        if (owner.generation != record.generation) return error.StaleLevelRecord;
+
+        entry.* = try owner.directory.entry(record.index);
+    }
+
+    return buffer[0..records.len];
 }
 
 /// Forgets everything the level kept; its bytes go with the level's memory.
@@ -222,6 +252,23 @@ pub fn endLevel(self: *ResourceStore) void {
 
     self.level_records = 0;
     self.level_memory = null;
+    self.level_item_memory = null;
+    self.level_items = null;
+}
+
+/// The item records of the open level, or of the run when no level is open.
+fn items(self: *ResourceStore) !*item_module.Store {
+    if (self.level_item_memory) |memory| {
+        if (self.level_items == null) self.level_items = try item_module.Store.init(memory);
+
+        return &self.level_items.?;
+    }
+
+    if (self.run_items == null) self.run_items = try item_module.Store.init(
+        self.run_memory orelse return error.ItemReadWithNoLevelOpen,
+    );
+
+    return &self.run_items.?;
 }
 
 pub fn levelOpen(self: *const ResourceStore) bool {
@@ -485,6 +532,25 @@ pub const Archive = struct {
         return @call(.auto, parseFn, args ++ .{raw.bytes});
     }
 
+    /// The parsed item file `name`, or null when this archive and its
+    /// patches lack it. Each file is parsed once per level; the record lasts
+    /// until the level ends. Within one install a name always means the
+    /// same file, so a record parsed for another archive is the same one.
+    pub fn item(self: Archive, name: []const u8, resource_type: u32) !?*const item_module.Item {
+        if (!try self.contains(name, resource_type)) return null;
+
+        const records = try self.store.items();
+        if (records.get(name)) |record| return record;
+
+        const raw = try self.borrow(name, resource_type);
+        defer raw.release();
+
+        return records.add(name, raw.bytes) catch |err| {
+            std.log.err("cannot parse item file {s}: {s}", .{ name, @errorName(err) });
+            return err;
+        };
+    }
+
     pub fn contains(self: Archive, name: []const u8, resource_type: u32) !bool {
         return try self.store.search(self.slot, name, resource_type) != null;
     }
@@ -734,10 +800,10 @@ test "level entries last until the level ends and a full store is refused" {
     const system = store.archive(.system_1);
 
     try std.testing.expectError(error.NoLevelResourcesOpen, system.keep("a.txt", 0, .level));
-    try store.beginLevel(t.level.allocator());
+    try store.beginLevel(.{ .entries = t.level.allocator(), .items = t.level.allocator() });
     try std.testing.expectError(
         error.LevelResourcesAlreadyOpen,
-        store.beginLevel(t.level.allocator()),
+        store.beginLevel(.{ .entries = t.level.allocator(), .items = t.level.allocator() }),
     );
 
     const kept = try system.keep("a.txt", 0, .level);

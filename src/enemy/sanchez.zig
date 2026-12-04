@@ -5,6 +5,7 @@
 //! creation.
 
 const std = @import("std");
+const item_files = @import("../render/item_files.zig");
 const Difficulty = @import("../difficulty.zig").Difficulty;
 const bits = @import("../util/bits.zig");
 
@@ -34,10 +35,7 @@ pub fn placements(
         const sector = geometry.sectorIndex(object.sector_id) orelse continue;
         const path = try std.fmt.allocPrint(a, "{s}.ITM", .{std.fs.path.stem(object.name)});
         defer a.free(path);
-        var item = for (archives) |archive| {
-            if (try archive.contains(path, 0)) break try archive.parsed(path, 0, Item.parse, .{a});
-        } else continue;
-        defer item.deinit();
+        const item = try item_files.find(archives, path, 0) orelse continue;
 
         if (!std.mem.eql(
             u8,

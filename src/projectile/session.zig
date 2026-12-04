@@ -120,15 +120,14 @@ pub fn configuration(session: anytype, name: []const u8) !*const runtime.Config 
     const path = try runtime.configNameInto(&path_buffer, name);
     if (session.projectile_configs.get(path)) |existing| return existing;
 
-    var item = try Item.parse(a, try factory.resource(session, path));
-    defer item.deinit();
+    const item = try factory.itemFile(session, path) orelse return error.ResourceNotFound;
     const config = try a.create(runtime.Config);
 
-    config.* = try runtime.Config.load(a, &item, name);
+    config.* = try runtime.Config.load(a, item, name);
 
     try @import(
         "../audio/registration.zig",
-    ).projectileTemplate(&session.sound_ledger, a, &item, name, session.animation_time);
+    ).projectileTemplate(&session.sound_ledger, a, item, name, session.animation_time);
 
     try session.projectile_configs.put(config.name, config);
 
@@ -219,10 +218,9 @@ pub fn ensureMap(session: anytype, source: usize) !void {
         .{std.fs.path.stem(session.objects.entries[source].name)},
     );
 
-    var item = try Item.parse(session.arena.allocator(), try factory.resource(session, path));
-    defer item.deinit();
+    const item = try factory.itemFile(session, path) orelse return error.ResourceNotFound;
 
-    try initializeMap(session, source, &item);
+    try initializeMap(session, source, item);
 }
 
 pub fn initializeMap(session: anytype, source: usize, item: *const Item) !void {
@@ -655,21 +653,14 @@ pub fn enemyThrow(
         var mode = try @import(
             "../enemy/config.zig",
         ).loadWeapon(
-            session.arena.allocator(),
             &.{ session.object_archive, session.weapon_archive, session.system_archive },
             .pistol,
         );
 
         const path = if (kind == .knife) "BGKNIFE.ITM" else "BGDYNAM.ITM";
-        const bytes = factory.resource(session, path) catch |err| switch (err) {
-            error.ResourceNotFound => null,
-            else => return err,
-        };
 
-        if (bytes) |data| {
-            var item = try Item.parse(session.arena.allocator(), data);
-            defer item.deinit();
-            mode = (try weapon.Config.load(session.arena.allocator(), &item)).modes[0];
+        if (try factory.itemFile(session, path)) |item| {
+            mode = (try weapon.Config.load(session.arena.allocator(), item)).modes[0];
         }
 
         const descriptor: runtime.Descriptor = .{

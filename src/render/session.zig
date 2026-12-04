@@ -11,6 +11,7 @@ const std = @import("std");
 const MessageCode = @import("../message_code.zig").MessageCode;
 const GameType = @import("../game_type.zig").GameType;
 const item = @import("../assets/item.zig");
+const item_files = @import("item_files.zig");
 const lab = @import("../assets/lab.zig");
 const level_module = @import("../assets/level.zig");
 const model_asset = @import("../assets/model.zig");
@@ -239,8 +240,6 @@ pub const Session = struct {
     actor_links: actor_links.Links,
     loaded_actor_sectors: []bool,
     costumes: std.StringHashMap(*nwx.Costume),
-    /// Map objects' item files, parsed once per level.
-    item_definitions: std.StringHashMap(item.Item),
     models: std.StringHashMap(*model_asset.Model),
     difficulty: campaign.Difficulty,
     /// Objects that take part in this game have one of these.
@@ -421,14 +420,12 @@ pub const Session = struct {
         errdefer result.arena.?.deinit();
 
         const a = result.arena.?.allocator();
-        result.pending_sound_ledgers = try a.alloc(
-            sound_registration.Ledger,
-            self.inherited_sound_ledgers.len + 1,
-        );
+        const sources = try a.alloc(sound_registration.Ledger, self.inherited_sound_ledgers.len + 1);
 
-        for (self.inherited_sound_ledgers, result.pending_sound_ledgers[0..self.inherited_sound_ledgers.len]) |*inherited, *pending| pending.* = try inherited.clone(a);
+        @memcpy(sources[0..self.inherited_sound_ledgers.len], self.inherited_sound_ledgers);
+        sources[sources.len - 1] = self.sound_ledger;
 
-        result.pending_sound_ledgers[self.inherited_sound_ledgers.len] = try self.sound_ledger.clone(a);
+        result.pending_sound_ledgers = try sound_registration.carry(a, sources);
 
         return result;
     }
@@ -473,10 +470,9 @@ pub const Session = struct {
             if (try archive.contains(definition, 0)) break archive;
         } else return error.MissingInventoryConfiguration;
 
-        var cid = try cid_archive.parsed(definition, 0, item.Item.parse, .{self.arena.allocator()});
-        defer cid.deinit();
+        const cid = try item_files.get(&.{cid_archive}, definition, 0);
 
-        try self.inventory.startItems(self.arena.allocator(), &archives, &cid);
+        try self.inventory.startItems(self.arena.allocator(), &archives, cid);
     }
 
     /// Opens the level again from its start. This session is closed on every
@@ -1797,17 +1793,16 @@ pub const Session = struct {
         try self.inventory.releaseAllSounds();
 
         const a = self.arena.allocator();
-        const definition = try self.object_archive.parsed(
+        const definition = try item_files.get(
+            &.{self.object_archive},
             self.startup.player_definition,
             0x4954454d,
-            item.Item.parse,
-            .{a},
         );
 
         try self.inventory.startItems(
             a,
             &.{ self.object_archive, self.weapon_archive, self.system_archive },
-            &definition,
+            definition,
         );
 
         self.startup.revived();
@@ -1847,18 +1842,17 @@ pub const Session = struct {
 
         const a = self.arena.allocator();
         const spawn = try level_module.Spawn.fromStart(&self.level, record);
-        const definition = try self.object_archive.parsed(
+        const definition = try item_files.get(
+            &.{self.object_archive},
             self.startup.player_definition,
             0x4954454d,
-            item.Item.parse,
-            .{a},
         );
 
         const physics = try self.system_archive.parsed("AIR.PHY", 0, movement.Physics.parse, .{});
         const previous = self.player;
 
         self.spawn = spawn;
-        self.player = try movement.Player.init(&definition, physics, spawn);
+        self.player = try movement.Player.init(definition, physics, spawn);
         self.player.stride_side = previous.stride_side;
         self.player.auto_pitch = previous.auto_pitch;
         self.player.water_physics = previous.water_physics;
@@ -1895,7 +1889,7 @@ pub const Session = struct {
         try self.inventory.startItems(
             a,
             &.{ self.object_archive, self.weapon_archive, self.system_archive },
-            &definition,
+            definition,
         );
 
         self.player.flags = self.inventory.player_flags;
@@ -2079,22 +2073,6 @@ pub const Session = struct {
         return self.loadActors(visited_sectors, false);
     }
 
-    /// Saving asks for every object not loaded yet, so parsing again each
-    /// time would keep adding to the level's storage.
-    fn itemDefinition(self: *Session, name: []const u8, bytes: []const u8) !item.Item {
-        if (self.item_definitions.get(name)) |value| return value;
-
-        const a = self.arena.allocator();
-        const parsed = item.Item.parse(a, bytes) catch |err| {
-            std.log.err("cannot parse object definition {s}: {s}", .{ name, @errorName(err) });
-            return err;
-        };
-
-        try self.item_definitions.put(try a.dupe(u8, name), parsed);
-
-        return parsed;
-    }
-
     pub fn loadActors(self: *Session, visited_sectors: []const bool, all_enemies: bool) !bool {
         if (visited_sectors.len != self.level.sectors.len or visited_sectors.len > world.max_level_sectors) return error.InvalidActorSectorSet;
 
@@ -2151,13 +2129,9 @@ pub const Session = struct {
                 .{std.fs.path.stem(object.name)},
             );
 
-            const definition_bytes = try self.objectResource(self.system_archive, name);
+            const definition_ptr = try self.objectItem(name);
 
-            if (!sector_requested and definition_bytes == null) continue;
-
-            const definition = if (definition_bytes) |bytes| try self.itemDefinition(name, bytes) else null;
-
-            const definition_ptr = if (definition) |*value| value else null;
+            if (!sector_requested and definition_ptr == null) continue;
 
             if (definition_ptr) |value| if (std.mem.eql(u8, value.function, "Gen_New")) {
                 try self.generators.append(
@@ -2230,16 +2204,17 @@ pub const Session = struct {
                 const animation = if (definition_ptr) |value| value.animation else try std.fmt.allocPrint(a, "{s}.3DO", .{std.fs.path.stem(object.name)});
                 const key = try std.ascii.allocUpperString(a, animation);
                 const model = self.models.get(key) orelse blk: {
-                    const bytes = try self.objectResource(self.system_archive, animation) orelse {
+                    const raw = try self.borrowObjectResource(animation) orelse {
                         if (definition_ptr == null) continue;
                         return error.ResourceNotFound;
                     };
 
+                    defer raw.release();
                     const loaded = try a.create(model_asset.Model);
 
-                    loaded.* = try model_asset.Model.parse(
+                    loaded.* = try model_asset.Model.parseKept(
                         a,
-                        bytes,
+                        raw.bytes,
                         &.{ self.object_archive, self.texture_archive, self.system_archive },
                     );
 
@@ -2292,8 +2267,8 @@ pub const Session = struct {
             var key_buffer: lab.NameBuffer = undefined;
             const key = try lab.upperName(&key_buffer, animation);
             const costume = self.costumes.get(key) orelse blk: {
-                const bytes = try self.objectResource(self.system_archive, animation) orelse {
-                    if (definition == null) {
+                const raw = try self.borrowObjectResource(animation) orelse {
+                    if (definition_ptr == null) {
                         std.log.warn(
                             "object {s} has neither an item definition nor {s}; no actor is created",
                             .{ object.name, animation },
@@ -2306,9 +2281,10 @@ pub const Session = struct {
                     return error.ResourceNotFound;
                 };
 
+                defer raw.release();
                 const loaded = try a.create(nwx.Costume);
 
-                loaded.* = try nwx.Costume.parse(a, bytes);
+                loaded.* = try nwx.Costume.parse(a, raw.bytes);
                 try self.costumes.put(try a.dupe(u8, key), loaded);
                 break :blk loaded;
             };
@@ -2754,8 +2730,13 @@ pub const Session = struct {
         self.server = &startup.server;
         self.database = &startup.database;
 
-        try system.store.beginLevel(self.arena.allocatorFor("archive entries"));
+        try system.store.beginLevel(.{
+            .entries = self.arena.allocatorFor("archive entries"),
+            .items = self.arena.allocatorFor("item files"),
+        });
         errdefer system.store.endLevel();
+
+        self.system_archive = system;
 
         self.resources = system.store;
         self.game_type = startup.engine.game_type;
@@ -2812,10 +2793,17 @@ pub const Session = struct {
         const object_path = try std.fmt.allocPrint(a, "{s}.obb", .{request.name});
         const inf_path = try std.fmt.allocPrint(a, "{s}.inf", .{request.name});
 
-        self.level = try level_module.Level.parse(
-            a,
-            try preferredGeometryResource(a, geometry, level_path, "lvt"),
-        );
+        {
+            const file = try borrowGeometryResource(a, geometry, level_path, "lvt");
+            defer file.release();
+            const work = self.scratch.borrow();
+            defer work.end();
+
+            self.level = try level_module.Level.parseKept(
+                .{ .work = work.memory(), .kept = self.arena.allocatorFor("geometry") },
+                file.bytes,
+            );
+        }
 
         try world.Workspace.checkLevel(&self.level);
 
@@ -2837,13 +2825,19 @@ pub const Session = struct {
         }
 
         const loads_objects = self.game_type != .joined;
-        self.objects = if (loads_objects)
-            try level_module.Objects.parse(
-                a,
-                try preferredGeometryResource(a, geometry, object_path, "obt"),
-            )
-        else
-            .{ .arena = std.heap.ArenaAllocator.init(a), .name = "", .entries = &.{} };
+        self.objects = .{ .name = "", .entries = &.{} };
+
+        if (loads_objects) {
+            const file = try borrowGeometryResource(a, geometry, object_path, "obt");
+            defer file.release();
+            const work = self.scratch.borrow();
+            defer work.end();
+
+            self.objects = try level_module.Objects.parseKept(
+                .{ .work = work.memory(), .kept = self.arena.allocatorFor("placed objects") },
+                file.bytes,
+            );
+        }
 
         const network = self.game_type.isNetwork();
 
@@ -2864,7 +2858,11 @@ pub const Session = struct {
         };
 
         self.angles = camera.Angles.init();
-        self.scene = try scene_module.Scene.init(a, &self.level, &self.angles);
+        self.scene = try scene_module.Scene.initKept(
+            self.arena.allocatorFor("geometry"),
+            &self.level,
+            &self.angles,
+        );
         self.difficulty = startup.difficulty;
 
         try self.openNetworkLists(startup);
@@ -2907,10 +2905,8 @@ pub const Session = struct {
 
             const name = try std.fmt.allocPrint(a, "{s}.ITM", .{std.fs.path.stem(object.name)});
 
-            if (try self.objectResource(system, name)) |bytes| {
-                var definition = try item.Item.parse(a, bytes);
-                defer definition.deinit();
-                map_kinds[source] = object_numbers.Kind.of(&definition);
+            if (try self.objectItem(name)) |definition| {
+                map_kinds[source] = object_numbers.Kind.of(definition);
             } else {
                 const resource = try std.fmt.allocPrint(
                     a,
@@ -2921,7 +2917,7 @@ pub const Session = struct {
                     },
                 );
 
-                if (try self.objectResource(system, resource) == null) continue;
+                if (!try self.hasObjectResource(resource)) continue;
 
                 _ = self.allocateObjectId();
                 map_kinds[source] = .actor;
@@ -2930,8 +2926,14 @@ pub const Session = struct {
             self.map_actor_ids[source] = self.allocateActorId();
         };
 
-        const geometry_classes = try inf_module.Runtime.prepareGeometry(
-            a,
+        // The script is read in scratch and only what play uses is kept; the
+        // scratch memory goes when the scratch is given back.
+        const script_work = self.scratch.take();
+        defer self.scratch.give();
+        const script_memory = self.arena.allocatorFor("level script");
+        const geometry_classes = try inf_module.Runtime.prepareGeometryKept(
+            script_work,
+            script_memory,
             &self.level,
             &self.contact_state.random,
             &self.scene,
@@ -2949,15 +2951,13 @@ pub const Session = struct {
 
             const sector = self.level.sectorIndex(object.sector_id) orelse continue;
             const name = try std.fmt.allocPrint(a, "{s}.ITM", .{std.fs.path.stem(object.name)});
-            const bytes = try self.objectResource(system, name) orelse continue;
-            var definition = try item.Item.parse(a, bytes);
-            defer definition.deinit();
+            const definition = try self.objectItem(name) orelse continue;
 
             if (!std.mem.eql(u8, definition.function, "Gen_New")) continue;
 
             try self.generators.append(
                 a,
-                &definition,
+                definition,
                 object,
                 sector,
                 now,
@@ -2981,17 +2981,16 @@ pub const Session = struct {
             now,
         );
 
-        const definition = try self.object_archive.parsed(
+        const definition = try item_files.get(
+            &.{self.object_archive},
             startup.player_definition,
             0x4954454d,
-            item.Item.parse,
-            .{a},
         );
 
         const physics = try system.parsed("AIR.PHY", 0, movement.Physics.parse, .{});
 
-        self.player = try movement.Player.init(&definition, physics, self.spawn);
-        self.player_choreographies = player_choreography.Table.fromItem(&definition);
+        self.player = try movement.Player.init(definition, physics, self.spawn);
+        self.player_choreographies = player_choreography.Table.fromItem(definition);
         self.player_actor = .{
             .logic_id = if (restoring) 0 else self.allocateActorId(),
             .sector = self.player.sector,
@@ -3023,19 +3022,19 @@ pub const Session = struct {
             0,
             movement.Physics.parse,
             .{},
-        )).withWaterItem(&definition);
+        )).withWaterItem(definition);
 
-        self.player_audio_config = try player_audio.Config.fromItem(&definition);
+        self.player_audio_config = try player_audio.Config.fromItem(definition);
         self.player_audio_state = persistent.player_audio;
         self.rail_audio_state = .{};
-        self.player_damage_config = try player_damage.Config.fromItem(&definition);
-        self.lamp_config = try player_lamp.Config.fromItem(&definition);
+        self.player_damage_config = try player_damage.Config.fromItem(definition);
+        self.lamp_config = try player_lamp.Config.fromItem(definition);
         self.lamp_state = .{
             .fuel_elapsed = persistent.lamp_fuel_elapsed,
             .flicker_time = persistent.lamp_flicker_time,
         };
 
-        self.shot_damage_config = try shot_damage.Config.fromItem(&definition);
+        self.shot_damage_config = try shot_damage.Config.fromItem(definition);
         self.damage_flash = .{ .last_ms = persistent.damage_last_ms };
         self.pending_player_death = null;
         self.inventory = if (restoring) .{
@@ -3046,7 +3045,7 @@ pub const Session = struct {
         }) else try inventory_module.Inventory.initAt(
             a,
             &.{ self.object_archive, self.weapon_archive, system },
-            &definition,
+            definition,
             now,
         );
 
@@ -3056,33 +3055,21 @@ pub const Session = struct {
         );
 
         const level_item_path = try std.fmt.allocPrint(a, "{s}.ITM", .{self.level_name});
-        const level_item_bytes: ?[]const u8 = for ([_]Archive{
+        const level_definition = try item_files.find(&.{
             self.object_archive,
             self.weapon_archive,
             self.geometry_archive,
             system,
-        }) |archive| {
-            break archive.keepForLevel(level_item_path, 0) catch |err| switch (err) {
-                error.ResourceNotFound => continue,
-                else => return err,
-            };
-        } else null;
+        }, level_item_path, 0);
 
-        var level_definition = if (level_item_bytes) |bytes| try item.Item.parse(
-            a,
-            bytes,
-        ) else null;
-
-        defer if (level_definition) |*value| value.deinit();
-
-        if (level_definition) |*value| self.player_bind_flags = campaign.inventoryLevelFlags(
+        if (level_definition) |value| self.player_bind_flags = campaign.inventoryLevelFlags(
             @bitCast(value.intValue("FLAGS") orelse 0),
         );
 
         try self.inventory.configureDefaultSound(
             a,
             &.{ self.object_archive, self.weapon_archive, system },
-            if (level_definition) |*value| value else null,
+            level_definition,
         );
 
         if (self.inventory.default_sound) |name| if (name.len >= 128) return error.InvalidDefaultPickupSound;
@@ -3100,7 +3087,7 @@ pub const Session = struct {
             try self.inventory.startItems(
                 a,
                 &.{ self.object_archive, self.weapon_archive, system },
-                &definition,
+                definition,
             );
         }
 
@@ -3255,7 +3242,6 @@ pub const Session = struct {
         @memset(self.loaded_actor_sectors, false);
 
         self.costumes = std.StringHashMap(*nwx.Costume).init(a);
-        self.item_definitions = std.StringHashMap(item.Item).init(a);
         self.models = std.StringHashMap(*model_asset.Model).init(a);
         self.projectile_configs = std.StringHashMap(*const projectile.Config).init(a);
         self.started_at = now;
@@ -3264,6 +3250,7 @@ pub const Session = struct {
 
         if (!restoring and !loads_objects) {
             self.inf = try inf_module.Runtime.fromGeometry(now, geometry_classes);
+            _ = try self.inf.keep(script_memory);
             self.inf.router = self.router;
             self.inf.marks = self.networkMarks();
 
@@ -3278,12 +3265,13 @@ pub const Session = struct {
 
             try sound_registration.initial(
                 self,
-                &definition,
+                definition,
                 now,
                 if (carry) |previous| previous.retained_audio else null,
             );
         } else if (restoring) {
             self.inf = try inf_module.Runtime.fromGeometry(now, geometry_classes);
+            _ = try self.inf.keep(script_memory);
             self.inf.router = self.router;
             self.inf.marks = self.networkMarks();
 
@@ -3316,10 +3304,13 @@ pub const Session = struct {
                 .reshaped = null,
             };
 
+            const script = try geometry.borrow(inf_path, 0x494e4646);
+            defer script.release();
+
             self.inf = try inf_module.Runtime.loadPreparedWithWorld(
                 a,
                 &self.level,
-                try geometry.keepForLevel(inf_path, 0x494e4646),
+                script.bytes,
                 &self.scene,
                 &self.angles,
                 now,
@@ -3333,6 +3324,7 @@ pub const Session = struct {
                     ) & 0x7fffffff == 0) 1 else self.frame_seconds,
                 },
             );
+            _ = try self.inf.keep(script_memory);
 
             self.inf.router = self.router;
             self.inf.marks = self.networkMarks();
@@ -3350,7 +3342,7 @@ pub const Session = struct {
 
             try sound_registration.initial(
                 self,
-                &definition,
+                definition,
                 now,
                 if (carry) |previous| previous.retained_audio else null,
             );
@@ -3375,15 +3367,15 @@ pub const Session = struct {
         return self;
     }
 
-    fn preferredGeometryResource(
+    /// Borrows the binary level or object file, or its text form.
+    fn borrowGeometryResource(
         a: std.mem.Allocator,
         archive: Archive,
         binary: []const u8,
         text_extension: []const u8,
-    ) ![]const u8 {
-        // The level and object parsers keep names that point into these bytes.
-        return archive.keepForLevel(binary, 0) catch |err| switch (err) {
-            error.ResourceNotFound => archive.keepForLevel(
+    ) !ResourceStore.Borrowed {
+        return archive.borrow(binary, 0) catch |err| switch (err) {
+            error.ResourceNotFound => archive.borrow(
                 try std.fmt.allocPrint(a, "{s}.{s}", .{ std.fs.path.stem(binary), text_extension }),
                 0,
             ),
@@ -4240,14 +4232,23 @@ pub const Session = struct {
         try enemy_session.preload(self, allocator);
     }
 
-    fn objectResource(self: *const Session, system: Archive, name: []const u8) !?[]const u8 {
-        return self.object_archive.keepForLevel(name, 0) catch |err| switch (err) {
-            error.ResourceNotFound => system.keepForLevel(name, 0) catch |second| switch (second) {
-                error.ResourceNotFound => null,
-                else => return second,
-            },
-            else => return err,
-        };
+    /// Borrows a placed object's file, from the object archive or the system
+    /// one, until it is parsed.
+    fn borrowObjectResource(self: *const Session, name: []const u8) !?ResourceStore.Borrowed {
+        for ([_]Archive{ self.object_archive, self.system_archive }) |archive| {
+            if (try archive.contains(name, 0)) return try archive.borrow(name, 0);
+        }
+
+        return null;
+    }
+
+    /// A placed object's item file, from the object archive or the system one.
+    fn objectItem(self: *Session, name: []const u8) !?*const item.Item {
+        return item_files.find(&.{ self.object_archive, self.system_archive }, name, 0);
+    }
+
+    fn hasObjectResource(self: *const Session, name: []const u8) !bool {
+        return try self.object_archive.contains(name, 0) or try self.system_archive.contains(name, 0);
     }
 };
 
@@ -4607,7 +4608,7 @@ test "mission restart restores the current level with retained globals and const
 
     for (fresh.inf.elevators) |elevator| if (elevator.automatic_door) {
         try std.testing.expect(door < sounds.len);
-        try std.testing.expect(std.ascii.eqlIgnoreCase(sounds[door], elevator.sounds[0].?));
+        try std.testing.expect(std.ascii.eqlIgnoreCase(sounds[door], fresh.inf.soundName(elevator.sounds[0].?)));
         door += 1;
     };
 

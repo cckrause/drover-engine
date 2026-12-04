@@ -33,50 +33,73 @@ pub const Instruction = union(enum) {
 
 pub const Animation = struct {
     instructions: []Instruction,
+    /// The texture and sound names the instructions hold, in one piece, so
+    /// the file can go once it is parsed.
+    names: []u8 = &.{},
 
     pub fn parse(allocator: std.mem.Allocator, source: []const u8) !Animation {
         var lines = Lines{ .source = source };
-        const header = try lines.next() orelse return error.MissingAtxHeader;
-        var scan = Scan{ .source = header };
-        if (!scan.literal("ATX")) return error.InvalidAtxHeader;
-
-        const major = scan.integer() orelse return error.InvalidAtxHeader;
-        if (!scan.literal(".")) return error.InvalidAtxHeader;
-
-        const minor = scan.integer() orelse return error.InvalidAtxHeader;
-        if (major != 1 or minor != 0) return error.UnsupportedAtxVersion;
-
-        const declaration = try lines.next() orelse return error.MissingAtxInstructions;
-
-        scan = .{ .source = declaration };
-        if (!scan.literal("INST")) return error.InvalidAtxInstructions;
-
-        const declared = scan.integer() orelse return error.InvalidAtxInstructions;
-        if (declared <= 0 or declared >= 32767) return error.InvalidAtxInstructions;
-
-        var result: std.ArrayList(Instruction) = .empty;
-        errdefer result.deinit(allocator);
+        const declared = try parseHeader(&lines);
+        const size = try measure(lines, declared);
+        const instructions = try allocator.alloc(Instruction, size.count);
+        errdefer allocator.free(instructions);
+        const names = try allocator.alloc(u8, size.name_bytes);
+        errdefer allocator.free(names);
+        var name_end: usize = 0;
+        var count: usize = 0;
         var remaining_textures = declared;
 
         while (try lines.next()) |line| {
-            const instruction = if (remaining_textures != 0) parseInstruction(line) else null;
-
-            if (instruction == null) {
+            var instruction = (if (remaining_textures != 0) parseInstruction(line) else null) orelse {
                 std.log.debug("atx_LoadAtxFile: Unknown directive in atx file: <{s}>", .{line});
                 continue;
+            };
+
+            if (instruction == .texture) remaining_textures -= 1;
+
+            switch (instruction) {
+                .texture => |*name| name.* = copyName(names, &name_end, name.*),
+                .start_sound => |*sound| sound.name = copyName(names, &name_end, sound.name),
+                else => {},
             }
 
-            if (result.items.len >= @as(usize, @intCast(declared)) + 1)
-                return error.AtXInstructionCountOverflow;
-
-            if (instruction.? == .texture) remaining_textures -= 1;
-
-            try result.append(allocator, instruction.?);
+            instructions[count] = instruction;
+            count += 1;
         }
 
-        if (result.items.len == 0) return error.MissingAtxInstructions;
+        std.debug.assert(count == instructions.len and name_end == names.len);
 
-        return .{ .instructions = try result.toOwnedSlice(allocator) };
+        return .{ .instructions = instructions, .names = names };
+    }
+
+    /// Instructions the lines after the header hold, and the bytes of their
+    /// names, checking the declared count as parsing does.
+    fn measure(start: Lines, declared: i32) !struct { count: usize, name_bytes: usize } {
+        var lines = start;
+        var count: usize = 0;
+        var name_bytes: usize = 0;
+        var remaining_textures = declared;
+
+        while (try lines.next()) |line| {
+            const instruction = (if (remaining_textures != 0) parseInstruction(line) else null) orelse continue;
+
+            if (count >= @as(usize, @intCast(declared)) + 1) return error.AtXInstructionCountOverflow;
+
+            switch (instruction) {
+                .texture => |name| {
+                    remaining_textures -= 1;
+                    name_bytes += name.len;
+                },
+                .start_sound => |sound| name_bytes += sound.name.len,
+                else => {},
+            }
+
+            count += 1;
+        }
+
+        if (count == 0) return error.MissingAtxInstructions;
+
+        return .{ .count = count, .name_bytes = name_bytes };
     }
 
     pub fn initialTexture(self: Animation) ?[]const u8 {
@@ -89,9 +112,44 @@ pub const Animation = struct {
     }
 
     pub fn deinit(self: Animation, allocator: std.mem.Allocator) void {
+        allocator.free(self.names);
         allocator.free(self.instructions);
     }
 };
+
+/// Reads the version and instruction count lines; the count of textures
+/// the file declares.
+fn parseHeader(lines: *Lines) !i32 {
+    const header = try lines.next() orelse return error.MissingAtxHeader;
+    var scan = Scan{ .source = header };
+    if (!scan.literal("ATX")) return error.InvalidAtxHeader;
+
+    const major = scan.integer() orelse return error.InvalidAtxHeader;
+    if (!scan.literal(".")) return error.InvalidAtxHeader;
+
+    const minor = scan.integer() orelse return error.InvalidAtxHeader;
+    if (major != 1 or minor != 0) return error.UnsupportedAtxVersion;
+
+    const declaration = try lines.next() orelse return error.MissingAtxInstructions;
+
+    scan = .{ .source = declaration };
+    if (!scan.literal("INST")) return error.InvalidAtxInstructions;
+
+    const declared = scan.integer() orelse return error.InvalidAtxInstructions;
+    if (declared <= 0 or declared >= 32767) return error.InvalidAtxInstructions;
+
+    return declared;
+}
+
+/// `name` copied into `names` at `end`, which moves past it.
+fn copyName(names: []u8, end: *usize, name: []const u8) []const u8 {
+    const copy = names[end.*..][0..name.len];
+
+    @memcpy(copy, name);
+    end.* += name.len;
+
+    return copy;
+}
 
 pub const Event = union(enum) { texture: usize, sound: usize };
 

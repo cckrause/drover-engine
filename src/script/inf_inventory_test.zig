@@ -88,14 +88,14 @@ test "INF consumes the selected handle including mismatched USE_ID" {
         try runtime.reserveLists();
         defer runtime.deinit();
 
-        runtime.triggers = try runtime.arena.allocator().alloc(inf.Trigger, 1);
+        runtime.triggers = try runtime.arena.?.allocator().alloc(inf.Trigger, 1);
         runtime.triggers[0] = .{
             .target = .{ .sector = 0 },
             .flags = bits.from(inf.TriggerFlags, case.flags),
             .object_id = 101,
         };
 
-        runtime.classes = try runtime.arena.allocator().alloc(inf.Class, 1);
+        runtime.classes = try runtime.arena.?.allocator().alloc(inf.Class, 1);
         runtime.classes[0] = .{ .trigger = 0 };
 
         for (case.samples) |expected| {

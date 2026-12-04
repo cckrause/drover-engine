@@ -531,6 +531,9 @@ pub const Objects = struct {
 
             const blend: Blend = if (self.context.blend_table == null) .none else if (actor.secondary_flags.shadow) if (lighting.ambient < 25) .shadow5 else .shadow1 else if (cell.flags.translucent) .colors else .none;
             var x = left;
+            var column_buffer: [nwx.Cell.max_column]u8 = undefined;
+            var texels: []const u8 = &.{};
+            var unpacked_column: ?usize = null;
 
             while (x <= right) : ({
                 x += 1;
@@ -546,7 +549,11 @@ pub const Objects = struct {
                     ) - column_number - 1 else column_number,
                 );
 
-                const texels = cell.pixels[column_index * cell.height ..][0..cell.height];
+                // Scaled up, several screen columns show the same column of the cell.
+                if (unpacked_column != column_index) {
+                    texels = try cell.column(column_index, &column_buffer);
+                    unpacked_column = column_index;
+                }
 
                 switch (mode) {
                     .dynamic => |dynamic| {
@@ -945,7 +952,7 @@ test "sprite projection, water clipping, strips, mirroring and blending match th
 
     for (&texels, 0..) |*byte, i| byte.* = @truncate(i * 17);
 
-    var cells = [_]nwx.Cell{.{ .width = 9, .height = 11, .flags = .{}, .pixels = &texels }};
+    var cells = [_]nwx.Cell{.{ .width = 9, .height = 11, .flags = .{}, .data = &texels }};
     var parts = [_]nwx.Part{
         .{
             .cell = 0,

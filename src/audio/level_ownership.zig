@@ -10,6 +10,7 @@ const bits = @import("../util/bits.zig");
 const Item = @import("../assets/item.zig").Item;
 const lab = @import("../assets/lab.zig");
 const Archive = @import("../platform/ResourceStore.zig").Archive;
+const item_files = @import("../render/item_files.zig");
 const fixtures = @import("../testing/fixtures.zig");
 
 pub const Ownership = struct {
@@ -32,10 +33,7 @@ pub const Ownership = struct {
             session.system_archive,
         };
 
-        if (try find(&archives, name)) |bytes| {
-            var definition = try Item.parse(a, bytes);
-            defer definition.deinit();
-
+        if (try item_files.find(&archives, name, 0)) |definition| {
             inline for (.{
                 "SND_REDWON",
                 "SND_BLUEWON",
@@ -138,15 +136,6 @@ fn lastTextureUse(names: []const []const u8, index: usize) bool {
 
 fn wav(a: std.mem.Allocator, name: []const u8) ![]const u8 {
     return std.fmt.allocPrint(a, "{s}.wav", .{name});
-}
-
-fn find(archives: []const Archive, name: []const u8) !?[]const u8 {
-    for (archives) |archive| return archive.keepForLevel(name, 0) catch |err| switch (err) {
-        error.ResourceNotFound => continue,
-        else => return err,
-    };
-
-    return null;
 }
 
 test "level sound ownership follows level sector and ATX destructors" {
