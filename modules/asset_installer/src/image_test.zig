@@ -3,7 +3,7 @@ const std = @import("std");
 const image = @import("image.zig");
 const media = @import("media.zig");
 
-const Memory = image.Reader(image.MemorySource);
+const Memory = image.Image;
 const testing = std.testing;
 
 /// 24 volume sectors: README.TXT in the root, OUTLAWS/OUTLAWS.LAB (5000
@@ -109,7 +109,7 @@ test "a plain ISO image finds and reads files by path" {
     buildVolume(&v);
 
     var scratch: [2352]u8 = undefined;
-    const reader = try Memory.open(.{ .bytes = &v }, null, &scratch);
+    const reader = try Memory.open(.{ .memory = &v }, null, &scratch);
 
     try testing.expect(!reader.raw);
     try testing.expectEqualStrings("OUTLAWS_1", reader.label());
@@ -135,7 +135,7 @@ test "a raw image reads across sectors with one or several sectors of scratch" {
     makeRaw(&v, &raw);
 
     var one: [2352]u8 = undefined;
-    const reader = try Memory.open(.{ .bytes = &raw }, null, &one);
+    const reader = try Memory.open(.{ .memory = &raw }, null, &one);
 
     try testing.expect(reader.raw);
     try checkLab(&reader, &one);
@@ -151,7 +151,7 @@ test "damaged images are refused" {
 
     try testing.expectError(
         error.UseIso9660OrRawMode1,
-        Memory.open(.{ .bytes = v[0 .. 16 * 2048] }, null, &scratch),
+        Memory.open(.{ .memory = v[0 .. 16 * 2048] }, null, &scratch),
     );
 
     // A broken sector header inside the file.
@@ -160,7 +160,7 @@ test "damaged images are refused" {
 
     raw[22 * 2352 + 15] = 2;
 
-    var reader = try Memory.open(.{ .bytes = &raw }, null, &scratch);
+    var reader = try Memory.open(.{ .memory = &raw }, null, &scratch);
     const lab = try reader.find("OUTLAWS/OUTLAWS.LAB", &scratch);
     var data: [lab_size]u8 = undefined;
 
@@ -170,7 +170,7 @@ test "damaged images are refused" {
     buildVolume(&v);
 
     _ = record(v[19 * 2048 ..][0..2048], 68, "INNER", 9999, 2048, true);
-    reader = try Memory.open(.{ .bytes = &v }, null, &scratch);
+    reader = try Memory.open(.{ .memory = &v }, null, &scratch);
 
     try testing.expectError(error.IsoExtentOutsideVolume, reader.find("OUTLAWS/INNER/X", &scratch));
 
@@ -178,14 +178,14 @@ test "damaged images are refused" {
     buildVolume(&v);
 
     v[18 * 2048 + 68] = 20;
-    reader = try Memory.open(.{ .bytes = &v }, null, &scratch);
+    reader = try Memory.open(.{ .memory = &v }, null, &scratch);
 
     try testing.expectError(error.TruncatedIsoRecord, reader.find("README.TXT", &scratch));
 
     // A volume larger than the image.
     buildVolume(&v);
     std.mem.writeInt(u32, v[16 * 2048 + 80 ..][0..4], volume_sectors + 1, .little);
-    try testing.expectError(error.TruncatedImage, Memory.open(.{ .bytes = &v }, null, &scratch));
+    try testing.expectError(error.TruncatedImage, Memory.open(.{ .memory = &v }, null, &scratch));
 }
 
 const cue_text =
@@ -214,7 +214,7 @@ test "a cue sheet gives the data track and the music tracks" {
     );
 
     var scratch: [2352]u8 = undefined;
-    const reader = try Memory.open(.{ .bytes = &bin }, tracks, &scratch);
+    const reader = try Memory.open(.{ .memory = &bin }, tracks, &scratch);
 
     try testing.expectEqual(@as(u32, 24), reader.data.sectors);
     try checkLab(&reader, &scratch);
@@ -421,8 +421,8 @@ test "the real Outlaws discs open from their MDS files" {
         defer source.close();
 
         const reader = try image.Image.open(
-            source,
-            try image.parseMds(mds, source.size()),
+            .{ .file = source },
+            try image.parseMds(mds, source.len),
             &scratch,
         );
 
@@ -457,10 +457,10 @@ test "a real one-track cue sheet reads, and its image one sector short is refuse
     defer source.close();
     var scratch: [2352]u8 = undefined;
 
-    const tracks = try image.parseCue(cue, "Dark Forces.bin", source.size());
+    const tracks = try image.parseCue(cue, "Dark Forces.bin", source.len);
     try testing.expectEqual(@as(u8, 1), tracks.len);
     try testing.expectEqual(@as(u32, 134125), tracks.find(1).?.sectors);
 
     // This rip's volume says 134126 sectors; the file ends one sooner.
-    try testing.expectError(error.TruncatedImage, image.Image.open(source, tracks, &scratch));
+    try testing.expectError(error.TruncatedImage, image.Image.open(.{ .file = source }, tracks, &scratch));
 }

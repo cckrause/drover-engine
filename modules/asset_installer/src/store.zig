@@ -294,11 +294,18 @@ pub const Store = struct {
             ".bin",
         ) and !std.ascii.eqlIgnoreCase(ext, ".mdf")) return error.UnsupportedDiscFormat;
 
+        try self.stageDisc(path);
+
+        return self.publishDiscs();
+    }
+
+    /// Copies one disc's files out of its image into `retail-pending`.
+    fn stageDisc(self: *const Store, path: []const u8) !void {
         const source = try image.FileSource.open(self.io, Dir.cwd(), path);
         defer source.close();
         const scratch = try self.a.alloc(u8, 64 * image.raw_sector_size);
         defer self.a.free(scratch);
-        const disc = try image.Image.open(source, null, scratch);
+        const disc = try image.Image.open(.{ .file = source }, null, scratch);
         const disc_number = try discNumber(disc.label());
         const stage = "disc-staging";
 
@@ -344,7 +351,10 @@ pub const Store = struct {
 
         try self.deleteTree(dest);
         try self.root.rename(stage, self.root, dest, self.io);
+    }
 
+    /// Publishes the retail install once both discs are staged.
+    fn publishDiscs(self: *const Store) !ImportResult {
         var complete = std.Io.Writer.Allocating.init(self.a);
         defer complete.deinit();
 
