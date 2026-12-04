@@ -1,6 +1,8 @@
 //! Persistent installation state. No imports from the game or other modules.
+const builtin = @import("builtin");
 const std = @import("std");
 
+const browser = @import("platform/browser_files.zig");
 const media = @import("media.zig");
 const A = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -55,6 +57,13 @@ pub const Store = struct {
             self.a,
             &.{ self.path, @tagName(kind), "OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB" },
         );
+    }
+
+    /// Removes `sub_path` and everything in it; a missing path is fine.
+    fn deleteTree(self: *const Store, sub_path: []const u8) !void {
+        if (builtin.os.tag != .emscripten) return self.root.deleteTree(self.io, sub_path);
+
+        try browser.deleteTree(self.a, self.path, sub_path);
     }
 
     fn lock(self: *const Store) !std.Io.File {
@@ -173,11 +182,11 @@ pub const Store = struct {
         // Only replace an incomplete/corrupt installation. A complete retail
         // install is never modified by the demo or a failed disc import.
         if (try self.installed(kind)) {
-            try self.root.deleteTree(self.io, stage);
+            try self.deleteTree(stage);
             return;
         }
 
-        try self.root.deleteTree(self.io, @tagName(kind));
+        try self.deleteTree(@tagName(kind));
         try self.root.rename(stage, self.root, @tagName(kind), self.io);
     }
 
@@ -192,11 +201,11 @@ pub const Store = struct {
 
         const stage = "demo-staging";
 
-        try self.root.deleteTree(self.io, stage);
+        try self.deleteTree(stage);
 
         var directory = try self.root.createDirPathOpen(self.io, stage, .{});
         defer directory.close(self.io);
-        defer self.root.deleteTree(self.io, stage) catch {};
+        defer self.deleteTree(stage) catch {};
         var manifest = std.Io.Writer.Allocating.init(self.a);
         defer manifest.deinit();
 
@@ -223,7 +232,13 @@ pub const Store = struct {
 
                 // One combined original demo archive; aliases only adapt its
                 // on-disk layout. No resources are modified or fabricated.
-                try directory.hardLink(path, directory, dest, self.io, .{});
+                // TODO: emscripten's file system has no hard links, so the
+                // browser stores copies until the engine maps these names
+                // to the one archive itself.
+                if (builtin.os.tag == .emscripten)
+                    try directory.writeFile(self.io, .{ .sub_path = dest, .data = data })
+                else
+                    try directory.hardLink(path, directory, dest, self.io, .{});
                 try manifest.writer.print("{s} {s}\n", .{ media.hash(data), dest });
             };
         }
@@ -263,11 +278,11 @@ pub const Store = struct {
         defer disc.deinit();
         const stage = "disc-staging";
 
-        try self.root.deleteTree(self.io, stage);
+        try self.deleteTree(stage);
 
         var directory = try self.root.createDirPathOpen(self.io, stage, .{});
         defer directory.close(self.io);
-        defer self.root.deleteTree(self.io, stage) catch {};
+        defer self.deleteTree(stage) catch {};
         var manifest = std.Io.Writer.Allocating.init(self.a);
         defer manifest.deinit();
 
@@ -303,7 +318,7 @@ pub const Store = struct {
         const dest = try std.fmt.allocPrint(self.a, "retail-pending/OUTLAWS_CD{d}", .{disc.number});
         defer self.a.free(dest);
 
-        try self.root.deleteTree(self.io, dest);
+        try self.deleteTree(dest);
         try self.root.rename(stage, self.root, dest, self.io);
 
         var complete = std.Io.Writer.Allocating.init(self.a);

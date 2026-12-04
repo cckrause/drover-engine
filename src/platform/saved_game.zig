@@ -11,6 +11,7 @@ const std = @import("std");
 const lab = @import("../assets/lab.zig");
 const native = @import("../save/menu.zig");
 const stream = @import("../save/stream.zig");
+const game_folder = @import("game_folder.zig");
 const mission_menu = @import("mission_menu.zig");
 const sdl = @import("sdl.zig");
 const Runtime = @import("../audio/runtime.zig").Runtime;
@@ -36,9 +37,9 @@ pub const Catalog = struct {
     /// them until the menu's step closes.
     pub fn open(memory: std.mem.Allocator, io: std.Io) !Catalog {
         var result: Catalog = .{ .directory = undefined };
-        const executable_directory = try std.process.executableDirPathAlloc(io, memory);
+        const folder = try game_folder.pathAlloc(io, memory);
 
-        result.directory = try std.fs.path.join(memory, &.{ executable_directory, "SAVE" });
+        result.directory = try std.fs.path.join(memory, &.{ folder, "SAVE" });
         var header: [header_bytes]u8 = undefined;
 
         for (0..9) |slot| {
@@ -91,6 +92,7 @@ pub const Catalog = struct {
         const path = try self.filenameInto(&path_buffer, slot);
         try std.Io.Dir.cwd().createDirPath(io, self.directory);
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = bytes });
+        game_folder.written();
     }
 
     fn filenameInto(
