@@ -19,12 +19,56 @@ const fixtures = @import("../testing/fixtures.zig");
 /// sequence that selects itself is refused instead of overflowing the stack.
 pub const max_selection_depth = 32;
 
+/// A picture as the file stores it. Cells stay packed while a level runs, as
+/// in the original: drawing unpacks one column or one row at a time.
 pub const Cell = struct {
     width: u32,
     height: u32,
     flags: CellFlags,
-    pixels: []const u8,
-    encoded: []const u8 = &.{},
+    /// A column cell starts with one offset per column and then the runs.
+    /// Every other cell is read in place column by column, bottom row first,
+    /// even a row cell, whose bytes are then its offsets and runs. That is
+    /// what the original's world drawing and hit test do.
+    data: []const u8,
+
+    /// The original unpacks a column into a 1024-byte buffer and a row into a
+    /// 1092-byte one. Taller columns and wider rows are refused when loading.
+    pub const max_column = 1024;
+    pub const max_row = 1092;
+
+    /// Column `index`, bottom row first. A column cell is unpacked into
+    /// `buffer`; any other cell returns its bytes in place, cut short where
+    /// the data ends, so the caller's bounds check catches reads past it.
+    pub fn column(cell: Cell, index: usize, buffer: *[max_column]u8) ![]const u8 {
+        std.debug.assert(index < cell.width);
+
+        if (!cell.flags.columns) {
+            const start = @min(index * cell.height, cell.data.len);
+            const end = @min(start + cell.height, cell.data.len);
+
+            return cell.data[start..end];
+        }
+
+        if (cell.height > max_column) return error.NwxColumnTooTall;
+
+        const destination = buffer[0..cell.height];
+        try unpackLine(cell.data, index, cell.width, destination, .columns);
+
+        return destination;
+    }
+
+    /// Row `index` of a row cell, top row first, unpacked into `buffer`.
+    pub fn row(cell: Cell, index: usize, buffer: *[max_row]u8) ![]const u8 {
+        std.debug.assert(!cell.flags.columns);
+        std.debug.assert(index < cell.height);
+
+        if (cell.width > max_row) return error.NwxRowTooWide;
+
+        const destination = buffer[0..cell.width];
+        try unpackLine(cell.data, index, cell.height, destination, .rows);
+
+        return destination;
+    }
 };
 
 pub const Part = struct {
@@ -498,7 +542,7 @@ fn parseCells(a: std.mem.Allocator, r: *Reader) ![]Cell {
     try r.tag("CELT");
 
     const cells = try a.alloc(Cell, try r.checkedCount(20));
-    for (cells) |*cell| cell.* = .{ .width = 0, .height = 0, .flags = .{}, .pixels = &.{} };
+    for (cells) |*cell| cell.* = .{ .width = 0, .height = 0, .flags = .{}, .data = &.{} };
     errdefer freeCells(a, cells);
     _ = try r.word();
 
@@ -512,52 +556,64 @@ fn parseCells(a: std.mem.Allocator, r: *Reader) ![]Cell {
         if (width > 0x7fff or height > 0x7fff) return error.InvalidNwxCellDimensions;
 
         const source = try r.take(size);
-        const pixels = try a.alloc(u8, @as(usize, width) * height);
+        try checkCell(source, width, height, flags);
 
-        cell.* = .{ .width = width, .height = height, .flags = flags, .pixels = pixels };
-        try decodeCell(a, source, pixels, width, height, flags);
-
-        // Only row cells keep their packed bytes: the actor hit test reads
-        // them in place of pixels.
-        if (!flags.columns) cell.encoded = try a.dupe(u8, source);
+        cell.* = .{
+            .width = width,
+            .height = height,
+            .flags = flags,
+            .data = try a.dupe(u8, source),
+        };
     }
 
     return cells;
 }
 
-fn decodeCell(
-    a: std.mem.Allocator,
-    source: []const u8,
-    pixels: []u8,
-    width: u32,
-    height: u32,
-    flags: CellFlags,
-) !void {
-    std.debug.assert(pixels.len == @as(usize, width) * height);
-
+/// Unpacks every column or row once, into nothing kept, so a broken cell is
+/// refused when it loads instead of when it is first drawn.
+fn checkCell(source: []const u8, width: u32, height: u32, flags: CellFlags) !void {
     if (flags.columns) {
+        if (height > Cell.max_column) return error.NwxColumnTooTall;
         if (width > source.len / 4) return error.TruncatedNwx;
 
-        for (0..width) |x| {
-            const offset = std.mem.readInt(u32, source[x * 4 ..][0..4], .little);
-            if (offset < width * 4 or offset >= source.len) return error.InvalidNwxColumnOffset;
-            try decodeColumn(source[offset..], pixels[x * height ..][0..height]);
-        }
+        var buffer: [Cell.max_column]u8 = undefined;
+
+        for (0..width) |x| try unpackLine(
+            source,
+            x,
+            width,
+            buffer[0..height],
+            .columns,
+        );
 
         return;
     }
 
+    if (width > Cell.max_row) return error.NwxRowTooWide;
     if (height > source.len / 4) return error.TruncatedNwx;
 
-    const row = try a.alloc(u8, width);
-    defer a.free(row);
+    var buffer: [Cell.max_row]u8 = undefined;
 
-    for (0..height) |y| {
-        const offset = std.mem.readInt(u32, source[y * 4 ..][0..4], .little);
-        if (offset < height * 4 or offset >= source.len) return error.InvalidNwxRowOffset;
-        try decodeColumn(source[offset..], row);
-        for (row, 0..) |pixel, x| pixels[x * height + (height - 1 - y)] = pixel;
-    }
+    for (0..height) |y| try unpackLine(source, y, height, buffer[0..width], .rows);
+}
+
+const Lines = enum { columns, rows };
+
+/// Unpacks line `index` of a packed cell with `count` lines into
+/// `destination`. The offset table comes first, so an offset into it, or past
+/// the end, is refused.
+fn unpackLine(data: []const u8, index: usize, count: usize, destination: []u8, lines: Lines) !void {
+    std.debug.assert(index < count);
+
+    if (index >= data.len / 4) return error.TruncatedNwx;
+
+    const offset = std.mem.readInt(u32, data[index * 4 ..][0..4], .little);
+    if (offset < count * 4 or offset >= data.len) return switch (lines) {
+        .columns => error.InvalidNwxColumnOffset,
+        .rows => error.InvalidNwxRowOffset,
+    };
+
+    try decodeColumn(data[offset..], destination);
 }
 
 fn parseFrames(a: std.mem.Allocator, r: *Reader, cells: []const Cell, scale: f32) ![]Frame {
@@ -668,8 +724,7 @@ fn freeCells(a: std.mem.Allocator, cells: []Cell) void {
 
     while (i != 0) {
         i -= 1;
-        a.free(cells[i].encoded);
-        a.free(cells[i].pixels);
+        a.free(cells[i].data);
     }
 
     a.free(cells);
@@ -733,6 +788,66 @@ fn decodeColumn(source: []const u8, destination: []u8) !void {
     }
 }
 
+/// Tests only: packs a picture stored column by column, bottom row first,
+/// into a column cell's data, every run copied as it is.
+pub fn packColumns(allocator: std.mem.Allocator, pixels: []const u8, width: u32, height: u32) ![]u8 {
+    if (!@import("builtin").is_test) @compileError("packColumns is for tests");
+    std.debug.assert(pixels.len == @as(usize, width) * height);
+
+    const runs_per_column = (height + 127) / 128;
+    const data = try allocator.alloc(u8, width * 4 + width * (height + runs_per_column));
+    var offset: usize = width * 4;
+
+    for (0..width) |x| {
+        std.mem.writeInt(u32, data[x * 4 ..][0..4], @intCast(offset), .little);
+
+        var column = pixels[x * height ..][0..height];
+
+        while (column.len != 0) {
+            const count = @min(column.len, 128);
+
+            data[offset] = @intCast((count - 1) << 1);
+            @memcpy(data[offset + 1 ..][0..count], column[0..count]);
+            offset += count + 1;
+            column = column[count..];
+        }
+    }
+
+    std.debug.assert(offset == data.len);
+
+    return data;
+}
+
+/// The whole picture column by column, bottom row first, as the hashes in
+/// the tests below were taken.
+fn unpackedForTest(a: std.mem.Allocator, cell: Cell) ![]u8 {
+    const height: usize = cell.height;
+    const pixels = try a.alloc(u8, cell.width * height);
+    errdefer a.free(pixels);
+
+    if (cell.flags.columns) {
+        var buffer: [Cell.max_column]u8 = undefined;
+
+        for (0..cell.width) |x| @memcpy(pixels[x * height ..][0..height], try cell.column(x, &buffer));
+    } else {
+        var buffer: [Cell.max_row]u8 = undefined;
+
+        for (0..height) |y| {
+            const line = try cell.row(y, &buffer);
+            for (line, 0..) |pixel, x| pixels[x * height + (height - 1 - y)] = pixel;
+        }
+    }
+
+    return pixels;
+}
+
+fn hashPixels(hash: *std.crypto.hash.sha2.Sha256, cell: Cell) !void {
+    const pixels = try unpackedForTest(std.testing.allocator, cell);
+    defer std.testing.allocator.free(pixels);
+
+    hash.update(pixels);
+}
+
 fn hashWords(hash: *std.crypto.hash.sha2.Sha256, words: []const u32) void {
     for (words) |word| {
         var encoded: [4]u8 = undefined;
@@ -770,7 +885,7 @@ test "NWX cells, frames and choreography match the reference loader" {
 
         for (costume.cells) |cell| {
             hashWords(&hash, &.{ cell.width, cell.height, bits.word(cell.flags) });
-            hash.update(cell.pixels);
+            try hashPixels(&hash, cell);
         }
 
         for (costume.frames) |frame| {
@@ -959,7 +1074,7 @@ test "inventory and weapon NWX rows match pixels" {
 
         for (costume.cells) |cell| {
             hashWords(&hash, &.{ cell.width, cell.height, bits.word(cell.flags) });
-            hash.update(cell.pixels);
+            try hashPixels(&hash, cell);
         }
 
         var expected: [32]u8 = undefined;
