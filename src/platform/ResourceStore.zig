@@ -221,6 +221,21 @@ pub fn beginLevel(self: *ResourceStore, memory: LevelMemory) !void {
     self.level_item_memory = memory.items;
 }
 
+/// The directory entry of each file kept for the open level, in `buffer`.
+pub fn levelEntries(self: *const ResourceStore, buffer: []lab.Entry) ![]const lab.Entry {
+    const records = self.records[self.records.len - self.level_records ..];
+    if (records.len > buffer.len) return error.LevelEntryBufferTooSmall;
+
+    for (records, buffer[0..records.len]) |record, *entry| {
+        const owner = &self.mounts[@intFromEnum(record.slot)];
+        if (owner.generation != record.generation) return error.StaleLevelRecord;
+
+        entry.* = try owner.directory.entry(record.index);
+    }
+
+    return buffer[0..records.len];
+}
+
 /// Forgets everything the level kept; its bytes go with the level's memory.
 pub fn endLevel(self: *ResourceStore) void {
     std.debug.assert(self.liveBorrows() == 0);

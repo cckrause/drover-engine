@@ -481,9 +481,10 @@ pub const Runtime = struct {
         self.music_name = geometry.music;
         if (geometry.music.len == 0) return;
 
-        const bytes = try self.musicScript(resources, geometry.music) orelse return;
+        const file = try self.musicScript(resources, geometry.music) orelse return;
+        defer file.release();
 
-        self.script = try music.Script.parse(level_memory, bytes);
+        self.script = try music.Script.parse(level_memory, file.bytes);
         self.player = .{ .script = &self.script.? };
 
         try self.selectMusic(io, try self.player.?.start(), now);
@@ -492,11 +493,12 @@ pub const Runtime = struct {
     pub fn restoreMusic(self: *Runtime, io: std.Io, name: []const u8, cue: i32, now: u32) !void {
         const resources = self.music_resources orelse return error.MusicLevelNotLoaded;
         const memory = self.level_memory orelse return error.MusicLevelNotLoaded;
-        const bytes = try self.musicScript(resources, name) orelse return error.ResourceNotFound;
+        const file = try self.musicScript(resources, name) orelse return error.ResourceNotFound;
+        defer file.release();
 
         self.script = null;
         self.player = null;
-        self.script = try music.Script.parse(memory, bytes);
+        self.script = try music.Script.parse(memory, file.bytes);
         if (name.len > self.music_name_buffer.len) return error.NameTooLong;
 
         @memcpy(self.music_name_buffer[0..name.len], name);
@@ -507,13 +509,10 @@ pub const Runtime = struct {
         try self.selectMusic(io, try self.player.?.restore(cue), now);
     }
 
-    /// The script keeps track names that point into its bytes, so the bytes
-    /// stay with the level.
-    fn musicScript(self: *const Runtime, resources: Archive, name: []const u8) !?[]const u8 {
-        const lifetime = levelLifetime(resources);
-
+    /// Borrows the music script until it is parsed.
+    fn musicScript(self: *const Runtime, resources: Archive, name: []const u8) !?ResourceStore.Borrowed {
         for ([_]Archive{ resources, self.archives[0] }) |archive| {
-            return archive.keep(name, 0x4d534342, lifetime) catch |err| switch (err) {
+            return archive.borrow(name, 0x4d534342) catch |err| switch (err) {
                 error.ResourceNotFound => continue,
                 else => return err,
             };
@@ -825,9 +824,9 @@ pub const Runtime = struct {
         var deadline: ?u32 = null;
 
         if (track) |selected| {
-            const disc: []const u8 = if (std.ascii.eqlIgnoreCase(selected.disc, "OUTLAWS_1"))
+            const disc: []const u8 = if (std.ascii.eqlIgnoreCase(selected.disc(), "OUTLAWS_1"))
                 "../AUDIO"
-            else if (std.ascii.eqlIgnoreCase(selected.disc, "OUTLAWS_2"))
+            else if (std.ascii.eqlIgnoreCase(selected.disc(), "OUTLAWS_2"))
                 "../../OUTLAWS_CD2/AUDIO"
             else
                 return error.UnsupportedMusicDisc;

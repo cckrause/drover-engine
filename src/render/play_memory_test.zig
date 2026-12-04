@@ -101,7 +101,7 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
     try std.testing.expect(session.actors.len > actors);
 }
 
-test "memory budget: every campaign level opens and plays in the original's resource store" {
+test "memory budget: every campaign level opens and plays in the original's resource store, keeping no file for the level but its sound samples" {
     const a = std.testing.allocator;
     const ResourceStore = @import("../platform/ResourceStore.zig");
     const limits = @import("../memory/limits.zig").current;
@@ -183,6 +183,9 @@ fn playLevel(
     );
     defer session.deinit();
 
+    // Every file is read once and let go; the level keeps only what was
+    // parsed from it.
+    try expectNoFileKept(session);
     try session.bindAudio(audio);
     try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
     defer audio.endLevel();
@@ -198,6 +201,8 @@ fn playLevel(
         press(&packet, .use, frame, 90, 0);
         try session.advanceWithAudio(&packet, 16, audio);
     }
+
+    try expectNoFileKept(session);
 }
 
 test "memory budget: Hideout hands blood's actor slots out again instead of taking new ones" {
@@ -305,4 +310,18 @@ test "memory budget: leaving a level for a story movie and coming back keeps the
 
     try std.testing.expectEqual(peaks[0], peaks[1]);
     try std.testing.expectEqual(peaks[1], peaks[2]);
+}
+
+/// Files kept for the level are only sound samples, whose sound data play
+/// uses as it is; every other file was let go once parsed.
+fn expectNoFileKept(session: *const Session) !void {
+    var buffer: [256]@import("../assets/lab.zig").Entry = undefined;
+    const entries = try session.geometry_archive.store.levelEntries(&buffer);
+
+    for (entries) |entry| {
+        if (entry.resource_type != @import("../audio/asset.zig").resource_type) {
+            std.debug.print("kept for the level: {s}\n", .{entry.name});
+            return error.LevelKeptFile;
+        }
+    }
 }
