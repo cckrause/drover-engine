@@ -46,6 +46,11 @@ pub const Ledger = struct {
     const Handle = struct {
         id: ?u32 = null,
         released: bool = false,
+        /// Registrations its register operation makes. A carried list folds
+        /// later registrations of a held name into the first one.
+        registrations: u32 = 1,
+        /// Of those, the ones not released yet.
+        count: u32 = 1,
         default_pickup: bool = false,
         phase: @FieldType(Ledger, "phase"),
     };
@@ -107,6 +112,14 @@ pub const Ledger = struct {
                         record.registered_at,
                     );
 
+                // Registering a held name again only counts it once more.
+                for (1..handle.registrations) |_| _ = try audio.declare(
+                    record.name,
+                    record.resource_type,
+                    record.priority,
+                    record.registered_at,
+                );
+
                 handle.id = id;
                 audio.registrations.items[id].flags = bits.with(
                     audio.registrations.items[id].flags,
@@ -130,7 +143,10 @@ pub const Ledger = struct {
 
             if (self.handles.items[index].phase != .level or self.handles.items[index].default_pickup or self.handles.items[index].released or !std.ascii.eqlIgnoreCase(self.records.items[index].name, name)) continue;
 
-            self.handles.items[index].released = true;
+            const handle = &self.handles.items[index];
+
+            handle.count -= 1;
+            handle.released = handle.count == 0;
             self.operations.appendAssumeCapacity(.{ .release = index });
 
             if (self.audio) |audio| {
@@ -166,7 +182,7 @@ pub const Ledger = struct {
 
         try copy.records.ensureTotalCapacity(a, self.records.items.len);
         try copy.handles.ensureTotalCapacity(a, self.handles.items.len);
-        try copy.operations.ensureTotalCapacity(a, operationCapacity(self.handles.items.len));
+        try copy.operations.ensureTotalCapacity(a, operationRoom(self));
 
         for (self.records.items) |record| {
             var owned = record;
@@ -179,6 +195,60 @@ pub const Ledger = struct {
         for (copy.handles.items) |*handle| handle.id = null;
 
         copy.operations.appendSliceAssumeCapacity(self.operations.items);
+
+        return copy;
+    }
+
+    /// A copy of the registrations `plan` keeps, with their operations, the
+    /// counts and flags of what was folded into them added.
+    fn cloneKept(self: Ledger, a: std.mem.Allocator, plan: []const Carried) !Ledger {
+        std.debug.assert(plan.len == self.records.items.len);
+
+        var copy: Ledger = .{ .phase = self.phase };
+        errdefer copy.deinit(a);
+
+        const places = try a.alloc(?usize, plan.len);
+        defer a.free(places);
+
+        var count: usize = 0;
+        var room: usize = 0;
+
+        for (plan, places) |entry, *place| {
+            place.* = if (entry.keep) count else null;
+            if (!entry.keep) continue;
+
+            count += 1;
+            room += entry.count;
+        }
+
+        for (self.operations.items) |operation| switch (operation) {
+            inline else => |index| room += @intFromBool(places[index] != null),
+        };
+
+        try copy.records.ensureTotalCapacity(a, count);
+        try copy.handles.ensureTotalCapacity(a, count);
+        try copy.operations.ensureTotalCapacity(a, room);
+
+        for (self.records.items, self.handles.items, plan) |record, handle, entry| if (entry.keep) {
+            var owned = record;
+            owned.name = try a.dupe(u8, record.name);
+            owned.flags = entry.flags;
+            copy.records.appendAssumeCapacity(owned);
+            copy.handles.appendAssumeCapacity(handle);
+
+            const added = &copy.handles.items[copy.handles.items.len - 1];
+            added.id = null;
+            added.registrations = entry.registrations;
+            added.count = entry.count;
+        };
+
+        for (self.operations.items) |operation| switch (operation) {
+            inline else => |index, tag| if (places[index]) |place| copy.operations.appendAssumeCapacity(
+                @unionInit(@TypeOf(operation), @tagName(tag), place),
+            ),
+        };
+
+        std.debug.assert(copy.records.items.len == count);
 
         return copy;
     }
@@ -200,7 +270,8 @@ pub const Ledger = struct {
         default_pickup: bool,
     ) !void {
         try self.handles.ensureUnusedCapacity(a, 1);
-        try self.operations.ensureTotalCapacity(a, operationCapacity(self.handles.items.len + 1));
+        // One operation to register, and room for its release.
+        try self.operations.ensureTotalCapacity(a, operationRoom(self.*) + 2);
         try self.records.ensureUnusedCapacity(a, 1);
         self.records.appendAssumeCapacity(.{
             .name = try a.dupe(u8, name),
@@ -223,8 +294,141 @@ pub const Ledger = struct {
     }
 };
 
-fn operationCapacity(handles: usize) usize {
-    return handles * 2;
+/// What `carry` does with one registration.
+const Carried = struct { keep: bool, registrations: u32, count: u32, flags: engine.Flags };
+
+/// The lists to carry into the next level when no sound device is bound,
+/// in `a`, empty ones left out. They hold only what replaying `sources` in
+/// order would leave behind once a device arrives:
+///
+/// - start-up and door sounds of every list after the first that has them
+///   are left out, since binding skips them once they are registered;
+/// - a level registration still held folds into the first held one of its
+///   name, which counts it and takes its flags: registering a held name
+///   again only does that;
+/// - a released registration is left out unless a kept registration that is
+///   not released has its name: replaying it then would leave nothing, while
+///   with a held name its priority, time and flags went into that record.
+///
+/// So the carry grows with the different names held, not with every level.
+pub fn carry(a: std.mem.Allocator, sources: []const Ledger) ![]Ledger {
+    const plans = try a.alloc([]Carried, sources.len);
+
+    for (sources, plans) |source, *plan| {
+        plan.* = try a.alloc(Carried, source.records.items.len);
+
+        for (source.records.items, source.handles.items, plan.*) |record, handle, *entry| entry.* = .{
+            .keep = true,
+            .registrations = handle.registrations,
+            .count = handle.count,
+            .flags = record.flags,
+        };
+    }
+
+    skipRepeatedPhases(sources, plans);
+    foldHeldNames(sources, plans);
+
+    for (sources, plans) |source, plan| {
+        for (source.records.items, source.handles.items, plan) |record, handle, *entry| {
+            if (entry.keep and handle.released) entry.keep = nameHeld(sources, plans, record.name);
+        }
+    }
+
+    const result = try a.alloc(Ledger, sources.len);
+    var count: usize = 0;
+
+    for (sources, plans) |source, plan| {
+        const copy = try source.cloneKept(a, plan);
+        if (copy.records.items.len == 0) continue;
+
+        result[count] = copy;
+        count += 1;
+    }
+
+    return result[0..count];
+}
+
+/// Leaves out the start-up and door sounds of every list after the first
+/// one that has them.
+fn skipRepeatedPhases(sources: []const Ledger, plans: []const []Carried) void {
+    var startup_seen = false;
+    var doors_seen = false;
+
+    for (sources, plans) |source, plan| {
+        var has_startup = false;
+        var has_doors = false;
+
+        for (source.handles.items, plan) |handle, *entry| {
+            has_startup = has_startup or handle.phase == .startup;
+            has_doors = has_doors or handle.phase == .doors;
+
+            if ((handle.phase == .startup and startup_seen) or (handle.phase == .doors and doors_seen)) entry.keep = false;
+        }
+
+        startup_seen = startup_seen or has_startup;
+        doors_seen = doors_seen or has_doors;
+    }
+}
+
+/// Folds every held level registration into the first held one of its name.
+fn foldHeldNames(sources: []const Ledger, plans: []const []Carried) void {
+    for (sources, plans, 0..) |source, plan, ledger| {
+        for (source.records.items, source.handles.items, plan, 0..) |record, handle, *entry, index| {
+            if (!foldable(handle) or !entry.keep) continue;
+
+            const first = firstHeld(sources, plans, record.name, ledger, index) orelse continue;
+
+            first.registrations += entry.count;
+            first.count += entry.count;
+            first.flags = bits.with(first.flags, entry.flags);
+            entry.keep = false;
+        }
+    }
+}
+
+fn foldable(handle: Ledger.Handle) bool {
+    return handle.phase == .level and !handle.default_pickup and !handle.released;
+}
+
+/// The plan of the first kept, held level registration named `name` before
+/// registration `index` of list `ledger`, if any.
+fn firstHeld(
+    sources: []const Ledger,
+    plans: []const []Carried,
+    name: []const u8,
+    ledger: usize,
+    index: usize,
+) ?*Carried {
+    for (sources[0 .. ledger + 1], plans[0 .. ledger + 1], 0..) |source, plan, at| {
+        const end = if (at == ledger) index else source.records.items.len;
+
+        for (source.records.items[0..end], source.handles.items[0..end], plan[0..end]) |record, handle, *entry| {
+            if (entry.keep and foldable(handle) and std.ascii.eqlIgnoreCase(record.name, name)) return entry;
+        }
+    }
+
+    return null;
+}
+
+/// Whether a kept registration in `sources` that is not released has `name`.
+fn nameHeld(sources: []const Ledger, plans: []const []const Carried, name: []const u8) bool {
+    for (sources, plans) |ledger, plan| {
+        for (ledger.records.items, ledger.handles.items, plan) |record, handle, entry| {
+            if (entry.keep and !handle.released and std.ascii.eqlIgnoreCase(record.name, name)) return true;
+        }
+    }
+
+    return false;
+}
+
+/// Room `ledger`'s operations need: those already there and one release for
+/// each registration still held. A released handle's count is zero.
+fn operationRoom(ledger: Ledger) usize {
+    var room = ledger.operations.items.len;
+
+    for (ledger.handles.items) |handle| room += handle.count;
+
+    return room;
 }
 
 pub fn startup(ledger: *Ledger, a: std.mem.Allocator, system: Archive, now: u32) !void {
@@ -1108,4 +1312,67 @@ test "a registration that cannot be stored keeps nothing" {
     };
 
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Register.run, .{});
+}
+
+test "a carried sound list keeps only what a later sound device would still see" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var first: Ledger = .{ .phase = .startup };
+    var second: Ledger = .{ .phase = .startup };
+
+    try first.append(a, "start.wav", 64, 0, .{});
+    first.phase = .level;
+    try first.append(a, "gone.wav", 64, 0, .{});
+    try first.append(a, "held.wav", 64, 0, .{});
+    try std.testing.expect(first.releaseIfOwned("gone.wav"));
+
+    try second.append(a, "start.wav", 64, 10, .{});
+    second.phase = .level;
+    try second.append(a, "held.wav", 12, 10, .{ .loop = true });
+    try std.testing.expect(second.releaseIfOwned("held.wav"));
+    try second.append(a, "HELD.WAV", 12, 10, .{ .loop = true });
+    try second.append(a, "other.wav", 64, 10, .{});
+    try std.testing.expect(second.releaseIfOwned("other.wav"));
+
+    const carried = try carry(a, &.{ first, second });
+
+    try std.testing.expectEqual(@as(usize, 2), carried.len);
+    try std.testing.expectEqual(@as(usize, 2), carried[0].records.items.len);
+    try std.testing.expectEqualStrings("start.wav", carried[0].records.items[0].name);
+    try std.testing.expectEqualStrings("held.wav", carried[0].records.items[1].name);
+    try std.testing.expectEqual(@as(usize, 2), carried[0].operations.items.len);
+
+    // The second level's held registration folds into the first one.
+    try std.testing.expectEqual(@as(u32, 2), carried[0].handles.items[1].count);
+    try std.testing.expect(carried[0].records.items[1].flags.loop);
+    try std.testing.expectEqual(@as(u8, 64), carried[0].records.items[1].priority);
+
+    // Its loop flag still reaches the held record when replayed, so it stays.
+    try std.testing.expectEqual(@as(usize, 1), carried[1].records.items.len);
+    try std.testing.expect(carried[1].handles.items[0].released);
+    try std.testing.expectEqual(@as(usize, 2), carried[1].operations.items.len);
+    try std.testing.expectEqual(@as(usize, 0), carried[1].operations.items[1].release);
+
+    // Carrying again keeps the count.
+    const again = try carry(a, carried);
+
+    try std.testing.expectEqual(@as(u32, 2), again[0].handles.items[1].count);
+
+    // Releasing the folded name twice is what empties it.
+    var inherited = try carried[0].clone(a);
+
+    try std.testing.expect(inherited.releaseIfOwned("held.wav"));
+    try std.testing.expect(!inherited.handles.items[1].released);
+
+    // Carried once more, it still registers twice and keeps its release.
+    const partly = try carry(a, &.{inherited});
+
+    try std.testing.expectEqual(@as(u32, 2), partly[0].handles.items[1].registrations);
+    try std.testing.expectEqual(@as(u32, 1), partly[0].handles.items[1].count);
+    try std.testing.expectEqual(@as(usize, 3), partly[0].operations.items.len);
+
+    try std.testing.expect(inherited.releaseIfOwned("held.wav"));
+    try std.testing.expect(inherited.handles.items[1].released);
+    try std.testing.expect(!inherited.releaseIfOwned("held.wav"));
 }

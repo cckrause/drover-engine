@@ -421,14 +421,12 @@ pub const Session = struct {
         errdefer result.arena.?.deinit();
 
         const a = result.arena.?.allocator();
-        result.pending_sound_ledgers = try a.alloc(
-            sound_registration.Ledger,
-            self.inherited_sound_ledgers.len + 1,
-        );
+        const sources = try a.alloc(sound_registration.Ledger, self.inherited_sound_ledgers.len + 1);
 
-        for (self.inherited_sound_ledgers, result.pending_sound_ledgers[0..self.inherited_sound_ledgers.len]) |*inherited, *pending| pending.* = try inherited.clone(a);
+        @memcpy(sources[0..self.inherited_sound_ledgers.len], self.inherited_sound_ledgers);
+        sources[sources.len - 1] = self.sound_ledger;
 
-        result.pending_sound_ledgers[self.inherited_sound_ledgers.len] = try self.sound_ledger.clone(a);
+        result.pending_sound_ledgers = try sound_registration.carry(a, sources);
 
         return result;
     }
