@@ -60,6 +60,7 @@ pub fn main() void {
     });
 
     row("actor storage", "{d} bytes", .{layout.session_actor_bytes});
+    row("recent messages", "{d} bytes at most", .{layout.recent_messages_bytes});
     row("network router", "{d} bytes per game", .{layout.router_storage_bytes});
     row("network object tables", "{d} bytes per network game", .{layout.network_tables_bytes});
     row("campaign carry slot", "{d} bytes per campaign", .{layout.carry_slot_bytes});

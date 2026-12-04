@@ -36,11 +36,12 @@ pub const sizes: Sizes = .{
     .game = layout.router_storage_bytes + layout.network_tables_bytes + layout.carry_slot_bytes,
     .scratch_saving = layout.scratch_bytes,
     .scratch_movie = layout.movie_workspace_bytes + layout.movie_decoder_bytes,
-    // One level and its frame drawing, and the resource store's limit: run
+    // One level, its list of recent messages and its frame drawing, and the
+    // resource store's limit: run
     // entries, level entries and borrows together stay under it, and most
     // of it is the level's.
     .level = limits.current.resource_bytes + layout.session_queue_bytes +
-        layout.session_actor_bytes + layout.software_frame_bytes,
+        layout.session_actor_bytes + layout.recent_messages_bytes + layout.software_frame_bytes,
     // A menu screen's picture.
     .activity = layout.menu_picture_bytes,
 };

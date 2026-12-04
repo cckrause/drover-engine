@@ -99,6 +99,9 @@ test "posts to objects and the repeat list match the reference" {
 
     try db.reset(&router);
 
+    // The reference never holds more than 9 at once.
+    var repeat_storage: [16]database.Repeat = undefined;
+
     var objects = root.get("objects").?.object;
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(a);
@@ -122,7 +125,7 @@ test "posts to objects and the repeat list match the reference" {
                 int(op.get("result").?),
             );
 
-            db.startLinks();
+            db.startLinks(&repeat_storage);
         } else if (std.mem.eql(u8, kind, "stop")) {
             try std.testing.expectEqual(
                 @as(u32, if (!db.links_on) 1 else 0),
@@ -237,11 +240,11 @@ test "posts to objects and the repeat list match the reference" {
 
         for (list, db.repeats[0..db.repeat_count]) |expected, entry| {
             try std.testing.expect(
-                sameName(objects, names.items, expected.object.get("target").?, entry.target),
+                sameName(objects, names.items, expected.object.get("target").?, entry.target.object()),
             );
 
             try std.testing.expect(
-                sameName(objects, names.items, expected.object.get("sender").?, entry.sender),
+                sameName(objects, names.items, expected.object.get("sender").?, entry.sender.object()),
             );
 
             for (expected.object.get(

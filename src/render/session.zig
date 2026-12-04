@@ -2754,9 +2754,6 @@ pub const Session = struct {
         self.server = &startup.server;
         self.database = &startup.database;
 
-        self.database.startLinks();
-        errdefer self.database.stopLinks();
-
         try system.store.beginLevel(self.arena.allocatorFor("archive entries"));
         errdefer system.store.endLevel();
 
@@ -2870,20 +2867,9 @@ pub const Session = struct {
         self.scene = try scene_module.Scene.init(a, &self.level, &self.angles);
         self.difficulty = startup.difficulty;
 
-        // Only a host sends its map changes to the other machines.
-        startup.architecture = .{};
+        try self.openNetworkLists(startup);
+        errdefer self.database.stopLinks();
         errdefer startup.architecture = .{};
-
-        if (self.game_type == .hosting) {
-            var wall_count: usize = 0;
-
-            for (self.level.sectors) |sector| wall_count += sector.walls.len;
-
-            startup.architecture.entries = try self.arena.allocatorFor("map changes to send").alloc(
-                network_dead_reckoning.Change,
-                network_dead_reckoning.ArchitectureQueue.capacity(self.level.sectors.len, wall_count),
-            );
-        }
 
         self.object_mode_mask = .{
             .modes = try level_module.GameModes.forMode(self.mode),
@@ -3977,6 +3963,36 @@ pub const Session = struct {
         defer allocator.free(starts);
 
         for (starts) |record| try network_server.addStartPosition(self.router, record);
+    }
+
+    /// Makes the level's list of recent messages and, for a host, its queue
+    /// of map changes to send, both in the level step. The old level's list
+    /// must be closed already.
+    fn openNetworkLists(self: *Session, startup: *campaign.Startup) !void {
+        std.debug.assert(!self.database.links_on);
+        std.debug.assert(self.database == &startup.database);
+
+        const sectors = self.level.sectors.len;
+        var wall_count: usize = 0;
+
+        for (self.level.sectors) |sector| wall_count += sector.walls.len;
+
+        const repeats = try self.arena.allocatorFor("recent messages").alloc(
+            network_database.Repeat,
+            network_database.Repeats.capacity(sectors, wall_count, actor_slots.capacity + 1),
+        );
+
+        self.database.startLinks(repeats);
+        errdefer self.database.stopLinks();
+
+        // Only a host sends its map changes to the other machines.
+        startup.architecture = .{};
+        if (self.game_type != .hosting) return;
+
+        startup.architecture.entries = try self.arena.allocatorFor("map changes to send").alloc(
+            network_dead_reckoning.Change,
+            network_dead_reckoning.ArchitectureQueue.capacity(sectors, wall_count),
+        );
     }
 
     fn requestStart(

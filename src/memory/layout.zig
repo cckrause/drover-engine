@@ -57,6 +57,14 @@ pub const session_queue_bytes: u64 = @sizeOf(session_queues.Storage) +
 // Every actor slot's arrays and the made-order list, in the level step.
 pub const session_actor_bytes: u64 = @sizeOf(actor_slots.Storage) + @sizeOf(actor_slots.Made);
 
+// The level's list of recent messages, in its level step, sized for the
+// most sectors and walls of any shipped level.
+pub const recent_messages_bytes: u64 = @sizeOf(database.Repeat) * database.Repeats.capacity(
+    world.max_level_sectors,
+    world.max_level_walls,
+    actor_slots.capacity + 1,
+);
+
 // The router's message storage, allocated with each new game's router; one
 // game at a time.
 pub const router_storage_bytes: u64 = message_store.MessageStore.storageBytes(
@@ -76,8 +84,8 @@ pub const carry_slot_bytes: u64 = @sizeOf(carry.Slot);
 pub const known_storage_bytes: u64 = limits.current.resource_bytes + resource_handles_bytes +
     resource_store_bytes + sound_state_bytes + movie_workspace_bytes + movie_decoder_bytes +
     framebuffer_bytes + menu_picture_bytes + software_frame_bytes + scratch_bytes +
-    session_queue_bytes + session_actor_bytes + router_storage_bytes + network_tables_bytes +
-    carry_slot_bytes;
+    session_queue_bytes + session_actor_bytes + recent_messages_bytes + router_storage_bytes +
+    network_tables_bytes + carry_slot_bytes;
 
 // What the small heap takes from the system, its bookkeeping included.
 pub const reservation_bytes: u64 = MemoryBudget.reservationSize(limits.small_heap_bytes) catch

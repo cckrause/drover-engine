@@ -37,9 +37,31 @@ pub const Kind = enum {
     }
 };
 
-/// Remembered recent messages. Nothing in the game posts object messages
-/// yet; the size is to be worked out from the first callers' worst case.
-pub const max_repeats = 256;
+/// How many recent messages a level remembers. An entry stays for 250 ms
+/// and a message that matches one only refreshes its time, so the list holds
+/// one entry for each different message posted in the last 250 ms.
+///
+/// Messages without a sender come from blasts: a sector gets one for each of
+/// the two blast kinds, and a wall gets one for each kind on either of its
+/// sides. Those have a real limit, `per_sector` and `per_wall`.
+///
+/// The rest come from actors: entering or leaving a sector, crossing a wall,
+/// punching, a shot hitting a wall and taking an item. Frame time is not
+/// capped, so these have no hard limit. `per_actor` gives every actor slot
+/// and the player room for two sector changes through a wall in each 250 ms,
+/// four entries each. Most slots stay still, so a busy actor has far more.
+pub const Repeats = struct {
+    pub const per_sector = 2;
+    pub const per_wall = 4;
+    pub const per_actor = 8;
+
+    /// `actors` counts the player too, so it is never zero.
+    pub fn capacity(sectors: usize, walls: usize, actors: usize) usize {
+        std.debug.assert(actors > 0);
+
+        return per_sector * sectors + per_wall * walls + per_actor * actors;
+    }
+};
 
 pub const comment_text_limit = 0x180;
 
@@ -77,19 +99,33 @@ pub const Object = union(enum) {
     leaked,
 };
 
-/// One object number's record, packed into 12 bytes: what the number names
-/// in the top three bits of `head` with its first index below them.
+/// One object number's record: what the number names, and when it was
+/// freed.
 pub const Entry = struct {
+    named: Packed = .{},
+    freed: u32 = 0,
+
+    pub fn object(self: Entry) ?Object {
+        return self.named.object();
+    }
+
+    fn store(self: *Entry, value: ?Object) void {
+        self.named = .pack(value);
+    }
+};
+
+/// An object, or none, packed into 8 bytes: what it is in the top three bits
+/// of `head` with its first index below them.
+pub const Packed = struct {
     head: u32 = 0,
     second: u32 = 0,
-    freed: u32 = 0,
 
     const index_bits = 29;
     const index_mask: u32 = (1 << index_bits) - 1;
     const Tag = enum(u3) { none, wall, sector, actor, generator, leaked };
 
-    pub fn object(self: Entry) ?Object {
-        // Only `store` writes `head`, so its top bits always name a tag.
+    pub fn object(self: Packed) ?Object {
+        // Only `pack` writes `head`, so its top bits always name a tag.
         std.debug.assert(self.head >> index_bits <= @intFromEnum(Tag.leaked));
 
         const packed_index = self.head & index_mask;
@@ -105,7 +141,7 @@ pub const Entry = struct {
         };
     }
 
-    fn store(self: *Entry, value: ?Object) void {
+    fn pack(value: ?Object) Packed {
         const tag: Tag, const first: usize, const second: usize = if (value) |named| switch (named) {
             .wall => |wall| .{ .wall, wall.sector, wall.wall },
             .sector => |index| .{ .sector, index, 0 },
@@ -122,14 +158,16 @@ pub const Entry = struct {
 
         const packed_index: u32 = if (local_player) index_mask else @intCast(first);
 
-        self.head = @as(u32, @intFromEnum(tag)) << index_bits | packed_index;
-        self.second = @intCast(second);
+        return .{
+            .head = @as(u32, @intFromEnum(tag)) << index_bits | packed_index,
+            .second = @intCast(second),
+        };
     }
 };
 
 pub const Party = struct { object: Object, number: u32 };
 
-pub const Repeat = struct { target: ?Object, sender: ?Object, words: [4]u32, time: u32 };
+pub const Repeat = struct { target: Packed, sender: Packed, words: [4]u32, time: u32 };
 
 pub const Database = struct {
     allocator: std.mem.Allocator,
@@ -144,7 +182,8 @@ pub const Database = struct {
     repeat_previous: ?u32 = null,
     held: ?struct { bytes: []u8, repeat: ?u32 } = null,
     links_on: bool = false,
-    repeats: [max_repeats]Repeat = undefined,
+    /// The open level's list, in the level's memory.
+    repeats: []Repeat = &.{},
     repeat_count: usize = 0,
     player_order: [router_module.client_slots]u8 = @splat(0),
     player_count: usize = 0,
@@ -248,13 +287,24 @@ pub const Database = struct {
         self.tables[client] = null;
     }
 
-    pub fn startLinks(self: *Database) void {
-        if (!self.links_on) self.repeat_count = 0;
+    /// Opens the level's list of recent messages in `storage`. Opening twice
+    /// keeps the list that is already open, entries and storage alike.
+    pub fn startLinks(self: *Database, storage: []Repeat) void {
+        std.debug.assert(storage.len > 0);
+
+        if (!self.links_on) {
+            self.repeats = storage;
+            self.repeat_count = 0;
+        }
+
         self.links_on = true;
+
+        std.debug.assert(self.repeat_count <= self.repeats.len);
     }
 
     pub fn stopLinks(self: *Database) void {
         self.links_on = false;
+        self.repeats = &.{};
         self.repeat_count = 0;
     }
 
@@ -309,7 +359,7 @@ pub const Database = struct {
     /// a drop the walk carries on from the second entry, as the original does.
     fn remember(self: *Database, target: ?Party, sender: ?Party, words: [4]u32, now: u32) bool {
         std.debug.assert(self.links_on);
-        std.debug.assert(self.repeat_count <= max_repeats);
+        std.debug.assert(self.repeat_count <= self.repeats.len);
 
         var index: usize = 0;
 
@@ -324,7 +374,7 @@ pub const Database = struct {
                 continue;
             }
 
-            if (same(entry.target, target) and same(entry.sender, sender) and
+            if (same(entry.target.object(), target) and same(entry.sender.object(), sender) and
                 std.mem.eql(u32, &entry.words, &words))
             {
                 list[index].time = now;
@@ -334,7 +384,7 @@ pub const Database = struct {
             index += 1;
         }
 
-        if (self.repeat_count == max_repeats) {
+        if (self.repeat_count == self.repeats.len) {
             std.log.warn(
                 "network: the list of recent messages is full; message 0x{x} is not remembered",
                 .{words[0]},
@@ -344,8 +394,8 @@ pub const Database = struct {
         }
 
         self.repeats[self.repeat_count] = .{
-            .target = if (target) |party| party.object else null,
-            .sender = if (sender) |party| party.object else null,
+            .target = .pack(if (target) |party| party.object else null),
+            .sender = .pack(if (sender) |party| party.object else null),
             .words = words,
             .time = now,
         };
@@ -1443,4 +1493,47 @@ test "a joining client's number table is owned until it leaves" {
     try database.removeClient(3);
 
     try std.testing.expect(database.tables[3] == null);
+}
+
+test "objects packed into 8 bytes come back the same" {
+    const objects = [_]?Object{
+        null,
+        .{ .wall = .{ .sector = 678, .wall = 6170 } },
+        .{ .sector = 3 },
+        .{ .actor = 1274 },
+        .{ .actor = std.math.maxInt(usize) },
+        .{ .generator = 9 },
+        .leaked,
+    };
+
+    try std.testing.expectEqual(8, @sizeOf(Packed));
+    try std.testing.expectEqual(36, @sizeOf(Repeat));
+
+    for (objects) |object| try std.testing.expect(std.meta.eql(object, Packed.pack(object).object()));
+}
+
+test "a second open keeps the open list and its storage" {
+    var router = try Router.init(std.testing.allocator);
+    defer router.deinit();
+
+    router.reset();
+
+    var db = try Database.init(std.testing.allocator, .single);
+    defer db.deinit();
+
+    try db.reset(&router);
+
+    var first: [2]Repeat = undefined;
+    var second: [4]Repeat = undefined;
+
+    db.startLinks(&first);
+    try db.post(&router, null, null, .{ 0x7d6, 4, 0, 0 }, 0);
+    db.startLinks(&second);
+
+    try std.testing.expectEqual(@as([*]Repeat, &first), db.repeats.ptr);
+    try std.testing.expectEqual(@as(usize, 1), db.repeat_count);
+
+    db.stopLinks();
+
+    try std.testing.expectEqual(@as(usize, 0), db.repeats.len);
 }

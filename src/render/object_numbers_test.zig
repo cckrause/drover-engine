@@ -8,6 +8,8 @@ const std = @import("std");
 const lab = @import("../assets/lab.zig");
 const campaign = @import("../campaign.zig");
 const Session = @import("session.zig").Session;
+const actor_slots = @import("actor_slots.zig");
+const database = @import("../network/database.zig");
 const shooting = @import("../player/shooting.zig");
 const bits = @import("../util/bits.zig");
 const fixtures = @import("../testing/fixtures.zig");
@@ -94,6 +96,15 @@ test "Hideout's object numbers follow the reference load order" {
 
     try std.testing.expect(db.links_on);
     try std.testing.expectEqual(@as(usize, 0), db.repeat_count);
+
+    var wall_count: usize = 0;
+
+    for (session.level.sectors) |sector| wall_count += sector.walls.len;
+
+    try std.testing.expectEqual(
+        database.Repeats.capacity(session.level.sectors.len, wall_count, actor_slots.capacity + 1),
+        db.repeats.len,
+    );
 
     var geometry_max: u32 = 0;
     var inf_min: u32 = std.math.maxInt(u32);
