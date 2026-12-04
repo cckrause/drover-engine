@@ -40,6 +40,8 @@ pub const movie_decoder_bytes: u64 = @sizeOf(codec.Decoder) + @sizeOf(pcm.Decode
 // The window picture and the copy of the game a menu shows behind it, both
 // in the run step.
 pub const framebuffer_bytes: u64 = 2 * 640 * 480;
+// A menu screen's picture, in the activity step.
+pub const menu_picture_bytes: u64 = 640 * 480;
 // The software renderer's frame storage, in each level step, sized for a
 // 640-wide view and the largest shipped level.
 pub const software_frame_bytes: u64 = @sizeOf(world.Workspace);
@@ -54,7 +56,8 @@ pub const session_queue_bytes: u64 = @sizeOf(session_queues.Storage) +
 // Every actor slot's arrays and the made-order list, in the level step.
 pub const session_actor_bytes: u64 = @sizeOf(actor_slots.Storage) + @sizeOf(actor_slots.Made);
 
-// The router's message storage, allocated with each new game's router.
+// The router's message storage, allocated with each new game's router; one
+// game at a time.
 pub const router_storage_bytes: u64 = message_store.MessageStore.storageBytes(
     router.max_queued_bytes,
     router.max_queued_messages,
@@ -62,6 +65,13 @@ pub const router_storage_bytes: u64 = message_store.MessageStore.storageBytes(
 
 // A network game's object number tables, made when it opens.
 pub const network_tables_bytes: u64 = @sizeOf(database.Table) * database.Kind.network.tables();
+
+// Every entry above once. `stacks.zig` checks that its steps hold exactly
+// this, so an entry added here has to land in a step.
+pub const known_storage_bytes: u64 = limits.current.resource_bytes + resource_handles_bytes +
+    resource_store_bytes + sound_state_bytes + movie_workspace_bytes + movie_decoder_bytes +
+    framebuffer_bytes + menu_picture_bytes + software_frame_bytes + scratch_bytes +
+    session_queue_bytes + session_actor_bytes + router_storage_bytes + network_tables_bytes;
 
 // What the small heap takes from the system, its bookkeeping included.
 pub const reservation_bytes: u64 = MemoryBudget.reservationSize(limits.small_heap_bytes) catch
