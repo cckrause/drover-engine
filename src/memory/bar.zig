@@ -55,33 +55,47 @@ pub fn mib(bytes: u64) f64 {
 /// Fills `buffer` with `parts` in order, the whole buffer standing for
 /// `capacity` bytes: left parts from the left edge, right parts from the
 /// right edge. Each part ends where its running total falls, rounded, so
-/// small parts can't add up to a bar that is too long.
+/// small parts can't add up to a bar that is too long. When both sides round
+/// up into the same character, the left side keeps it.
 pub fn draw(buffer: []u8, parts: []const Part, capacity: u64) void {
     std.debug.assert(capacity > 0);
 
     @memset(buffer, '.');
 
-    const left = fill(buffer, parts, capacity, false);
-    const right = fill(buffer, parts, capacity, true);
+    const left = fill(buffer, parts, capacity, .{ .right = false, .room = buffer.len });
+    const right = fill(buffer, parts, capacity, .{ .right = true, .room = buffer.len - left.chars });
 
-    std.debug.assert(left + right <= capacity);
+    std.debug.assert(left.bytes + right.bytes <= capacity);
+    std.debug.assert(left.chars + right.chars <= buffer.len);
 }
 
-/// Draws the parts of one side; returns the bytes they stand for.
-fn fill(buffer: []u8, parts: []const Part, capacity: u64, right: bool) u64 {
+const Side = struct {
+    right: bool,
+    /// Characters this side may use from its edge.
+    room: usize,
+};
+
+const Filled = struct { bytes: u64, chars: usize };
+
+/// Draws the parts of one side; returns the bytes they stand for and the
+/// characters they took.
+fn fill(buffer: []u8, parts: []const Part, capacity: u64, side: Side) Filled {
     const width: u64 = buffer.len;
     var total: u64 = 0;
     var start: usize = 0;
 
+    std.debug.assert(side.room <= buffer.len);
+
     for (parts) |part| {
-        if (part.right != right) continue;
+        if (part.right != side.right) continue;
 
         total += part.bytes;
         std.debug.assert(total <= capacity);
 
-        const end: usize = @intCast((total * width + capacity / 2) / capacity);
+        const rounded: usize = @intCast((total * width + capacity / 2) / capacity);
+        const end = @min(rounded, side.room);
 
-        if (right) {
+        if (side.right) {
             @memset(buffer[buffer.len - end .. buffer.len - start], part.letter);
         } else {
             @memset(buffer[start..end], part.letter);
@@ -90,7 +104,7 @@ fn fill(buffer: []u8, parts: []const Part, capacity: u64, right: bool) u64 {
         start = end;
     }
 
-    return total;
+    return .{ .bytes = total, .chars = start };
 }
 
 test "parts fill the bar in order and free space is dots" {
@@ -125,4 +139,15 @@ test "right parts fill from the right edge" {
     }, 100);
 
     try std.testing.expectEqualStrings("AAA.....HH", &buffer);
+}
+
+test "both sides rounding up into one character leave it to the left" {
+    var buffer: [10]u8 = undefined;
+
+    draw(&buffer, &.{
+        .{ .letter = 'A', .name = "a", .bytes = 55 },
+        .{ .letter = 'H', .name = "h", .bytes = 45, .right = true },
+    }, 100);
+
+    try std.testing.expectEqualStrings("AAAAAAHHHH", &buffer);
 }

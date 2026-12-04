@@ -51,6 +51,12 @@ pub const Stack = enum {
     story_movie,
 };
 
+/// Every step at once, as if one stack reached them all.
+pub fn all(from: Sizes) u64 {
+    return from.run + from.game + from.scratch_saving + from.scratch_movie +
+        from.level + from.activity;
+}
+
 /// What `stack` holds in each step; steps it has no part in are zero.
 pub fn steps(from: Sizes, stack: Stack) Sizes {
     var result = from;
@@ -68,15 +74,20 @@ pub fn steps(from: Sizes, stack: Stack) Sizes {
         },
     }
 
+    std.debug.assert(result.run == from.run and result.game == from.game);
+    std.debug.assert(all(result) <= all(from));
+
     return result;
 }
 
 /// The block bytes `stack` takes, not counting the small heap.
 pub fn total(from: Sizes, stack: Stack) u64 {
-    const held = steps(from, stack);
+    const result = all(steps(from, stack));
 
-    return held.run + held.game + held.scratch_saving + held.scratch_movie +
-        held.level + held.activity;
+    std.debug.assert(result >= from.run + from.game);
+    std.debug.assert(result <= all(from));
+
+    return result;
 }
 
 /// The stack that takes the most of the block.
@@ -87,12 +98,19 @@ pub fn deepest(from: Sizes) Stack {
         if (total(from, stack) > total(from, best)) best = stack;
     }
 
+    for (std.enums.values(Stack)) |stack| std.debug.assert(total(from, stack) <= total(from, best));
+
     return best;
 }
 
 // `zig build check-memory -Dtarget=x86-windows-gnu` runs this for the
 // 32-bit build, whose game is not built yet.
 comptime {
+    // Each layout entry sits in exactly one step: nothing left out, nothing
+    // counted twice.
+    if (all(sizes) != layout.known_storage_bytes)
+        @compileError("Every layout entry must land in exactly one step");
+
     const deepest_bytes = total(sizes, deepest(sizes));
 
     if (deepest_bytes + sizes.small_heap > sizes.heap)
@@ -109,4 +127,8 @@ test "each stack holds only the steps it reaches" {
     try std.testing.expectEqual(sizes.scratch_movie, ranch.scratch_movie);
     try std.testing.expectEqual(@as(u64, 0), ranch.scratch_saving);
     try std.testing.expectEqual(total(sizes, .story_movie) + sizes.level, total(sizes, .ranch_movie));
+}
+
+test "the steps hold every layout entry exactly once" {
+    try std.testing.expectEqual(layout.known_storage_bytes, all(sizes));
 }

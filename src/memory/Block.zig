@@ -14,14 +14,19 @@
 //!
 //! Each step gives out a normal `std.mem.Allocator`. A free gives bytes back
 //! only when they are the last thing taken in the step; otherwise they stay
-//! until the step closes and count as wasted. A resize changes only the last
-//! thing taken. Lists that grow by copying leave their old copy as waste.
+//! until the step closes and count as wasted, as does the padding in front of
+//! an aligned request. So a step always holds its labels plus its waste.
+//! Growing moves only the last thing taken; anything may shrink, also in a
+//! step below the top, and its tail counts as waste unless it was last.
+//!
+//! Lists that grow by copying leave their old copy as waste. Growing while
+//! the game runs goes against reserving everything at startup; #23
+//! (question 2) allows it as long as the old copy shows as waste.
 //!
 //! Main thread only: the audio callback reads memory taken earlier and never
 //! takes new memory. The block must stay at its address once `init` ran.
 
 const Block = @This();
-const builtin = @import("builtin");
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
@@ -48,6 +53,11 @@ failures: usize,
 first_failure: ?Failure,
 /// Bytes handed back to the system by closing steps (growing setting).
 returned_bytes: usize,
+/// Growing setting: every page handed back and not yet taken again lies in
+/// `reusable_low..reusable_high`, offsets on page bounds inside the free
+/// space between the ends. Empty when low is not below high.
+reusable_low: usize,
+reusable_high: usize,
 thread: Thread,
 
 /// Bytes a closed step's memory is filled with in debug builds, so a pointer
@@ -112,7 +122,9 @@ pub const Step = struct {
     parts: [max_parts]Part = undefined,
     part_count: u8 = 0,
 
-    /// Memory counted as this step's unlabelled part.
+    /// Memory counted as this step's unlabelled part. Calls go through a
+    /// function table: Zig's allocator interface needs one, an exception to
+    /// avoiding calls through pointers.
     pub fn allocator(step: *Step) Allocator {
         std.debug.assert(step.part_count > 0);
 
@@ -120,7 +132,9 @@ pub const Step = struct {
     }
 
     /// Memory counted under `name`, a label kept for the whole run such as
-    /// "geometry" or "actors". The report shows each label's bytes.
+    /// "geometry" or "actors". The report shows each label's bytes. The step
+    /// keeps `name` itself, not a copy, so the text must live as long as the
+    /// block; a string literal does.
     pub fn allocatorFor(step: *Step, name: []const u8) Allocator {
         std.debug.assert(name.len > 0);
 
@@ -145,6 +159,7 @@ pub const Part = struct {
     bytes: usize = 0,
     peak: usize = 0,
 
+    /// Through a function table, as Zig's allocator interface needs.
     fn allocator(part: *Part) Allocator {
         return .{ .ptr = part, .vtable = &.{
             .alloc = alloc,
@@ -208,6 +223,11 @@ pub fn init(block: *Block, memory: []u8, options: Options) void {
         .growing => memory.len >= options.budget,
     });
 
+    // Pages are handed back and taken again by offset, so offsets on page
+    // bounds must be addresses on page bounds.
+    std.debug.assert(options.setting == .fixed or
+        std.mem.isAligned(@intFromPtr(memory.ptr), std.heap.pageSize()));
+
     block.* = .{
         .memory = memory,
         .budget = options.budget,
@@ -221,6 +241,8 @@ pub fn init(block: *Block, memory: []u8, options: Options) void {
         .failures = 0,
         .first_failure = null,
         .returned_bytes = 0,
+        .reusable_low = memory.len,
+        .reusable_high = 0,
         .thread = if (std.debug.runtime_safety) std.Thread.getCurrentId(),
     };
 
@@ -272,10 +294,11 @@ pub fn close(block: *Block, step: *Step) void {
     };
 
     std.debug.assert(region.len == step.held);
+    block.checkCounts(step);
 
     if (std.debug.runtime_safety) @memset(region, closed_fill);
 
-    if (block.setting == .growing) block.returned_bytes += pages.release(region);
+    if (block.setting == .growing) block.release(region);
 
     switch (end) {
         .bottom => block.bottom = step.start,
@@ -326,14 +349,10 @@ fn checkThread(block: *const Block) void {
 }
 
 /// Only the step at the top of its end may take memory.
-fn takingStep(part: *Part) *Step {
-    const step = part.step;
-
+fn checkTaking(step: *const Step) void {
     step.block.checkThread();
     std.debug.assert(step.is_open);
     std.debug.assert(step.block.topStep(step.name.end()) == step.name);
-
-    return step;
 }
 
 /// Whether `memory` is the last thing `step` took, so its end can move.
@@ -349,42 +368,91 @@ fn isLast(block: *const Block, step: *const Step, memory: []const u8) bool {
     };
 }
 
+const Range = struct { low: usize, high: usize };
+
+/// Offsets of what `step` holds: from its start to where the step above it
+/// on the same end starts, or to its end's cursor when it is the top.
+fn stepRange(block: *const Block, step: *const Step) Range {
+    var edge = block.cursor(step.name.end());
+
+    for (&block.steps) |*other| {
+        if (other.is_open and other.below == step.name) edge = other.start;
+    }
+
+    return switch (step.name.end()) {
+        .bottom => .{ .low = step.start, .high = edge },
+        .top => .{ .low = edge, .high = step.start },
+    };
+}
+
+/// `memory` lies inside the block and inside `step`. Memory from another
+/// step, or from one that closed, is a bug.
+fn checkInside(block: *const Block, step: *const Step, memory: []const u8) void {
+    if (!std.debug.runtime_safety) return;
+
+    const base = @intFromPtr(block.memory.ptr);
+    const address = @intFromPtr(memory.ptr);
+
+    std.debug.assert(address >= base and address - base + memory.len <= block.memory.len);
+
+    const range = block.stepRange(step);
+
+    std.debug.assert(address - base >= range.low and address - base + memory.len <= range.high);
+}
+
+/// A step holds exactly its labels plus its waste.
+fn checkCounts(block: *const Block, step: *const Step) void {
+    if (!std.debug.runtime_safety) return;
+
+    var labelled: usize = 0;
+
+    for (step.parts[0..step.part_count]) |part| labelled += part.bytes;
+
+    std.debug.assert(labelled + step.wasted == step.held);
+    std.debug.assert(step.held <= block.memory.len);
+}
+
 /// Moves `end` past `length` bytes at `alignment`; null if the ends would cross.
 fn take(block: *Block, end: End, length: usize, alignment: Alignment) ?[*]u8 {
     const base = @intFromPtr(block.memory.ptr);
     const low = base + block.bottom;
     const high = base + block.top;
 
+    std.debug.assert(low <= high);
+
     if (length > high - low) return null;
 
+    const start = switch (end) {
+        .bottom => alignment.forward(low),
+        .top => alignment.backward(high - length),
+    };
+
+    if (start < low or start > high or length > high - start) return null;
+
     switch (end) {
-        .bottom => {
-            const start = alignment.forward(low);
-
-            if (start > high or length > high - start) return null;
-
-            block.bottom = start + length - base;
-
-            return @ptrFromInt(start);
-        },
-        .top => {
-            const start = alignment.backward(high - length);
-
-            if (start < low) return null;
-
-            block.top = start - base;
-
-            return @ptrFromInt(start);
-        },
+        .bottom => block.bottom = start + length - base,
+        .top => block.top = start - base,
     }
+
+    std.debug.assert(alignment.check(start));
+    std.debug.assert(block.bottom <= block.top);
+
+    return @ptrFromInt(start);
 }
 
 /// After the step's end moved: its held bytes, its peak and the block's.
 fn noteUse(block: *Block, step: *Step) void {
+    const before = step.held;
+
     step.held = switch (step.name.end()) {
         .bottom => block.bottom - step.start,
         .top => step.start - block.top,
     };
+
+    std.debug.assert(block.bottom <= block.top);
+    std.debug.assert(step.held <= block.memory.len);
+
+    if (step.held > before and block.setting == .growing) block.reuse(step.name.end());
 
     step.peak = @max(step.peak, step.held);
 
@@ -395,8 +463,60 @@ fn noteUse(block: *Block, step: *Step) void {
     if (total > block.budget) step.over_budget = @max(step.over_budget, total - block.budget);
 }
 
+/// Growing setting: hands the whole pages of a closing step's `region` back
+/// to the system and remembers them for `reuse`.
+fn release(block: *Block, region: []u8) void {
+    const released = pages.release(region);
+
+    if (released.len == 0) return;
+
+    const offset = @intFromPtr(released.ptr) - @intFromPtr(block.memory.ptr);
+
+    std.debug.assert(offset + released.len <= block.memory.len);
+
+    block.returned_bytes += released.len;
+    block.reusable_low = @min(block.reusable_low, offset);
+    block.reusable_high = @max(block.reusable_high, offset + released.len);
+}
+
+/// Growing setting: marks handed-back pages that `end` just moved into as in
+/// use again, so the system counts them once they are written.
+fn reuse(block: *Block, end: End) void {
+    if (block.reusable_low >= block.reusable_high) return;
+
+    const page = std.heap.pageSize();
+
+    switch (end) {
+        .bottom => {
+            const taken = @min(
+                block.reusable_high,
+                std.mem.alignForward(usize, block.bottom, page),
+            );
+
+            if (taken > block.reusable_low) pages.reuse(block.memory[block.reusable_low..taken]);
+
+            block.reusable_low = @max(block.reusable_low, taken);
+        },
+        .top => {
+            const taken = @max(block.reusable_low, std.mem.alignBackward(usize, block.top, page));
+
+            if (taken < block.reusable_high) pages.reuse(block.memory[taken..block.reusable_high]);
+            block.reusable_high = @min(block.reusable_high, taken);
+        },
+    }
+
+    if (block.reusable_low >= block.reusable_high) {
+        block.reusable_low = block.memory.len;
+        block.reusable_high = 0;
+    }
+
+    std.debug.assert(block.reusable_low >= block.reusable_high or
+        (block.reusable_low >= block.bottom and block.reusable_high <= block.top));
+}
+
 fn recordFailure(block: *Block, step: *const Step, asked: usize) void {
     block.failures += 1;
+
     if (block.first_failure != null) return;
 
     block.first_failure = .{
@@ -414,9 +534,11 @@ fn addBytes(part: *Part, bytes: usize) void {
 
 fn alloc(raw: *anyopaque, length: usize, alignment: Alignment, _: usize) ?[*]u8 {
     const part: *Part = @ptrCast(@alignCast(raw));
-    const step = takingStep(part);
+    const step = part.step;
     const block = step.block;
+    const before = step.held;
 
+    checkTaking(step);
     std.debug.assert(length > 0);
 
     const memory = block.take(step.name.end(), length, alignment) orelse {
@@ -425,25 +547,36 @@ fn alloc(raw: *anyopaque, length: usize, alignment: Alignment, _: usize) ?[*]u8 
     };
 
     block.noteUse(step);
+    // The padding in front stays taken until the step closes.
+    step.wasted += step.held - before - length;
+
     addBytes(part, length);
+    block.checkCounts(step);
 
     return memory;
 }
 
 fn resize(raw: *anyopaque, memory: []u8, alignment: Alignment, length: usize, _: usize) bool {
     const part: *Part = @ptrCast(@alignCast(raw));
-    const step = takingStep(part);
+    const step = part.step;
     const block = step.block;
 
+    block.checkThread();
+    std.debug.assert(step.is_open);
     std.debug.assert(memory.len > 0 and length > 0);
     std.debug.assert(alignment.check(@intFromPtr(memory.ptr)));
+    block.checkInside(step, memory);
 
+    // Shrinking takes nothing, so a step below the top may do it too.
     if (length <= memory.len) {
-        shrink(block, step, memory, length);
+        block.shrink(step, memory, length);
         part.bytes -= memory.len - length;
+        block.checkCounts(step);
 
         return true;
     }
+
+    checkTaking(step);
 
     if (step.name.end() != .bottom or !block.isLast(step, memory)) return false;
 
@@ -455,6 +588,7 @@ fn resize(raw: *anyopaque, memory: []u8, alignment: Alignment, length: usize, _:
 
     block.noteUse(step);
     addBytes(part, extra);
+    block.checkCounts(step);
 
     return true;
 }
@@ -496,12 +630,21 @@ fn remap(raw: *anyopaque, memory: []u8, alignment: Alignment, length: usize, ra:
     if (start < base + block.bottom) return null;
 
     const moved: [*]u8 = @ptrFromInt(start);
+    const before = step.held;
 
     std.mem.copyForwards(u8, moved[0..memory.len], memory);
     block.top = start - base;
 
+    std.debug.assert(alignment.check(start));
+    std.debug.assert(block.bottom <= block.top);
+
     block.noteUse(step);
+
+    // The padding between the new end and the old one stays taken.
+    step.wasted += step.held - before - (length - memory.len);
+
     addBytes(part, length - memory.len);
+    block.checkCounts(step);
 
     return moved;
 }
@@ -514,11 +657,14 @@ fn free(raw: *anyopaque, memory: []u8, _: Alignment, _: usize) void {
     block.checkThread();
     std.debug.assert(step.is_open);
     std.debug.assert(part.bytes >= memory.len);
+    block.checkInside(step, memory);
 
     part.bytes -= memory.len;
 
     if (!block.isLast(step, memory)) {
         step.wasted += memory.len;
+        block.checkCounts(step);
+
         return;
     }
 
@@ -530,6 +676,7 @@ fn free(raw: *anyopaque, memory: []u8, _: Alignment, _: usize) void {
     }
 
     block.noteUse(step);
+    block.checkCounts(step);
 }
 
 const testing = std.testing;
@@ -770,4 +917,78 @@ test "the growing setting passes the budget, names the step and hands pages back
     block.close(level);
     try testing.expectEqual(6 * page, block.returned_bytes);
     block.close(run);
+}
+
+test "a list in a lower step can shrink while a step above it is open" {
+    var memory: [512]u8 align(16) = undefined;
+    var block: Block = undefined;
+
+    testBlock(&block, &memory);
+
+    const level = block.open(.level);
+    var list: std.ArrayList(u32) = .empty;
+
+    try list.ensureTotalCapacityPrecise(level.allocator(), 16);
+    list.appendAssumeCapacity(1);
+
+    const menu = block.open(.menu);
+    const owned = try list.toOwnedSlice(level.allocator());
+
+    try testing.expectEqual(@as(usize, 1), owned.len);
+    try testing.expectEqual(@as(usize, 60), level.wasted);
+    try testing.expectEqual(@as(usize, 64), level.held);
+
+    block.close(menu);
+    block.close(level);
+}
+
+test "padding in front of an aligned request counts as waste" {
+    var memory: [256]u8 align(16) = undefined;
+    var block: Block = undefined;
+
+    testBlock(&block, &memory);
+
+    const game = block.open(.game);
+    const a = game.allocator();
+
+    _ = try a.alloc(u8, 3);
+    const aligned = try a.alignedAlloc(u8, .@"16", 5);
+
+    try testing.expectEqual(@as(usize, 13), game.wasted);
+
+    a.free(aligned);
+
+    try testing.expectEqual(@as(usize, 16), game.held);
+    try testing.expectEqual(@as(usize, 13), game.wasted);
+    try testing.expectEqual(@as(usize, 3), game.parts[0].bytes);
+
+    block.close(game);
+}
+
+test "pages handed back are marked in use again when an end moves into them" {
+    const page = std.heap.pageSize();
+    const range = try pages.take(16 * page);
+    defer pages.giveBack(range);
+
+    var block: Block = undefined;
+
+    block.init(range, .{ .budget = 16 * page, .setting = .growing });
+
+    const first = block.open(.level);
+
+    _ = try first.allocator().alloc(u8, 4 * page);
+    block.close(first);
+
+    try testing.expectEqual(12 * page, block.reusable_low);
+    try testing.expectEqual(16 * page, block.reusable_high);
+
+    const again = block.open(.level);
+
+    _ = try again.allocator().alloc(u8, page + 1);
+    try testing.expectEqual(14 * page, block.reusable_high);
+
+    _ = try again.allocator().alloc(u8, 3 * page);
+    try testing.expect(block.reusable_low >= block.reusable_high);
+
+    block.close(again);
 }
