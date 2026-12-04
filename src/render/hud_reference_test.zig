@@ -167,7 +167,7 @@ test "HUD node transitions and indexed pixels match the reference" {
         hud.?.blend_table = if (case.blend_file) |path| try read(a, path) else null;
         hud.?.color_map = if (case.color_map_file) |path| try read(a, path) else null;
 
-        var present = [_]bool{false} ** 26;
+        var present: [26]bool = @splat(false);
 
         for (case.slots) |slot| {
             try std.testing.expect(slot.slot < present.len);

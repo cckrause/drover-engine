@@ -230,7 +230,7 @@ test "automap live Session combines explored walls weapon HUD and secret text li
     var packet = @import("../player/input.zig").Packet{};
 
     packet.entries[
-        @intFromEnum(
+        @backingInt(
             @import("../player/input.zig").Slot.map,
         )
     ] = .{ .value = 1, .flags = .{ .pressed = true } };
@@ -282,7 +282,7 @@ test "automap controls preserve frame timing layers pan zoom and secret messages
     var packet = @import("../player/input.zig").Packet{};
 
     packet.entries[
-        @intFromEnum(
+        @backingInt(
             @import("../player/input.zig").Slot.map,
         )
     ] = .{ .value = 1, .flags = .{ .pressed = true } };

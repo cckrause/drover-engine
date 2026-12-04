@@ -1200,7 +1200,7 @@ test "specialized sprite columns skip negative prefix in320 and 640 modes" {
         var view: camera.View = undefined;
         view.width = width;
 
-        var pixels = [_]u8{85} ** (640 * 8);
+        var pixels: [640 * 8]u8 = @splat(85);
         var context: Context = undefined;
 
         context.view = &view;

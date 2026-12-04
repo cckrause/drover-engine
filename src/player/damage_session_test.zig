@@ -179,27 +179,27 @@ test "Hideout fall damage commits health audio HUD and lethal continuation" {
         var packet: input.Packet = .{};
 
         packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.forward,
             )
         ] = .{ .value = 5120, .flags = .{ .absolute = true } };
 
         packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.strafe,
             )
         ] = .{ .value = 5120, .flags = .{ .absolute = true } };
 
-        packet.entries[@intFromEnum(input.Slot.speed)] = .{ .value = 300, .flags = .{ .unscaled = true } };
+        packet.entries[@backingInt(input.Slot.speed)] = .{ .value = 300, .flags = .{ .unscaled = true } };
 
         if (lethal) {
             packet.entries[
-                @intFromEnum(
+                @backingInt(
                     input.Slot.jump,
                 )
             ] = .{ .value = 5120, .flags = .{ .absolute = true } };
 
-            packet.entries[@intFromEnum(input.Slot.turn)] = .{ .value = 5120 };
+            packet.entries[@backingInt(input.Slot.turn)] = .{ .value = 5120 };
         }
 
         try session.advance(&packet, 16);

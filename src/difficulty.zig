@@ -32,7 +32,7 @@ pub const Difficulty = enum(u32) {
     }
 
     pub fn set(self: Difficulty) Difficulties {
-        return bits.from(Difficulties, @intCast(@intFromEnum(self) >> 20));
+        return bits.from(Difficulties, @intCast(@backingInt(self) >> 20));
     }
 };
 

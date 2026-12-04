@@ -175,7 +175,7 @@ test "SAN PCM reaches SDL unchanged and pause preserves its cursor" {
         var paused_output: [1024]u8 = @splat(0xa5);
         Device.callback(device, &paused_output, paused_output.len);
 
-        try std.testing.expectEqualSlices(u8, &([_]u8{0} ** paused_output.len), &paused_output);
+        try std.testing.expectEqualSlices(u8, &@as([paused_output.len]u8, @splat(0)), &paused_output);
         try std.testing.expectEqual(cursor, device.stream.play_cursor);
         try std.testing.expectEqual(before_pause, device.time(9000));
 
@@ -202,7 +202,7 @@ test "SAN PCM reaches SDL unchanged and pause preserves its cursor" {
     var silence: [1024]u8 = @splat(0xa5);
     Device.callback(reopened, &silence, silence.len);
 
-    try std.testing.expectEqualSlices(u8, &([_]u8{0} ** silence.len), &silence);
+    try std.testing.expectEqualSlices(u8, &@as([silence.len]u8, @splat(0)), &silence);
     try std.testing.expectEqual(@as(u32, 0), reopened.stream.play_cursor);
     try std.testing.expectEqual(@as(u32, 0), reopened.stream.source_write);
 }

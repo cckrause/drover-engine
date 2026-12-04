@@ -147,7 +147,7 @@ test "Hideout nudge opens TOOLSEC through the live INF task" {
     try std.testing.expectEqual(@as(f32, 0.125), session.level.sectors[20].ceiling.height);
 
     var packet: input.Packet = .{};
-    packet.entries[@intFromEnum(input.Slot.nudge)].flags = .{ .pressed = true };
+    packet.entries[@backingInt(input.Slot.nudge)].flags = .{ .pressed = true };
     try session.advance(&packet, 16);
 
     try std.testing.expectEqual(@as(f32, 0.125), session.level.sectors[20].ceiling.height);

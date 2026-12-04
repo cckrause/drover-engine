@@ -92,11 +92,11 @@ pub const TriggerKind = enum(u8) {
     /// Switches, toggles and single triggers change their wall's frame.
     /// Compared as numbers, as the saved word is.
     pub fn changesWall(self: TriggerKind) bool {
-        const value = @intFromEnum(self);
+        const value = @backingInt(self);
 
-        return value >= @intFromEnum(
+        return value >= @backingInt(
             TriggerKind.switch_once,
-        ) and value <= @intFromEnum(TriggerKind.single);
+        ) and value <= @backingInt(TriggerKind.single);
     }
 };
 
@@ -148,7 +148,7 @@ test "level script flag bits keep their saved positions" {
             TriggerFlags{
                 .required_in_inventory = true,
                 .difficulties = .{},
-                .kind = @enumFromInt(0),
+                .kind = @fromBackingInt(@intCast(0)),
             },
         ),
     );

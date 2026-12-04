@@ -43,7 +43,7 @@ const BubbleCapture = struct {
 
 fn shotWords(shot: weapon.Shot) [11]u32 {
     return .{
-        @intFromEnum(shot.kind),
+        @backingInt(shot.kind),
         @intFromBool(shot.impact_effect),
         @bitCast(shot.damage),
         @bitCast(shot.mass),
@@ -236,7 +236,7 @@ test "bound weapon input, shots and reload match the reference and assets" {
                 };
 
                 packet.entries[
-                    @intFromEnum(
+                    @backingInt(
                         slot,
                     )
                 ].flags = if (message & 1 != 0) .{ .pressed = true } else .{ .released = true };
@@ -498,7 +498,7 @@ test "bound weapon input, shots and reload match the reference and assets" {
 
         try playback.select(&costume, 0, 0, &context);
         var packet: input.Packet = .{};
-        packet.entries[@intFromEnum(input.Slot.reload)].flags = .{ .pressed = true };
+        packet.entries[@backingInt(input.Slot.reload)].flags = .{ .pressed = true };
         try state.inputPacket(&inventory, &packet, 1000);
         context.now = 1000;
         try context.tick(&playback, &costume);
@@ -646,7 +646,7 @@ test "menu reset cancels shot and reload WAX while retaining the reference scope
 
         var packet: input.Packet = .{};
         packet.entries[
-            @intFromEnum(
+            @backingInt(
                 if (case.reload) input.Slot.reload else input.Slot.fire,
             )
         ].flags = .{ .pressed = true };

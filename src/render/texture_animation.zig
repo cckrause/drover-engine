@@ -380,7 +380,7 @@ test "ATX states and spatial requests match shipped script execution" {
             if (sample.action.message) |code|
                 try instance.state.message(
                     animation,
-                    @enumFromInt(code),
+                    @fromBackingInt(@intCast(code)),
                     sample.action.arg1,
                     sample.action.now,
                     &events,

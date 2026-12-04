@@ -132,8 +132,8 @@ fn short(value: i32) i32 {
 }
 
 test "movie copy rejects out of range padding accesses" {
-    const source = [_]u8{1} ** 15;
-    var output = [_]u8{0} ** 32;
+    const source: [15]u8 = @splat(1);
+    var output: [32]u8 = @splat(0);
 
     try std.testing.expectError(
         error.InvalidMovieBlit,

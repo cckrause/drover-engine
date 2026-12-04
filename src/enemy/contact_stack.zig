@@ -113,7 +113,7 @@ pub const Enemy = struct {
 
         self.write(0x14, null);
         self.write(0x18, null);
-        self.write(0x1c, @intFromEnum(MessageCode.trigger));
+        self.write(0x1c, @backingInt(MessageCode.trigger));
         self.write(0x20, 4);
         self.write(0x24, 0);
         self.write(0x28, 0);

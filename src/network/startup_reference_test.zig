@@ -76,7 +76,7 @@ test "single-player start-up requests match the reference server" {
     var router = try Router.init(a);
     defer router.deinit();
     var server: server_module.Server = .{};
-    var game_type: GameType = @enumFromInt(0);
+    var game_type: GameType = @fromBackingInt(@intCast(0));
     var mode: u32 = 0;
     var loaded = false;
     var user_messages_buffer: server_module.UserMessageBuffer = undefined;
@@ -96,7 +96,7 @@ test "single-player start-up requests match the reference server" {
                 @intCast(queue),
             )) |taken| router.release(taken);
         } else if (std.mem.eql(u8, kind, "setup")) {
-            game_type = @enumFromInt(int(op, "game_type"));
+            game_type = @fromBackingInt(@intCast(int(op, "game_type")));
             router.own_client = int(op, "own");
             mode = int(op, "mode");
             loaded = op.get("loaded").?.bool;
@@ -111,7 +111,7 @@ test "single-player start-up requests match the reference server" {
         } else if (std.mem.eql(u8, kind, "game_info")) {
             var record: [@sizeOf(message.GameRecord)]u8 = undefined;
             _ = try std.fmt.hexToBytes(&record, op.get("record").?.string);
-            const game_record: message.GameRecord = @bitCast(record);
+            const game_record = std.mem.bytesToValue(message.GameRecord, std.mem.asBytes(&record));
             try server_module.postGameInfo(&router, &game_record);
         } else if (std.mem.eql(u8, kind, "request_game_info")) {
             try server_module.requestGameInfo(&router);
@@ -208,8 +208,9 @@ test "single-player start-up requests match the reference server" {
 
                 switch (message.get(got, message.number_offset)) {
                     0x406 => {
-                        var record: message.GameRecord = @bitCast(
-                            @as([@sizeOf(message.GameRecord)]u8, @splat(0xa5)),
+                        var record = std.mem.bytesToValue(
+                            message.GameRecord,
+                            &@as([@sizeOf(message.GameRecord)]u8, @splat(0xa5)),
                         );
 
                         try message.readGameInfo(got, &record);

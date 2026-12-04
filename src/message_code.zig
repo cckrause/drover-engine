@@ -28,7 +28,7 @@ pub const MessageCode = enum(u32) {
 
     /// The codes a generator takes, including some nothing names.
     pub fn reachesGenerators(self: MessageCode) bool {
-        const value = @intFromEnum(self);
+        const value = @backingInt(self);
 
         return (value >= 0x7d4 and value <= 0x7de) or value == 0x7e1 or value == 0x7e2;
     }

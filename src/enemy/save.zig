@@ -111,7 +111,7 @@ pub fn writeGenWithAudio(
 
     for (state.records.items, 0..) |record, record_index| {
         try writer.integer(u32, record.id);
-        try writer.integer(u32, @intFromEnum(record.kind));
+        try writer.integer(u32, @backingInt(record.kind));
         try writer.string(record.generatee);
         try writer.float(record.position.x);
         try writer.float(record.position.y);
@@ -134,7 +134,7 @@ pub fn writeGenWithAudio(
         try writer.boolean(record.los);
         try writer.integer(u32, state.childCount(record_index));
 
-        if (@intFromEnum(record.kind) >= 2) {
+        if (@backingInt(record.kind) >= 2) {
             for (0..record.sound_children) |_| try writer.integer(u32, 1);
         } else for (state.actorChildren()) |child| if (child.record == record_index) {
             if (child.source >= actor_ids.len) return error.InvalidSavedGeneratorActor;

@@ -23,22 +23,18 @@ pub const EngineState = struct {
     previous_scenario: u32,
 
     pub fn write(self: EngineState, writer: *stream.Writer) !void {
-        inline for (std.meta.fields(
-            EngineState,
-        )) |field| {
-            const value = @field(self, field.name);
-            try writer.integer(u32, if (field.type == GameType) @intFromEnum(value) else value);
+        inline for (@typeInfo(EngineState).@"struct".field_names) |name| {
+            const value = @field(self, name);
+            try writer.integer(u32, if (@TypeOf(value) == GameType) @backingInt(value) else value);
         }
     }
 
     pub fn read(reader: *stream.Reader) !EngineState {
         var state: EngineState = undefined;
 
-        inline for (std.meta.fields(
-            EngineState,
-        )) |field| {
+        inline for (@typeInfo(EngineState).@"struct".field_names) |name| {
             const value = try reader.integer(u32);
-            @field(state, field.name) = if (field.type == GameType) @enumFromInt(value) else value;
+            @field(state, name) = if (@FieldType(EngineState, name) == GameType) @fromBackingInt(@intCast(value)) else value;
         }
 
         return state;
@@ -199,12 +195,12 @@ test "save header, story reference and statistics match the reference" {
     const a = std.testing.allocator;
     var engine: EngineState = undefined;
 
-    inline for (std.meta.fields(EngineState), 0..) |field, i| {
-        @field(engine, field.name) = if (field.type == GameType) @enumFromInt(11 + i) else 11 + i;
+    inline for (@typeInfo(EngineState).@"struct".field_names, 0..) |name, i| {
+        @field(engine, name) = if (@FieldType(EngineState, name) == GameType) @fromBackingInt(@intCast(11 + i)) else 11 + i;
     }
 
     const header: Header = .{
-        .description = "ORACLE".* ++ [_]u8{0} ** 9,
+        .description = "ORACLE".* ++ @as([9]u8, @splat(0)),
         .thumbnail = .{ .width = 2, .height = 2, .pixels = &.{ 1, 2, 3, 4 } },
         .mounted_disc = 1,
         .level_archive = "hideout",
@@ -215,12 +211,15 @@ test "save header, story reference and statistics match the reference" {
         .recipe = .{ .disc = 1, .filename = "OUTLAWS.RCS", .ordinal = 2 },
     };
 
-    var statistics: Statistics = .{ .accumulated = undefined, .level = undefined };
+    var accumulated: [15]u32 = undefined;
+    var level: [15]u32 = undefined;
 
     for (0..15) |i| {
-        statistics.accumulated.?[i] = @intCast(100 + i);
-        statistics.level[i] = @intCast(115 + i);
+        accumulated[i] = @intCast(100 + i);
+        level[i] = @intCast(115 + i);
     }
+
+    const statistics: Statistics = .{ .accumulated = accumulated, .level = level };
 
     var writer: stream.Writer = .{ .allocator = a };
     defer writer.deinit();

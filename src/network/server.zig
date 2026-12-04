@@ -308,7 +308,7 @@ pub fn processRequests(server: *Server, router: *Router, context: Context) !void
                 server.starts[server.start_count] = try message.readStart(bytes);
                 server.start_count += 1;
             },
-            @intFromEnum(MessageCode.user) => {
+            @backingInt(MessageCode.user) => {
                 if (bytes.len < message.words_size) return error.MalformedNetworkMessage;
                 try context.user_messages.append(
                     @bitCast(message.get(bytes, message.word_offsets[1])),

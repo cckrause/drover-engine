@@ -138,7 +138,7 @@ fn classes(a: std.mem.Allocator, configs: []const Class) !inf.Runtime {
     for (configs, result.elevators) |config, *e| {
         e.* = .{
             .sector = 0,
-            .kind = @enumFromInt(config.kind),
+            .kind = @fromBackingInt(@intCast(config.kind)),
             .speed = config.speed,
             .value = config.value,
             .runtime_flags = .{ .moving = config.active },

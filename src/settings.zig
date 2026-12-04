@@ -199,5 +199,5 @@ test "registry paths of the root and of a user's section" {
     try std.testing.expectEqualStrings("3", (try store.read(null, null, "Gamma")).?);
     try std.testing.expect(try store.read("", "SOUND", "Master Volume") == null);
     try std.testing.expectError(error.UnknownSetting, store.write("", "SOUND", "Master Volume", "100"));
-    try std.testing.expectError(error.SettingTooLong, store.write(null, null, "Gamma", "1" ** 65));
+    try std.testing.expectError(error.SettingTooLong, store.write(null, null, "Gamma", &@as([65]u8, @splat('1'))));
 }

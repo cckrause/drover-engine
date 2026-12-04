@@ -36,7 +36,7 @@ fn m2(comptime R: type, obj: Id, sel: [:0]const u8, a: anytype, b: anytype) R {
 const Rect = extern struct { x: f64, y: f64, w: f64, h: f64 };
 
 fn string(a: std.mem.Allocator, text: []const u8) !Id {
-    const z = try a.dupeZ(u8, text);
+    const z = try a.dupeSentinel(u8, text, 0);
     defer a.free(z);
 
     return m1(Id, objc_getClass("NSString"), "stringWithUTF8String:", @as([*:0]const u8, z));

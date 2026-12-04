@@ -546,7 +546,7 @@ fn logicMessage(session: anytype, index: usize, code: u32, bytes: ?[]const u8) !
 
     switch (cmm.resolve(actor.logic_name) catch return error.NetworkActorLogicNotPorted) {
         .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream => {},
-        .projectile_dispatch => if (code == @intFromEnum(MessageCode.damage)) {
+        .projectile_dispatch => if (code == @backingInt(MessageCode.damage)) {
             const value = try message.readDamage(bytes orelse return error.MalformedNetworkMessage);
             const sender = message.get(bytes.?, message.sender_offset);
             const from: ?usize = if (sender == 0) null else if (session.database.find(

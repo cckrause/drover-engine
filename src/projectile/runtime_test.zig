@@ -648,7 +648,7 @@ test "projectile pickup and sound save records match the reference writers and r
     for (corpus.cases) |case| {
         const value = case.record;
         const expected: codec.Record = .{
-            .kind = @enumFromInt(value.kind),
+            .kind = @fromBackingInt(@intCast(value.kind)),
             .held = value.held,
             .explode = value.explode,
             .deadline = value.deadline,
@@ -677,7 +677,7 @@ test "projectile pickup and sound save records match the reference writers and r
         try reader.end();
 
         try std.testing.expectEqualDeep(expected, restored);
-        try std.testing.expectEqualDeep([_]u32{0} ** 7, case.omitted_words);
+        try std.testing.expectEqualDeep(@as([7]u32, @splat(0)), case.omitted_words);
 
         if (value.pickup) |ground| try std.testing.expect(ground.enabled);
     }

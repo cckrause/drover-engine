@@ -153,7 +153,7 @@ fn gain(db: i32) f32 {
 test "sounds play from their samples at any rate, loop and complete" {
     const pcm = [_]u8{ 0, 0x40, 0, 0xc0, 0, 0, 0, 0x40 };
     var sound = Sound.init(&pcm, 1, 16);
-    var output = [_]f32{0} ** 12;
+    var output: [12]f32 = @splat(0);
 
     sound.playing = true;
     sound.loop = true;
@@ -191,7 +191,7 @@ test "sounds play from their samples at any rate, loop and complete" {
 test "eight-bit stereo sounds interpolate each channel" {
     const pcm = [_]u8{ 128, 0, 192, 128 };
     var sound = Sound.init(&pcm, 2, 8);
-    var output = [_]f32{0} ** 4;
+    var output: [4]f32 = @splat(0);
 
     sound.playing = true;
 
@@ -205,7 +205,7 @@ test "eight-bit stereo sounds interpolate each channel" {
 test "the music ring hands out what was written and stays silent when empty" {
     var storage: [6]f32 = undefined;
     var ring: Ring = .{ .samples = &storage, .playing = true };
-    var output = [_]f32{0} ** 4;
+    var output: [4]f32 = @splat(0);
 
     ring.write(&.{ 0.25, -0.25, 0.5, -0.5 });
     ring.mix(output[0..2]);
