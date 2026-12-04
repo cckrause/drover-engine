@@ -18,12 +18,14 @@ const Session = @import("render/session.zig").Session;
 const build_options = @import("build_options");
 
 const audio_runtime = @import("audio/runtime.zig");
-const memory_limits = @import("memory/limits.zig");
 const Block = @import("memory/Block.zig");
 const Counter = @import("memory/Counter.zig");
-const memory_pages = @import("memory/pages.zig");
 const Scratch = @import("memory/Scratch.zig");
+const memory_bar = @import("memory/bar.zig");
+const memory_limits = @import("memory/limits.zig");
+const memory_pages = @import("memory/pages.zig");
 const MemoryBudget = @import("platform/MemoryBudget.zig");
+const ResourceStore = @import("platform/ResourceStore.zig");
 const asset_installer = @import("platform/asset_installer.zig");
 const audio_platform = @import("platform/audio.zig");
 const c_memory = @import("platform/c_memory.zig");
@@ -33,8 +35,6 @@ const memory_hooks = @import("platform/memory_hooks.zig");
 const mission = @import("platform/mission.zig");
 const mission_menu = @import("platform/mission_menu.zig");
 const movie_platform = @import("platform/movie.zig");
-const memory_bar = @import("memory/bar.zig");
-const ResourceStore = @import("platform/ResourceStore.zig");
 const network_join = @import("platform/network_join.zig");
 const network_lobby_platform = @import("platform/network_lobby.zig");
 const network_menu_platform = @import("platform/network_menu.zig");
@@ -127,6 +127,7 @@ pub fn main(init: std.process.Init) !void {
         if (err == error.OutOfMemory or err == error.MemoryBudgetExceeded or c_memory.exhausted()) {
             printMemoryUse(memory);
             printBlockUse(&block);
+
             const state = memory.stats();
             std.log.err("memory profile {s} exceeded: capacity {d} MiB, reserved {d} bytes, peak {d} bytes; fix residency or review the build profile", .{
                 @tagName(
@@ -333,7 +334,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
             const work = scratch.borrow();
             defer work.end();
-            const selected = (try asset_installer.run(init, work.memory(), &startup_window.?)) orelse return;
+            const selected = (try asset_installer.run(
+                init,
+                work.memory(),
+                &startup_window.?,
+            )) orelse return;
 
             owned_data_path = try run_step.allocatorFor("data path").dupe(u8, selected.path);
         }
@@ -365,6 +370,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     const archive = resources.archive(.system_1);
 
     try resources.readRunEntries(archive, title.current.run_entries);
+
     var mounts = mission.Mounts.init(data_path, archive);
     var shell = try Shell.init(archive, block, initial_menu);
     defer shell.deinit();
@@ -470,6 +476,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
         data_path,
         archive,
     );
+
     // Its tables go when the run step closes.
     defer audio.endLevel();
 
@@ -546,11 +553,14 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
                 const startup = &shell.startup.?;
                 // The carry state waits in scratch, under the story movies,
-                // until the next level has read it.
+                // until the next level has read it. Scratch sits on top of
+                // the game's memory, so it is given back before the game
+                // can end.
                 const carry_memory = scratch.take();
-                defer scratch.give();
+                var carry_held = true;
+                defer if (carry_held) scratch.give();
                 var carry = try loaded.campaignState(carry_memory);
-                defer carry.deinit();
+                defer if (carry_held) carry.deinit();
 
                 persistent_state = loaded.persistentState();
                 engine_clock_offset = player_input.last_sample -% loaded.animation_time;
@@ -580,6 +590,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 if (story_result == .quit or story_result == .frame_limit) break :main_loop;
 
                 if (startup.currentEvent() == null) {
+                    carry.deinit();
+                    scratch.give();
+
+                    carry_held = false;
+
                     const mouse = mission_menu.mouseState();
                     try shell.endGame(
                         archive,
@@ -614,7 +629,14 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
                 try next.bindAudio(audio);
                 try audio.engine.updateListener(next.audioListener());
-                try audio.beginLevel(init.io, next.arena.allocator(), &next.level, next.geometry_archive, c.SDL_GetTicks());
+                try audio.beginLevel(
+                    init.io,
+                    next.arena.allocator(),
+                    &next.level,
+                    next.geometry_archive,
+                    c.SDL_GetTicks(),
+                );
+
                 try audio.beginAmbient(&next.level, &next.objects, startup.difficulty);
                 try audio_device.sync(audio);
 
@@ -681,7 +703,14 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 try next.bindAudio(audio);
                 shell.startup.?.bindLevel();
                 try audio.engine.updateListener(next.audioListener());
-                try audio.beginLevel(init.io, next.arena.allocator(), &next.level, next.geometry_archive, c.SDL_GetTicks());
+                try audio.beginLevel(
+                    init.io,
+                    next.arena.allocator(),
+                    &next.level,
+                    next.geometry_archive,
+                    c.SDL_GetTicks(),
+                );
+
                 try audio.beginAmbient(&next.level, &next.objects, shell.startup.?.difficulty);
                 try audio_device.sync(audio);
                 player_input.clearLevelKeys();
@@ -702,6 +731,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
             const game_pixels = behind_menu;
 
             @memcpy(game_pixels, pixels);
+
             const game_palette = palette;
             const result = popup: {
                 // The game waits while the popup is open, so the level does
@@ -856,9 +886,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
                                 // The menu closes before the old level does.
                                 saving_open = false;
+
                                 block.close(saving_step);
 
                                 warnViewBox(&view);
+
                                 const restored = try restoreGame(
                                     block,
                                     scratch,
@@ -1061,9 +1093,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                         const path = try catalog.savePath(&path_buffer, selected.slot);
 
                         saving_open = false;
+
                         block.close(saving_step);
 
                         warnViewBox(&view);
+
                         const restored = try restoreGame(
                             block,
                             scratch,
@@ -1184,6 +1218,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                         data_path,
                                         archive,
                                     );
+
                                     const level_entry = startup.currentEvent() orelse return error.CampaignHasNoLevel;
 
                                     try mounts.selectDisc(level_entry.disc);
@@ -1752,7 +1787,12 @@ const CheckedSave = struct {
 
 /// Reads the save at `path` and checks that it fits its campaign, and
 /// mounts the disc it was made on.
-fn checkSave(scratch: *Scratch, io: std.Io, path: []const u8, mounts: *mission.Mounts) !CheckedSave {
+fn checkSave(
+    scratch: *Scratch,
+    io: std.Io,
+    path: []const u8,
+    mounts: *mission.Mounts,
+) !CheckedSave {
     const memory = scratch.take();
     defer scratch.give();
 

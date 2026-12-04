@@ -47,6 +47,10 @@ pub const damage_size = 0x36;
 
 pub const corpse_capacity = 0x20 + 0x100;
 
+/// An item name up to 255 bytes, the longest archive entry name, and its
+/// ending zero.
+pub const server_create_capacity = 0x22 + 0x100;
+
 pub const comment_capacity = header_size + 0x180;
 
 pub const frag_update_capacity = 0x18 + 4 * 256;

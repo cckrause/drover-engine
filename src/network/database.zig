@@ -292,9 +292,16 @@ pub const Database = struct {
         );
 
         if (repeat == 0)
-            try router.postHereAndEveryone(to.number, .{ .code = @intCast(words[0]), .must_arrive = true }, &bytes)
+            try router.postHereAndEveryone(to.number, .{
+                .code = @intCast(words[0]),
+                .must_arrive = true,
+            }, &bytes)
         else
-            _ = try router.post(to.number, .{ .code = @intCast(words[0]), .repeat = true, .must_arrive = true }, &bytes);
+            _ = try router.post(
+                to.number,
+                .{ .code = @intCast(words[0]), .repeat = true, .must_arrive = true },
+                &bytes,
+            );
     }
 
     /// Notes a message in the list of recent ones and says whether it was
@@ -328,7 +335,11 @@ pub const Database = struct {
         }
 
         if (self.repeat_count == max_repeats) {
-            std.log.warn("network: the list of recent messages is full; message 0x{x} is not remembered", .{words[0]});
+            std.log.warn(
+                "network: the list of recent messages is full; message 0x{x} is not remembered",
+                .{words[0]},
+            );
+
             return false;
         }
 
@@ -338,6 +349,7 @@ pub const Database = struct {
             .words = words,
             .time = now,
         };
+
         self.repeat_count += 1;
 
         return false;
@@ -686,7 +698,11 @@ pub const Database = struct {
 
         self.player_count = 0;
 
-        if (context.game_type == .joined) try self.countHolderOnce(router, context.mode, context.now);
+        if (context.game_type == .joined) try self.countHolderOnce(
+            router,
+            context.mode,
+            context.now,
+        );
 
         try self.listPlayers(router, context.mode);
         self.holder_clock = context.now;
@@ -988,6 +1004,7 @@ pub const Database = struct {
     fn strip(self: *Database, bytes: []u8) u32 {
         var number: message.Number = @bitCast(message.get(bytes, message.number_offset));
         const repeat = number.repeat;
+
         number.repeat = false;
         message.set(bytes, message.number_offset, @bitCast(number));
         self.repeat_previous = if (repeat) self.swapRepeat(1) else null;
@@ -1153,12 +1170,11 @@ pub const BoardEntry = struct {
     }
 };
 
+/// Runs during play, while the game's memory cannot take more, so the
+/// message is built on the stack.
 pub fn requestServerCreate(router: *Router, value: message.HaveServerCreate) !void {
-    if (value.name.len > std.math.maxInt(usize) - 0x23) return error.MalformedNetworkMessage;
-
-    const buffer = try router.allocator.alloc(u8, value.name.len + 0x23);
-    defer router.allocator.free(buffer);
-    const bytes = try message.haveServerCreate(buffer, router.own_client, value);
+    var buffer: [message.server_create_capacity]u8 = undefined;
+    const bytes = try message.haveServerCreate(&buffer, router.own_client, value);
 
     _ = try router.post(0x100800, .{ .code = 0x415, .buffered = true, .must_arrive = true }, bytes);
 }
@@ -1173,7 +1189,11 @@ pub fn comment(router: *Router, text: []const u8, destination: u32) !void {
     message.set(bytes, message.sender_offset, (router.own_client & 0xff) << 11);
     message.set(bytes, message.reply_offset, destination);
 
-    _ = try router.post(destination, .{ .code = 0x40a, .buffered = true, .must_arrive = true }, bytes);
+    _ = try router.post(
+        destination,
+        .{ .code = 0x40a, .buffered = true, .must_arrive = true },
+        bytes,
+    );
 }
 
 pub fn sendConfiguration(router: *Router, bits: u32) !void {
@@ -1369,6 +1389,37 @@ test "PostFragDelta adds to the client and, outside mode 1, to its team" {
             .{ .client = 256, .team = 0xffffffff, .points = 1 },
             context,
         ),
+    );
+}
+
+test "asking the server for an item takes no game memory" {
+    var router = try Router.init(std.testing.allocator);
+    defer router.deinit();
+
+    router.reset();
+
+    // During play the game's memory sits under the frame's scratch memory
+    // and cannot take more.
+    const game_memory = router.allocator;
+
+    router.allocator = std.testing.failing_allocator;
+    defer router.allocator = game_memory;
+
+    const place: message.HaveServerCreate = .{
+        .sector = 3,
+        .position = .{ 0, 0, 0 },
+        .kind = 0,
+        .name = "AMMOBOX.ITM",
+    };
+
+    try requestServerCreate(&router, place);
+
+    var too_long = place;
+    too_long.name = "x" ** 0x100;
+
+    try std.testing.expectError(
+        error.MalformedNetworkMessage,
+        requestServerCreate(&router, too_long),
     );
 }
 
