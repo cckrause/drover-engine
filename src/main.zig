@@ -335,15 +335,25 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
         if (owned_data_path == null) {
             startup_window = try platform.Window.init(pixels, menu.width, menu.height);
 
-            const work = scratch.borrow();
-            defer work.end();
-            const selected = (try asset_installer.run(
-                init,
-                work.memory(),
-                &startup_window.?,
-            )) orelse return;
+            // The installer works in scratch; its answer moves to the run step
+            // only after scratch is given back, as the run step lies below it.
+            var chosen: [std.fs.max_path_bytes]u8 = undefined;
+            const chosen_len = chosen: {
+                const work = scratch.borrow();
+                defer work.end();
+                const selected = (try asset_installer.run(
+                    init,
+                    work.memory(),
+                    &startup_window.?,
+                )) orelse return;
 
-            owned_data_path = try run_step.allocatorFor("data path").dupe(u8, selected.path);
+                if (selected.path.len > chosen.len) return error.NameTooLong;
+
+                @memcpy(chosen[0..selected.path.len], selected.path);
+                break :chosen selected.path.len;
+            };
+
+            owned_data_path = try run_step.allocatorFor("data path").dupe(u8, chosen[0..chosen_len]);
         }
 
         data_path = owned_data_path.?;

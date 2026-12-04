@@ -5,8 +5,10 @@
 //! extension driver of the asked-for category; its display name is taken
 //! from the same table. The PE string table is read directly instead of
 //! loading the library. With no readable folder nothing is found, which
-//! leaves the controls buttons disabled.
+//! leaves the controls buttons disabled. The browser version has no driver
+//! files, so it finds none.
 
+const builtin = @import("builtin");
 const std = @import("std");
 
 pub fn names(
@@ -15,6 +17,8 @@ pub fn names(
     directory: []const u8,
     category: []const u8,
 ) ![]const []const u8 {
+    if (builtin.os.tag == .emscripten) return error.NoDriverFilesInBrowser;
+
     var result: std.ArrayList([]const u8) = .empty;
     errdefer free(a, result.items);
     var dir = try std.Io.Dir.cwd().openDir(io, directory, .{ .iterate = true });

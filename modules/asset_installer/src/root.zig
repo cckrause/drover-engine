@@ -4,6 +4,7 @@ pub const Store = @import("store.zig").Store;
 pub const Kind = @import("store.zig").Kind;
 pub const media = @import("media.zig");
 pub const macos = @import("platform/macos.zig");
+pub const web = @import("platform/web.zig");
 
 test {
     _ = @import("media.zig");

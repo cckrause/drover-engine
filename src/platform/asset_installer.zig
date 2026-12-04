@@ -11,6 +11,7 @@ const std = @import("std");
 const installer = @import("asset_installer");
 
 const title = @import("../game/title.zig");
+const game_folder = @import("game_folder.zig");
 const sdl = @import("sdl.zig");
 
 const native = if (builtin.os.tag == .macos) sdl.c else struct {};
@@ -41,11 +42,25 @@ pub fn bundledPath(a: std.mem.Allocator, io: std.Io) !?[]u8 {
 /// Installs the game files if needed. All its work, and the returned path,
 /// live in `a`.
 pub fn run(init: std.process.Init, a: std.mem.Allocator, window: *sdl.Window) !?Selection {
-    return if (builtin.os.tag == .macos) runMac(
-        init,
+    return switch (builtin.os.tag) {
+        .macos => runMac(init, a, window),
+        .emscripten => runWeb(init, a, window),
+        else => error.AssetInstallerRequiresMacOS,
+    };
+}
+
+const web_root = game_folder.browser_storage ++ "/assets";
+
+fn runWeb(init: std.process.Init, a: std.mem.Allocator, window: *sdl.Window) !?Selection {
+    var store = try installer.Store.init(a, init.io, web_root);
+    defer store.deinit();
+    const kind = if (try store.installed(.retail)) installer.Kind.retail else (try installer.web.run(
         a,
-        window,
-    ) else error.AssetInstallerRequiresMacOS;
+        &store,
+        .{ .context = window, .pump = pump },
+    )) orelse return null;
+
+    return .{ .path = try store.dataPath(kind), .kind = kind };
 }
 
 fn pump(_: *anyopaque) bool {

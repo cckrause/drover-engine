@@ -265,14 +265,21 @@ fn addWeb(
     const link = b.addSystemCommand(&.{b.pathJoin(&.{ emscripten, "emcc" })});
 
     link.addArtifactArg(library);
+    link.addArg("--js-library");
+    link.addFileArg(b.path("web/js/drover_lib.js"));
     link.addArgs(&.{
         "-sUSE_SDL=2",
         "-sASYNCIFY",
         "-sFORCE_FILESYSTEM",
         "-lidbfs.js",
+        // The page mounts the storage folder and puts chosen files in place.
+        "-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,addRunDependency,removeRunDependency",
         b.fmt("-sSTACK_SIZE={d}", .{web_stack_bytes}),
+        b.fmt("-sASYNCIFY_STACK_SIZE={d}", .{web_asyncify_stack_bytes}),
         b.fmt("-sINITIAL_MEMORY={d}", .{webMemoryBytes(limits.heap_bytes)}),
         if (optimize == .debug) "-O0" else "-O2",
+        // Function names in the browser's stack traces.
+        "--profiling-funcs",
         "-o",
     });
 
@@ -283,14 +290,20 @@ fn addWeb(
         .install_dir = .prefix,
         .install_subdir = "web",
     }).step);
+    web_step.dependOn(&b.addInstallFile(b.path("web/index.html"), "web/index.html").step);
+    web_step.dependOn(&b.addInstallFile(b.path("web/js/page.js"), "web/js/page.js").step);
 }
 
 /// The browser's stack for the game's main loop, the same as a macOS main
 /// thread gets.
 const web_stack_bytes = 8 << 20;
 
+/// Where Asyncify keeps the paused call chain while the browser runs. The
+/// engine's waits sit deep inside menus, movies and level frames.
+const web_asyncify_stack_bytes = 1 << 20;
+
 /// emscripten's own memory beyond the stack and the game's heap: program
-/// data, its allocator's bookkeeping and Asyncify's saved stacks.
+/// data, its allocator's bookkeeping and Asyncify's saved call chain.
 const web_room_bytes = 16 << 20;
 
 /// The page's whole memory, fixed for its lifetime: the game's heap (block
