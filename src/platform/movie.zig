@@ -60,8 +60,9 @@ pub fn playWithInput(
     limit: ?usize,
     input: ?*sdl.PlayerInput,
 ) !Result {
-    const allocator = scratch.take();
-    defer scratch.give();
+    const work = scratch.borrow();
+    defer work.end();
+    const allocator = work.memory();
     const workspace = try Workspace.create(allocator);
     var file = try MovieFile.open(io, path);
     defer file.close();

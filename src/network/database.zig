@@ -16,8 +16,30 @@ const router_module = @import("router.zig");
 const Router = router_module.Router;
 const messages_module = @import("../assets/messages.zig");
 const qsort = @import("../util/qsort.zig");
+const max_players = @import("driver.zig").max_players;
 
 pub const Table = [0x800]Entry;
+
+/// What kind of game the database serves, which sets how many number tables
+/// it can hold at once.
+pub const Kind = enum {
+    /// Only the two tables made at the start.
+    single,
+    /// One per connected client, at most the driver's players, and table 2,
+    /// which is made at the start even when no client has that number.
+    network,
+
+    pub fn tables(kind: Kind) usize {
+        return switch (kind) {
+            .single => 2,
+            .network => max_players + 1,
+        };
+    }
+};
+
+/// Remembered recent messages. Nothing in the game posts object messages
+/// yet; the size is to be worked out from the first callers' worst case.
+pub const max_repeats = 256;
 
 pub const comment_text_limit = 0x180;
 
@@ -55,9 +77,48 @@ pub const Object = union(enum) {
     leaked,
 };
 
+/// One object number's record, packed into 12 bytes: what the number names
+/// in the top three bits of `head` with its first index below them.
 pub const Entry = struct {
-    object: ?Object = null,
+    head: u32 = 0,
+    second: u32 = 0,
     freed: u32 = 0,
+
+    const index_bits = 29;
+    const index_mask: u32 = (1 << index_bits) - 1;
+    const Tag = enum(u3) { none, wall, sector, actor, generator, leaked };
+
+    pub fn object(self: Entry) ?Object {
+        const packed_index = self.head & index_mask;
+        const index: usize = if (packed_index == index_mask) std.math.maxInt(usize) else packed_index;
+
+        return switch (@as(Tag, @enumFromInt(self.head >> index_bits))) {
+            .none => null,
+            .wall => .{ .wall = .{ .sector = index, .wall = self.second } },
+            .sector => .{ .sector = index },
+            .actor => .{ .actor = index },
+            .generator => .{ .generator = index },
+            .leaked => .leaked,
+        };
+    }
+
+    fn store(self: *Entry, value: ?Object) void {
+        const tag: Tag, const first: usize, const second: usize = if (value) |named| switch (named) {
+            .wall => |wall| .{ .wall, wall.sector, wall.wall },
+            .sector => |index| .{ .sector, index, 0 },
+            .actor => |index| .{ .actor, index, 0 },
+            .generator => |index| .{ .generator, index, 0 },
+            .leaked => .{ .leaked, 0, 0 },
+        } else .{ .none, 0, 0 };
+
+        // The largest index stands for the largest number, the local player.
+        const packed_index: u32 = if (first == std.math.maxInt(usize)) index_mask else @intCast(first);
+
+        std.debug.assert(first == std.math.maxInt(usize) or first < index_mask);
+
+        self.head = @as(u32, @intFromEnum(tag)) << index_bits | packed_index;
+        self.second = @intCast(second);
+    }
 };
 
 pub const Party = struct { object: Object, number: u32 };
@@ -66,6 +127,9 @@ pub const Repeat = struct { target: ?Object, sender: ?Object, words: [4]u32, tim
 
 pub const Database = struct {
     allocator: std.mem.Allocator,
+    /// Every table the game can hold, made when it opens.
+    pool: []Table,
+    pool_used: std.StaticBitSet(Kind.network.tables()) = .initEmpty(),
     record: message.GameRecord = .{},
     tables: [router_module.client_slots]?*Table = @splat(null),
     last: [router_module.client_slots]u32 = @splat(0),
@@ -73,7 +137,9 @@ pub const Database = struct {
     repeating: u32 = 0,
     repeat_previous: ?u32 = null,
     held: ?struct { bytes: []u8, repeat: ?u32 } = null,
-    repeats: ?std.ArrayList(Repeat) = null,
+    links_on: bool = false,
+    repeats: [max_repeats]Repeat = undefined,
+    repeat_count: usize = 0,
     player_order: [router_module.client_slots]u8 = @splat(0),
     player_count: usize = 0,
     board: [50]BoardEntry = @splat(.{}),
@@ -95,21 +161,18 @@ pub const Database = struct {
         first_start: u32,
     };
 
-    pub fn init(allocator: std.mem.Allocator) Database {
-        return .{ .allocator = allocator };
+    pub fn init(allocator: std.mem.Allocator, kind: Kind) !Database {
+        return .{ .allocator = allocator, .pool = try allocator.alloc(Table, kind.tables()) };
     }
 
     pub fn deinit(self: *Database) void {
         self.stopLinks();
-        for (self.tables) |table| if (table) |owned| self.allocator.destroy(owned);
+        self.allocator.free(self.pool);
         self.* = undefined;
     }
 
     pub fn reset(self: *Database, router: *Router) !void {
-        for (&self.tables) |*table| if (table.*) |owned| {
-            self.allocator.destroy(owned);
-            table.* = null;
-        };
+        self.close();
 
         try self.newTable(1);
         try self.newTable(2);
@@ -131,9 +194,27 @@ pub const Database = struct {
 
     pub fn close(self: *Database) void {
         for (&self.tables) |*table| if (table.*) |owned| {
-            self.allocator.destroy(owned);
+            self.giveTable(owned);
             table.* = null;
         };
+    }
+
+    fn takeTable(self: *Database) !*Table {
+        var unused = self.pool_used.complement().iterator(.{});
+        const index = unused.next() orelse return error.TooManyNumberTables;
+
+        if (index >= self.pool.len) return error.TooManyNumberTables;
+
+        self.pool_used.set(index);
+
+        return &self.pool[index];
+    }
+
+    fn giveTable(self: *Database, table: *Table) void {
+        const index = (@intFromPtr(table) - @intFromPtr(self.pool.ptr)) / @sizeOf(Table);
+
+        std.debug.assert(self.pool_used.isSet(index));
+        self.pool_used.unset(index);
     }
 
     pub fn addClient(self: *Database, client: u8) !void {
@@ -151,19 +232,20 @@ pub const Database = struct {
             return;
         };
 
-        for (table) |entry| if (entry.object != null) return error.DatabaseClientObjectsNotPorted;
+        for (table) |entry| if (entry.object() != null) return error.DatabaseClientObjectsNotPorted;
 
-        self.allocator.destroy(table);
+        self.giveTable(table);
         self.tables[client] = null;
     }
 
     pub fn startLinks(self: *Database) void {
-        if (self.repeats == null) self.repeats = .empty;
+        if (!self.links_on) self.repeat_count = 0;
+        self.links_on = true;
     }
 
     pub fn stopLinks(self: *Database) void {
-        if (self.repeats) |*list| list.deinit(self.allocator);
-        self.repeats = null;
+        self.links_on = false;
+        self.repeat_count = 0;
     }
 
     pub fn post(
@@ -176,15 +258,17 @@ pub const Database = struct {
     ) !void {
         var repeat = self.repeating;
 
-        if (self.repeating == 0) if (self.repeats) |*list| {
+        if (self.repeating == 0 and self.links_on) {
+            const list = self.repeats[0..self.repeat_count];
             var index: usize = 0;
             var found: ?usize = null;
 
-            while (index < list.items.len) {
-                const entry = list.items[index];
+            while (index < self.repeat_count) {
+                const entry = list[index];
 
                 if (entry.time +% 0xfa < now) {
-                    _ = list.orderedRemove(index);
+                    std.mem.copyForwards(Repeat, list[index .. self.repeat_count - 1], list[index + 1 .. self.repeat_count]);
+                    self.repeat_count -= 1;
                     index = 1;
                     continue;
                 }
@@ -202,21 +286,24 @@ pub const Database = struct {
             }
 
             const seen = found orelse blk: {
-                try list.append(
-                    self.allocator,
-                    .{
-                        .target = if (target) |party| party.object else null,
-                        .sender = if (sender) |party| party.object else null,
-                        .words = words,
-                        .time = now,
-                    },
-                );
+                if (self.repeat_count == max_repeats) {
+                    std.log.warn("network: the list of recent messages is full; message 0x{x} is not remembered", .{words[0]});
+                    break :blk null;
+                }
 
-                break :blk list.items.len - 1;
+                self.repeats[self.repeat_count] = .{
+                    .target = if (target) |party| party.object else null,
+                    .sender = if (sender) |party| party.object else null,
+                    .words = words,
+                    .time = now,
+                };
+                self.repeat_count += 1;
+
+                break :blk self.repeat_count - 1;
             };
 
-            list.items[seen].time = now;
-        };
+            if (seen) |index_seen| self.repeats[index_seen].time = now;
+        }
 
         const to = target orelse return;
         if (to.number == 0) return;
@@ -248,7 +335,7 @@ pub const Database = struct {
         const index = try self.newNumber(client);
         const number = @as(u32, client) << 11 | index;
 
-        self.tables[client].?[index].object = object;
+        self.tables[client].?[index].store(object);
 
         return number;
     }
@@ -261,7 +348,7 @@ pub const Database = struct {
             .{message.client(number)},
         );
 
-        found.object = object;
+        found.store(object);
 
         if (object == null) found.freed = now;
     }
@@ -280,7 +367,7 @@ pub const Database = struct {
             return null;
         };
 
-        return found.object;
+        return found.object();
     }
 
     pub fn next(self: *Database, router: *Router, level_loaded: bool, now: u32) !?Request {
@@ -634,7 +721,7 @@ pub const Database = struct {
                 break;
             }
 
-            const object: ?Object = if (self.tables[own]) |table| table[index].object else blk: {
+            const object: ?Object = if (self.tables[own]) |table| table[index].object() else blk: {
                 std.log.debug(
                     "Dbm_GetObjectPtr: ClientID {d} doesn't have a valid nid list.",
                     .{own},
@@ -734,7 +821,7 @@ pub const Database = struct {
 
     fn newTable(self: *Database, client: u8) !void {
         if (self.tables[client] == null)
-            self.tables[client] = try self.allocator.create(Table)
+            self.tables[client] = try self.takeTable()
         else
             std.log.debug("dbm_NewClientNIDList: Reallocating client {d}'s nid list.", .{client});
 
@@ -756,7 +843,7 @@ pub const Database = struct {
 
                 const entry = table[index];
 
-                if (entry.object != null) continue;
+                if (entry.object() != null) continue;
 
                 if (entry.freed < oldest) {
                     oldest = entry.freed;
@@ -1215,7 +1302,7 @@ fn atoi(text: []const u8) u32 {
 test "PostFragDelta adds to the client and, outside mode 1, to its team" {
     var router = try Router.init(std.testing.allocator);
     defer router.deinit();
-    var database = Database.init(std.testing.allocator);
+    var database = try Database.init(std.testing.allocator, .network);
     defer database.deinit();
 
     try database.reset(&router);
@@ -1275,7 +1362,7 @@ test "PostFragDelta adds to the client and, outside mode 1, to its team" {
 test "a joining client's number table is owned until it leaves" {
     var router = try Router.init(std.testing.allocator);
     defer router.deinit();
-    var database = Database.init(std.testing.allocator);
+    var database = try Database.init(std.testing.allocator, .network);
     defer database.deinit();
 
     try database.reset(&router);

@@ -258,7 +258,6 @@ test "NaN blood contact survives delivery and is removed on next live frame" {
     const session = try @import(
         "../render/session.zig",
     ).Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -281,7 +280,7 @@ test "NaN blood contact survives delivery and is removed on next live frame" {
     pending.blood.sector = session.player.sector;
     try session.pending_hits.append(pending);
     const first = session.actor_slots.len;
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
     try std.testing.expectEqual(first + 3, session.actor_slots.len);
 
     for (first..first + 3) |index| {
@@ -298,13 +297,13 @@ test "NaN blood contact survives delivery and is removed on next live frame" {
     }
 
     _ = try session.render(pixels, session.animation_time);
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
     try std.testing.expect(session.targets[victim].?.damage.health < health);
 
     for (first..first + 3) |index| try std.testing.expect(session.removed_actors[index]);
 
     _ = try session.render(pixels, session.animation_time);
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     for (first..first + 3) |index| try std.testing.expect(session.removed_actors[index]);
 }

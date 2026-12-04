@@ -23,13 +23,12 @@ pub fn main() void {
         @bitSizeOf(usize),
     });
 
-    row("heap", "{d} bytes", .{limits.heap_bytes});
-    row("heap bookkeeping", "{d} bytes", .{layout.heap_metadata_bytes});
-    row("reservation", "{d} bytes", .{layout.reservation_bytes});
+    row("budget", "{d} bytes", .{limits.heap_bytes});
     row("setting", "{s}", .{@tagName(limits.current.setting)});
     row("block budget", "{d} bytes", .{limits.block_bytes});
     row("block range", "{d} bytes", .{limits.block_range_bytes});
     row("small heap", "{d} bytes (TODO: measure)", .{limits.small_heap_bytes});
+    row("small heap bookkeeping", "{d} bytes", .{layout.heap_metadata_bytes});
 
     std.debug.print("\nresources\n", .{});
     row("resource store", "{d} bytes", .{limits.current.resource_bytes});
@@ -62,6 +61,7 @@ pub fn main() void {
 
     row("actor storage", "{d} bytes", .{layout.session_actor_bytes});
     row("network router", "{d} bytes per game", .{layout.router_storage_bytes});
+    row("network object tables", "{d} bytes per network game", .{layout.network_tables_bytes});
 
     std.debug.print(
         "\nTODO: Give runtime containers fixed startup capacities.\n" ++

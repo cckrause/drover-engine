@@ -96,7 +96,6 @@ test "shootable lamps retain callback order playback and fragments added on the 
         _ = try startup.levelForDiagnostics();
 
         const session = try Session.open(
-            a,
             @import("../render/test_memory.zig").block(),
             @import("../render/test_memory.zig").scratch(),
             path,

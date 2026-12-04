@@ -352,7 +352,16 @@ test "architecture changes match the reference's packers, scan, marks, sends and
 
     sends.attach(&router);
 
-    var queue: dead_reckoning.ArchitectureQueue = .{};
+    var walls: usize = 0;
+
+    for (level.sectors) |sector| walls += sector.walls.len;
+
+    const queue_storage = try a.alloc(
+        dead_reckoning.Change,
+        dead_reckoning.ArchitectureQueue.capacity(level.sectors.len, walls),
+    );
+    defer a.free(queue_storage);
+    var queue: dead_reckoning.ArchitectureQueue = .{ .entries = queue_storage };
     var arch: network_level.Architecture = .{
         .level = &level,
         .scene = &scene,
@@ -437,7 +446,7 @@ test "architecture changes match the reference's packers, scan, marks, sends and
 
         try testing.expectEqual(case.queue.len, queue.count);
 
-        for (case.queue, queue.entries.items[0..queue.count]) |expected, entry| {
+        for (case.queue, queue.entries[0..queue.count]) |expected, entry| {
             const original: dead_reckoning.Change = .{
                 .kind = expected[0],
                 .sector = @truncate(expected[1]),

@@ -263,7 +263,7 @@ pub const Startup = struct {
             .recipe = undefined,
             .first_event = undefined,
             .router = try network_router.Router.init(allocator),
-            .database = network_database.Database.init(allocator),
+            .database = try network_database.Database.init(allocator, .single),
         };
 
         errdefer self.router.deinit();
@@ -316,7 +316,7 @@ pub const Startup = struct {
             .recipe = undefined,
             .first_event = undefined,
             .router = try network_router.Router.init(allocator),
-            .database = network_database.Database.init(allocator),
+            .database = try network_database.Database.init(allocator, .network),
             .mode = choice.mode,
             .team = choice.team,
         };
@@ -611,7 +611,7 @@ pub const Startup = struct {
             .recipe = undefined,
             .first_event = undefined,
             .router = try network_router.Router.init(allocator),
-            .database = network_database.Database.init(allocator),
+            .database = try network_database.Database.init(allocator, .network),
         };
 
         errdefer self.router.deinit();
@@ -843,7 +843,7 @@ pub const Startup = struct {
             .first_event = recipe.story[0],
             .story_index = index,
             .router = try network_router.Router.init(allocator),
-            .database = network_database.Database.init(allocator),
+            .database = try network_database.Database.init(allocator, .single),
         };
 
         errdefer self.router.deinit();
@@ -863,7 +863,6 @@ pub const Startup = struct {
 
         if (self.recipe_data) |data| allocator.free(data);
 
-        self.architecture.deinit(self.router.allocator);
         self.router.deinit();
         self.database.deinit();
     }

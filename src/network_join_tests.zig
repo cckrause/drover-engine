@@ -95,14 +95,12 @@ const Pair = struct {
 
         self.host.router.now = self.now.*;
         try self.host_level.advance(
-            testing.allocator,
             host_packet,
             self.now.* -% self.host_level.animation_time,
         );
 
         self.joiner.router.now = self.now.*;
         try self.join_level.advance(
-            testing.allocator,
             join_packet,
             self.now.* -% self.join_level.animation_time,
         );
@@ -238,7 +236,7 @@ fn hasMessage(level: *const Session, text: []const u8) bool {
 
 fn hostFrame(level: *Session, now: u32) !void {
     const packet: player_input.Packet = .{};
-    try level.advance(testing.allocator, &packet, now -% level.animation_time);
+    try level.advance(&packet, now -% level.animation_time);
 }
 
 test "two games on local UDP: a joiner gets its client number, the game record and Dry Gulch" {
@@ -276,7 +274,6 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     const log_level = testing.log_level;
     testing.log_level = .err;
     const host_level_open = Session.open(
-        a,
         @import("render/test_memory.zig").block(),
         @import("render/test_memory.zig").scratch(),
         path,
@@ -372,7 +369,6 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     try testing.expectEqualStrings("LOADING LEVEL", std.mem.sliceTo(&joiner.loading.text, 0));
 
     const join_level = try Session.open(
-        a,
         // The other machine's level, open next to the host's.
         @import("render/test_memory.zig").secondBlock(),
         @import("render/test_memory.zig").scratch(),
@@ -409,7 +405,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
         try hostFrame(host_level, now);
 
         joiner.router.now = now;
-        try join_level.advance(a, &packet, now -% join_level.animation_time);
+        try join_level.advance(&packet, now -% join_level.animation_time);
     }
 
     try testing.expectEqual(@as(u32, 0), host.router.rejected);
@@ -509,9 +505,9 @@ test "two games on local UDP: a joiner gets its client number, the game record a
                 other.startup.router.now = now;
 
                 if (index == which)
-                    try other.level.networkPass(a, now -% other.level.animation_time, null)
+                    try other.level.networkPass(now -% other.level.animation_time, null)
                 else
-                    try other.level.advance(a, &packet, now -% other.level.animation_time);
+                    try other.level.advance(&packet, now -% other.level.animation_time);
             }
 
             if (side.startup.engine.game_state == 1) break true;
@@ -546,9 +542,9 @@ test "two games on local UDP: a joiner gets its client number, the game record a
         join_driver.service(1);
 
         host.router.now = now;
-        try host_level.advance(a, &walking, now -% host_level.animation_time);
+        try host_level.advance(&walking, now -% host_level.animation_time);
         joiner.router.now = now;
-        try join_level.advance(a, &packet, now -% join_level.animation_time);
+        try join_level.advance(&packet, now -% join_level.animation_time);
 
         const copy = join_level.actor_slots[join_level.remote_players.items[0].source].?;
         const update = join_level.remote_players.items[0].record.?.time;
@@ -588,9 +584,9 @@ test "two games on local UDP: a joiner gets its client number, the game record a
         join_driver.service(1);
 
         host.router.now = now;
-        try host_level.advance(a, &packet, now -% host_level.animation_time);
+        try host_level.advance(&packet, now -% host_level.animation_time);
         joiner.router.now = now;
-        try join_level.advance(a, &packet, now -% join_level.animation_time);
+        try join_level.advance(&packet, now -% join_level.animation_time);
     }
 
     try testing.expectEqual(@as(u32, 0), host.router.rejected);
@@ -783,9 +779,9 @@ test "two games on local UDP: a joiner gets its client number, the game record a
         join_driver.service(1);
 
         host.router.now = now;
-        try host_level.advance(a, &packet, now -% host_level.animation_time);
+        try host_level.advance(&packet, now -% host_level.animation_time);
         joiner.router.now = now;
-        try join_level.networkPass(a, now -% join_level.animation_time, null);
+        try join_level.networkPass(now -% join_level.animation_time, null);
 
         if (joiner.engine.game_state == 1) break true;
 

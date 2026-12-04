@@ -39,8 +39,9 @@ pub const Host = struct {
         self.audio.stopAll();
         try self.device.sync(self.audio);
 
-        const memory = self.scratch.take();
-        defer self.scratch.give();
+        const work = self.scratch.borrow();
+        defer work.end();
+        const memory = work.memory();
         const path = try mission.moviePath(
             memory,
             self.initial_data_path,

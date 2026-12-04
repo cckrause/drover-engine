@@ -23,8 +23,9 @@ const c = sdl.c;
 
 pub const Result = enum { playing, quit, frame_limit };
 
+/// The lobby runs inside the level's frames, so its screen lives in the
+/// level's memory.
 pub fn run(
-    a: std.mem.Allocator,
     archive: Archive,
     window: sdl.Window,
     pixels: []u8,
@@ -37,6 +38,7 @@ pub fn run(
     session: *Session,
     startup: *campaign.Startup,
 ) !Result {
+    const a = session.arena.allocatorFor("lobby");
     var last = input.last_sample;
     defer input.last_sample = last;
 
@@ -94,12 +96,16 @@ pub fn run(
         }
 
         const now = c.SDL_GetTicks();
-        try session.advanceWithAudio(a, &empty, now -% last, audio);
+        try session.advanceWithAudio(&empty, now -% last, audio);
         last = now;
 
         try playEffects(session, audio);
+
+        const work = session.scratch.borrow();
+        defer work.end();
+
         try network_lobby.refreshPlayers(
-            a,
+            work.memory(),
             &screen,
             session.router,
             session.database.player_order[0..session.database.player_count],
@@ -150,14 +156,13 @@ pub fn run(
     try startup.leaveLobby(result);
 
     input.last_sample = last;
-    const started = try waitForStart(a, audio, device, input, session, startup);
+    const started = try waitForStart(audio, device, input, session, startup);
     last = input.last_sample;
 
     return started;
 }
 
 pub fn waitForStart(
-    a: std.mem.Allocator,
     audio: *Runtime,
     device: *Device,
     input: *sdl.PlayerInput,
@@ -175,7 +180,7 @@ pub fn waitForStart(
         while (c.SDL_PollEvent(&event) != 0) if (event.type == c.SDL_QUIT) return .quit;
 
         const now = c.SDL_GetTicks();
-        try session.networkPass(a, now -% last, audio);
+        try session.networkPass(now -% last, audio);
         last = now;
         try playEffects(session, audio);
 

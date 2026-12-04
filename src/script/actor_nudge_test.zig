@@ -84,7 +84,6 @@ test "actor use rays preserve filters bounds and recipient ordering" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,

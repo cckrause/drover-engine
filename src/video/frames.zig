@@ -57,8 +57,9 @@ pub fn renderFrames(
     count: usize,
     pixels: []u8,
 ) ![256]u32 {
-    const workspace = try Workspace.create(scratch.take());
-    defer scratch.give();
+    const work = scratch.borrow();
+    defer work.end();
+    const workspace = try Workspace.create(work.memory());
     var file = try MovieFile.open(io, path);
     defer file.close();
     var movie = try san.Movie.init(workspace, try file.input());

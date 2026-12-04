@@ -24,7 +24,6 @@ test "portable lamp commits input oil HUD lighting and restart state" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -45,13 +44,13 @@ test "portable lamp commits input oil HUD lighting and restart state" {
     try std.testing.expect(fuel != 0);
     try std.testing.expectEqual(@as(i32, 60), session.inventory.slots[fuel].?.count);
 
-    for (0..5) |_| try session.advance(a, &.{}, 250);
+    for (0..5) |_| try session.advance(&.{}, 250);
 
     var keys: input.State = .{};
     keys.key(38, true, session.animation_time + 1);
     const pressed = try keys.sample(session.animation_time + 16, .{});
     try std.testing.expect(pressed.get(.lamp).flags.pressed);
-    try session.advance(a, &pressed, 16);
+    try session.advance(&pressed, 16);
 
     try std.testing.expectEqual(@as(i32, 59), session.inventory.slots[fuel].?.count);
     try std.testing.expect(session.player.flags.lamp_on);
@@ -79,11 +78,11 @@ test "portable lamp commits input oil HUD lighting and restart state" {
 
     const held = try keys.sample(session.animation_time + 16, .{});
     try std.testing.expect(!held.get(.lamp).flags.pressed);
-    try session.advance(a, &held, 16);
+    try session.advance(&held, 16);
     try std.testing.expect(session.player.flags.lamp_on);
 
     for (0..6) |_| {
-        try session.advance(a, &.{}, 250);
+        try session.advance(&.{}, 250);
         _ = try session.render(pixels, session.animation_time);
     }
 
@@ -113,7 +112,7 @@ test "portable lamp commits input oil HUD lighting and restart state" {
     ] = .{ .value = 3, .flags = .{ .absolute = true, .pressed = true } };
 
     for (0..5) |_| {
-        try session.advance(a, &selection, 600);
+        try session.advance(&selection, 600);
         _ = try session.render(pixels, session.animation_time);
         selection = .{};
     }
@@ -130,7 +129,7 @@ test "portable lamp commits input oil HUD lighting and restart state" {
     );
 
     _ = try session.inventory.acquire(scope, 1);
-    try session.advance(a, &pressed, 16);
+    try session.advance(&pressed, 16);
 
     selection.entries[
         @intFromEnum(
@@ -140,7 +139,7 @@ test "portable lamp commits input oil HUD lighting and restart state" {
 
     selection.entries[@intFromEnum(input.Slot.lamp)] = pressed.get(.lamp);
 
-    try session.advance(a, &selection, 16);
+    try session.advance(&selection, 16);
 
     var scoped_lamp = session.lamp_state;
     var scoped_random = session.contact_state.random;
@@ -163,7 +162,7 @@ test "portable lamp commits input oil HUD lighting and restart state" {
     try std.testing.expectEqual(scoped_random, session.contact_state.random);
 
     session_open = false;
-    const restarted = try session.restart(a, path, archive, &startup, session.animation_time);
+    const restarted = try session.restart(path, archive, &startup, session.animation_time);
     defer restarted.deinit();
 
     try std.testing.expectEqual(scoped_lamp.fuel_elapsed, restarted.lamp_state.fuel_elapsed);
@@ -176,7 +175,7 @@ test "portable lamp commits input oil HUD lighting and restart state" {
         restarted.inventory.slots[restarted.inventory.find("IOIL")].?.count,
     );
 
-    try restarted.advance(a, &pressed, 16);
+    try restarted.advance(&pressed, 16);
     try std.testing.expect(restarted.lamp_state.force_depth);
 
     restarted.player.sector = 66;
@@ -185,30 +184,30 @@ test "portable lamp commits input oil HUD lighting and restart state" {
     restarted.player.flags = .{ .lamp_on = true };
     restarted.player.floor_cache = -2147483648;
 
-    try restarted.advance(a, &.{}, 16);
+    try restarted.advance(&.{}, 16);
 
     try std.testing.expect(restarted.player.flags.underwater);
     try std.testing.expect(!restarted.player.flags.lamp_on);
     try std.testing.expect(!restarted.lamp_state.force_depth);
 
-    try restarted.advance(a, &pressed, 16);
+    try restarted.advance(&pressed, 16);
     try std.testing.expect(!restarted.player.flags.lamp_on);
 
     restarted.player = original_player;
-    try restarted.advance(a, &pressed, 16);
+    try restarted.advance(&pressed, 16);
     try std.testing.expect(restarted.lamp_state.force_depth);
 
     restarted.player.position.y = restarted.level.sectors[restarted.player.sector].floor.height + 0.01;
     restarted.player.velocity.y = -100;
     restarted.player.flags.on_ground = false;
 
-    try restarted.advance(a, &.{}, 16);
+    try restarted.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(f32, 0), restarted.inventory.health);
     try std.testing.expect(restarted.lamp_state.force_depth);
     try std.testing.expect(restarted.player.flags.lamp_on);
 
-    try restarted.advance(a, &.{}, 16);
+    try restarted.advance(&.{}, 16);
 
     try std.testing.expect(!restarted.lamp_state.force_depth);
     try std.testing.expect(!restarted.player.flags.lamp_on);

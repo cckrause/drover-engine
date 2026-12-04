@@ -22,7 +22,6 @@ test "Hideout fires and reloads the installed pistol through the production fram
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -38,7 +37,7 @@ test "Hideout fires and reloads the installed pistol through the production fram
     try std.testing.expectEqual(@as(i32, 6), session.inventory.slots[2].?.loaded);
 
     _ = try session.render(pixels, 0);
-    try session.advance(a, &.{}, 600);
+    try session.advance(&.{}, 600);
     _ = try session.render(pixels, 600);
     try std.testing.expect(session.hud.weaponAnimation().?.ready);
 
@@ -61,7 +60,7 @@ test "Hideout fires and reloads the installed pistol through the production fram
 
         if (frame == 2) packet = .{};
 
-        try session.advance(a, &packet, 16);
+        try session.advance(&packet, 16);
 
         for (session.pickup_effects.items) |effect| if (effect == .sound) {
             sound_count += 1;
@@ -110,7 +109,7 @@ test "Hideout fires and reloads the installed pistol through the production fram
 
         if (frame == 2) packet = .{};
 
-        try session.advance(a, &packet, 16);
+        try session.advance(&packet, 16);
         _ = try session.render(pixels, session.animation_time);
     }
 
@@ -126,7 +125,7 @@ test "Hideout fires and reloads the installed pistol through the production fram
 
     for (0..80) |frame| {
         if (frame == 1) packet = .{};
-        try session.advance(a, &packet, 16);
+        try session.advance(&packet, 16);
         _ = try session.render(pixels, session.animation_time);
     }
 
@@ -149,7 +148,7 @@ test "Hideout fires and reloads the installed pistol through the production fram
         )
     ] = .{ .value = 3, .flags = .{ .absolute = true, .pressed = true } };
 
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
     _ = try session.render(pixels, session.animation_time);
 
     try std.testing.expect(session.weapon_state.scope);
@@ -157,14 +156,14 @@ test "Hideout fires and reloads the installed pistol through the production fram
     try std.testing.expectEqual(@as(i32, 106), session.scope_view.width);
 
     packet.entries[@intFromEnum(input.Slot.weapon)].value = 0;
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
     _ = try session.render(pixels, session.animation_time);
 
     try std.testing.expectEqual(@as(usize, 0), session.weapon_state.bound_slot);
     try std.testing.expect(!session.weapon_state.scope);
 
     packet.entries[@intFromEnum(input.Slot.weapon)].value = 3;
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
     _ = try session.render(pixels, session.animation_time);
 
     try std.testing.expectEqual(@as(usize, 3), session.weapon_state.bound_slot);

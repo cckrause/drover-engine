@@ -831,7 +831,6 @@ test "generator sound allocation and driver failure match the reference" {
     const session = try @import(
         "../render/session.zig",
     ).Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,

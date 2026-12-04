@@ -76,7 +76,6 @@ test "Hideout pickup session dispatches real canteen and ammunition contacts" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         data_path,
@@ -100,7 +99,7 @@ test "Hideout pickup session dispatches real canteen and ammunition contacts" {
 
     try placeAt(session, canteen);
     session.inventory.health = 8;
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(f32, 8), session.inventory.health);
     try std.testing.expect(!session.removed_actors[canteen]);
@@ -109,7 +108,7 @@ test "Hideout pickup session dispatches real canteen and ammunition contacts" {
     session.player = initial_player;
     try placeAt(session, canteen);
     session.inventory.health = 10;
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
 
     try std.testing.expect(session.pickup_slots[canteen] != null);
     try std.testing.expect(session.actor_slots[canteen] != null);
@@ -121,7 +120,7 @@ test "Hideout pickup session dispatches real canteen and ammunition contacts" {
     session.player = initial_player;
     try placeAt(session, canteen);
     session.inventory.health = 8;
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
 
     try std.testing.expectEqual(@as(f32, 9), session.inventory.health);
     try std.testing.expectEqual(@as(i32, 1), session.inventory.statistics.health);
@@ -137,7 +136,7 @@ test "Hideout pickup session dispatches real canteen and ammunition contacts" {
     session.player = initial_player;
 
     try placeAt(session, canteen);
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
 
     try std.testing.expectEqual(@as(f32, 9), session.inventory.health);
     try std.testing.expectEqual(@as(usize, 0), session.pickup_effects.items.len);
@@ -153,7 +152,7 @@ test "Hideout pickup session dispatches real canteen and ammunition contacts" {
     session.player = initial_player;
 
     try placeAt(session, ammunition);
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
 
     try std.testing.expect(session.pickup_slots[ammunition] != null);
     try std.testing.expect(!session.removed_actors[ammunition]);
@@ -165,7 +164,7 @@ test "Hideout pickup session dispatches real canteen and ammunition contacts" {
     session.player = initial_player;
 
     try placeAt(session, ammunition);
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
 
     try std.testing.expectEqual(capacity, session.inventory.slots[bullets].?.count);
     try std.testing.expectEqual(@as(i32, 1), session.inventory.statistics.items);

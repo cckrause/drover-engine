@@ -33,7 +33,6 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("test_memory.zig").block(),
         @import("test_memory.zig").scratch(),
         data_path,
@@ -84,7 +83,7 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
             )
         ] = .{ .value = @intCast(2 + (frame / 1500) % 5), .flags = .{ .absolute = true, .pressed = true } };
 
-        session.advance(std.testing.failing_allocator, &packet, 16) catch |err| {
+        session.advance(&packet, 16) catch |err| {
             std.debug.print("frame {d}\n", .{frame});
             return err;
         };
@@ -151,7 +150,7 @@ test "memory budget: every campaign level opens and plays in the original's reso
         };
 
         try audio.remount(mounts.path(), mounts.system());
-        try playLevel(a, &mounts, audio, &startup);
+        try playLevel(&mounts, audio, &startup);
         levels += 1;
     }
 
@@ -171,13 +170,11 @@ fn nthLevel(startup: *const campaign.Startup, wanted: usize) ?@import("../assets
 }
 
 fn playLevel(
-    a: std.mem.Allocator,
     mounts: *@import("../platform/mission.zig").Mounts,
     audio: *@import("../audio/runtime.zig").Runtime,
     startup: *campaign.Startup,
 ) !void {
     const session = try Session.open(
-        a,
         @import("test_memory.zig").block(),
         @import("test_memory.zig").scratch(),
         mounts.path(),
@@ -199,7 +196,7 @@ fn playLevel(
         packet.entries[@intFromEnum(input.Slot.turn)] = .{ .value = if (frame % 300 < 40) 3000 else 0 };
         press(&packet, .fire, frame, 20, 0);
         press(&packet, .use, frame, 90, 0);
-        try session.advanceWithAudio(a, &packet, 16, audio);
+        try session.advanceWithAudio(&packet, 16, audio);
     }
 }
 
@@ -212,7 +209,7 @@ test "memory budget: Hideout hands blood's actor slots out again instead of taki
 
     _ = try startup.levelForDiagnostics();
 
-    const session = try Session.open(a, @import("test_memory.zig").block(), @import("test_memory.zig").scratch(), data_path, system, &startup);
+    const session = try Session.open(@import("test_memory.zig").block(), @import("test_memory.zig").scratch(), data_path, system, &startup);
     defer session.deinit();
 
     const slots_before = session.actor_slots.ptr;
@@ -233,7 +230,7 @@ test "memory budget: Hideout hands blood's actor slots out again instead of taki
 
         while (frame < 300) : (frame += 1) {
             const packet: input.Packet = .{};
-            try session.advance(std.testing.failing_allocator, &packet, 16);
+            try session.advance(&packet, 16);
         }
 
         if (round == 1) settled = session.actor_slots.len;
@@ -289,14 +286,14 @@ test "memory budget: leaving a level for a story movie and coming back keeps the
 
     for (&peaks) |*peak| {
         const session = try (if (carry) |*state|
-            Session.openWithCampaignState(a, &block, &scratch, data_path, system, &startup, 0, .{}, state)
+            Session.openWithCampaignState(&block, &scratch, data_path, system, &startup, 0, .{}, state)
         else
-            Session.open(a, &block, &scratch, data_path, system, &startup));
+            Session.open(&block, &scratch, data_path, system, &startup));
 
         {
             defer session.deinit();
 
-            for (0..120) |_| try session.advance(a, &.{}, 16);
+            for (0..120) |_| try session.advance(&.{}, 16);
 
             if (carry) |*state| state.deinit();
             carry = try session.campaignState(a);

@@ -174,7 +174,6 @@ test "Town bottle hits retain queued selections sound frames and removal" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,

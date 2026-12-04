@@ -43,9 +43,12 @@ pub fn bundledPath(a: std.mem.Allocator, io: std.Io) !?[]u8 {
     return path;
 }
 
-pub fn run(init: std.process.Init, window: *sdl.Window) !?Selection {
+/// Installs the game files if needed. All its work, and the returned path,
+/// live in `a`.
+pub fn run(init: std.process.Init, a: std.mem.Allocator, window: *sdl.Window) !?Selection {
     return if (builtin.os.tag == .macos) runMac(
         init,
+        a,
         window,
     ) else error.AssetInstallerRequiresMacOS;
 }
@@ -63,15 +66,15 @@ fn pump(_: *anyopaque) bool {
     return true;
 }
 
-fn runMac(init: std.process.Init, window: *sdl.Window) !?Selection {
+fn runMac(init: std.process.Init, a: std.mem.Allocator, window: *sdl.Window) !?Selection {
     const home = init.environ_map.get("HOME") orelse return error.MissingHomeDirectory;
     const root = try std.fs.path.join(
-        init.gpa,
+        a,
         &.{ home, "Library/Application Support/o-reverse/Outlaws/assets" },
     );
 
-    defer init.gpa.free(root);
-    var store = try installer.Store.init(init.gpa, init.io, root);
+    defer a.free(root);
+    var store = try installer.Store.init(a, init.io, root);
     defer store.deinit();
     const kind = if (try store.installed(.retail)) installer.Kind.retail else blk: {
         var info: native.SDL_SysWMinfo = undefined;
@@ -83,7 +86,7 @@ fn runMac(init: std.process.Init, window: *sdl.Window) !?Selection {
         ) == 0 or info.subsystem != native.SDL_SYSWM_COCOA) return error.NativeWindowUnavailable;
 
         break :blk (try installer.macos.run(
-            init.gpa,
+            a,
             &store,
             .{ .window = @ptrCast(info.info.cocoa.window.?), .context = window, .pump = pump },
         )) orelse return null;

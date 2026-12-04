@@ -278,7 +278,6 @@ test "wall impact flags positions actors RNG rate and mark replacement" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -380,7 +379,6 @@ test "weapon pellets interleave actual impact RNG and actor creation" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,

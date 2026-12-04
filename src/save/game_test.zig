@@ -32,7 +32,6 @@ fn liveSaveRoundTrip(
     try mounts.selectDisc(event.disc);
 
     const old = try Session.openWithState(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         mounts.path(),
@@ -48,8 +47,8 @@ fn liveSaveRoundTrip(
 
     try old.bindAudio(audio);
     try audio.beginLevel(io, old.arena.allocator(), &old.level, old.geometry_archive, 90000);
-    try old.advanceWithAudio(a, &.{}, 16, audio);
-    try old.prepareMenu(a, audio);
+    try old.advanceWithAudio(&.{}, 16, audio);
+    try old.prepareMenu(audio);
 
     old.inventory.health = 4.25;
     old.player.energy = 43;
@@ -170,7 +169,6 @@ fn liveSaveRoundTrip(
     try restore_mounts.selectDisc(event.disc);
 
     const fresh = try Session.openForRestore(
-        a,
         restore_block,
         &restore_scratch,
         restore_mounts.path(),
@@ -246,7 +244,7 @@ fn liveSaveRoundTrip(
         fresh.animation_time,
     );
 
-    try fresh.advanceWithAudio(a, &.{}, 16, audio);
+    try fresh.advanceWithAudio(&.{}, 16, audio);
     try audio.advanceAmbient(fresh.animation_time, fresh.level.sectors[fresh.player.sector].layer);
 
     try std.testing.expectEqual(@as(usize, 0), audio.ambient.?.sources.len);
@@ -332,7 +330,6 @@ test "campaign opens all nine levels across both discs" {
 
             const session = (if (carry) |*state|
                 Session.openWithCampaignState(
-                    a,
                     @import("../render/test_memory.zig").block(),
                     @import("../render/test_memory.zig").scratch(),
                     mounts.path(),
@@ -344,7 +341,6 @@ test "campaign opens all nine levels across both discs" {
                 )
             else
                 Session.openWithState(
-                    a,
                     @import("../render/test_memory.zig").block(),
                     @import("../render/test_memory.zig").scratch(),
                     mounts.path(),
@@ -469,13 +465,13 @@ test "loading the same save again and again stays the same size" {
     const scratch = test_memory.scratch();
 
     const encoded = encoded: {
-        const old = try Session.openWithState(a, block, scratch, mounts.path(), mounts.system(), &startup, 90000, .{});
+        const old = try Session.openWithState(block, scratch, mounts.path(), mounts.system(), &startup, 90000, .{});
         defer old.deinit();
 
         try old.bindAudio(audio);
         try audio.beginLevel(io, old.arena.allocator(), &old.level, old.geometry_archive, 90000);
-        try old.advanceWithAudio(a, &.{}, 16, audio);
-        try old.prepareMenu(a, audio);
+        try old.advanceWithAudio(&.{}, 16, audio);
+        try old.prepareMenu(audio);
 
         const bytes = try game.write(
             a,
@@ -556,7 +552,6 @@ test "loading the same save again and again stays the same size" {
         );
 
         const fresh = try Session.openForRestore(
-            a,
             block,
             scratch,
             mounts.path(),
@@ -581,7 +576,7 @@ test "loading the same save again and again stays the same size" {
         }
 
         try audio.beginLevel(io, fresh.arena.allocator(), &fresh.level, fresh.geometry_archive, fresh.animation_time);
-        try fresh.advanceWithAudio(a, &.{}, 16, audio);
+        try fresh.advanceWithAudio(&.{}, 16, audio);
 
         const sizes: Sizes = .{
             .game = block.get(.game).held,

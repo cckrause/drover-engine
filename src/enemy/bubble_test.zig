@@ -229,7 +229,6 @@ test "Hideout underwater bubbles grow live actor lists and preserve saved-next s
     const session = try @import(
         "../render/session.zig",
     ).Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -254,7 +253,7 @@ test "Hideout underwater bubbles grow live actor lists and preserve saved-next s
         @as(f64, session.player.position.y) + session.player.eye_height,
     );
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(first + 2, session.actor_slots.len);
     try std.testing.expectEqual(@as(u32, 0), session.contact_state.random);
@@ -266,7 +265,7 @@ test "Hideout underwater bubbles grow live actor lists and preserve saved-next s
         try std.testing.expectEqual(@as(f32, 0), actor.scale_x);
     }
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
     try std.testing.expectEqual(first + 4, session.actor_slots.len);
 
     for (session.actor_slots[first .. first + 2]) |slot|

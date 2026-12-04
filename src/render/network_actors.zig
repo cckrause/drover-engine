@@ -62,8 +62,9 @@ pub const RemoteWax = struct {
 pub fn answerObjectRequest(session: anytype, sender: u32) !void {
     const router = session.router;
     const client: u16 = @truncate(message.client(sender));
-    const order = try globalOrder(session);
-    defer session.allocator.free(order);
+    const work = session.scratch.borrow();
+    defer work.end();
+    const order = try globalOrder(session, work.memory());
     const previous = router.beginMultiplex(client);
 
     {
@@ -491,12 +492,12 @@ pub fn updateRemote(
     session.syncActor(index);
 }
 
-fn globalOrder(session: anytype) ![]Listed {
+fn globalOrder(session: anytype, memory: std.mem.Allocator) ![]Listed {
     var entries: std.ArrayList(struct { order: u64, listed: Listed }) = .empty;
-    defer entries.deinit(session.allocator);
+    defer entries.deinit(memory);
 
     try entries.append(
-        session.allocator,
+        memory,
         .{ .order = session.player_actor.birth_order, .listed = .player },
     );
 
@@ -505,7 +506,7 @@ fn globalOrder(session: anytype) ![]Listed {
 
         const actor = slot orelse continue;
         try entries.append(
-            session.allocator,
+            memory,
             .{ .order = actor.birth_order, .listed = .{ .actor = source } },
         );
     }
@@ -517,7 +518,7 @@ fn globalOrder(session: anytype) ![]Listed {
         }
     }.less);
 
-    const order = try session.allocator.alloc(Listed, entries.items.len);
+    const order = try memory.alloc(Listed, entries.items.len);
 
     for (entries.items, order) |entry, *listed| listed.* = entry.listed;
 
@@ -855,7 +856,9 @@ fn toSector(session: anytype, effects: *inventory.Effects, index: usize, sector:
 fn wayClear(session: anytype, effects: *inventory.Effects, index: usize, to: *[3]f32) !bool {
     const actor = session.actor_slots[index].?;
     var runtime = enemy_session.scriptContext(session, effects, actor.secondary_flags);
-    var context = enemy_session.context(session, session.allocator, null, null);
+    const work = session.scratch.borrow();
+    defer work.end();
+    var context = enemy_session.context(session, work.memory(), null, null);
 
     context.actors.runtime = &runtime;
 

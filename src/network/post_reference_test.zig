@@ -94,7 +94,7 @@ test "posts to objects and the repeat list match the reference" {
 
     router.reset();
 
-    var db = database.Database.init(a);
+    var db = try database.Database.init(a, .network);
     defer db.deinit();
 
     try db.reset(&router);
@@ -118,14 +118,14 @@ test "posts to objects and the repeat list match the reference" {
 
         if (std.mem.eql(u8, kind, "start")) {
             try std.testing.expectEqual(
-                @as(u32, if (db.repeats != null) 1 else 0),
+                @as(u32, if (db.links_on) 1 else 0),
                 int(op.get("result").?),
             );
 
             db.startLinks();
         } else if (std.mem.eql(u8, kind, "stop")) {
             try std.testing.expectEqual(
-                @as(u32, if (db.repeats == null) 1 else 0),
+                @as(u32, if (!db.links_on) 1 else 0),
                 int(op.get("result").?),
             );
 
@@ -228,14 +228,14 @@ test "posts to objects and the repeat list match the reference" {
         const list_value = op.get("list").?;
 
         if (list_value == .null) {
-            try std.testing.expect(db.repeats == null);
+            try std.testing.expect(!db.links_on);
             continue;
         }
 
         const list = list_value.array.items;
-        try std.testing.expectEqual(list.len, db.repeats.?.items.len);
+        try std.testing.expectEqual(list.len, db.repeat_count);
 
-        for (list, db.repeats.?.items) |expected, entry| {
+        for (list, db.repeats[0..db.repeat_count]) |expected, entry| {
             try std.testing.expect(
                 sameName(objects, names.items, expected.object.get("target").?, entry.target),
             );
@@ -262,7 +262,7 @@ test "failed object deliveries release their packet and restore the repeat flag"
 
     router.reset();
 
-    var db = database.Database.init(std.testing.allocator);
+    var db = try database.Database.init(std.testing.allocator, .network);
     defer db.deinit();
 
     try db.reset(&router);

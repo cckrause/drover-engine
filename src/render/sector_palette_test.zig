@@ -77,7 +77,6 @@ test "player sector changes switch palettes as the reference relinks do" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("test_memory.zig").block(),
         @import("test_memory.zig").scratch(),
         path,
@@ -143,7 +142,7 @@ test "player sector changes switch palettes as the reference relinks do" {
     session.player.velocity = .{ .x = 0, .y = 0, .z = 0 };
     session.player.floor_cache = -2147483648;
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(usize, 66), session.player.sector);
     try std.testing.expectEqual(@as(u8, 1), session.palette_index);
@@ -157,7 +156,7 @@ test "player sector changes switch palettes as the reference relinks do" {
     session.player.velocity = .{ .x = 0, .y = 0, .z = 0 };
     session.player.floor_cache = -2147483648;
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(usize, 70), session.player.sector);
     try std.testing.expectEqual(@as(u8, 0), session.palette_index);

@@ -95,7 +95,6 @@ test "Hideout fall damage commits health audio HUD and lethal continuation" {
         _ = try startup.levelForDiagnostics();
 
         const session = try Session.open(
-            a,
             @import("../render/test_memory.zig").block(),
             @import("../render/test_memory.zig").scratch(),
             data_path,
@@ -120,7 +119,7 @@ test "Hideout fall damage commits health audio HUD and lethal continuation" {
         session.player.velocity.y = if (lethal) -100 else -70;
         session.player.flags = .{};
 
-        try session.advance(a, &.{}, 16);
+        try session.advance(&.{}, 16);
 
         try std.testing.expectEqual(
             @as(u32, if (lethal) 0x42c9eb85 else 0x428deb85),
@@ -203,7 +202,7 @@ test "Hideout fall damage commits health audio HUD and lethal continuation" {
             packet.entries[@intFromEnum(input.Slot.turn)] = .{ .value = 5120 };
         }
 
-        try session.advance(a, &packet, 16);
+        try session.advance(&packet, 16);
 
         try std.testing.expectEqual(time + 16, session.animation_time);
         try std.testing.expectEqual(health, session.inventory.health);
@@ -259,7 +258,7 @@ test "Hideout fall damage commits health audio HUD and lethal continuation" {
                 @as(u32, @bitCast(session.player.eye_height)),
             );
 
-            try session.advance(a, &packet, 16);
+            try session.advance(&packet, 16);
 
             try std.testing.expectEqual(@as(f32, 1), session.player.eye_height);
             try std.testing.expectEqual(@as(f32, 1.5), session.player.body_height);

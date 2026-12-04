@@ -85,6 +85,33 @@ pub fn end(self: *Scratch) void {
     self.give();
 }
 
+/// Short work, such as one frame of play, that gives back everything it took
+/// when it ends, also while another holder keeps the step open.
+pub const Borrow = struct {
+    scratch: *Scratch,
+    holders: u32,
+    start: Block.Mark,
+
+    pub fn memory(self: Borrow) std.mem.Allocator {
+        return self.scratch.memory();
+    }
+
+    /// Everything taken since `borrow` is gone. Holders that came after it
+    /// must have let go already.
+    pub fn end(self: Borrow) void {
+        std.debug.assert(self.scratch.holders == self.holders);
+
+        self.scratch.rewind(self.start);
+        self.scratch.give();
+    }
+};
+
+pub fn borrow(self: *Scratch) Borrow {
+    _ = self.take();
+
+    return .{ .scratch = self, .holders = self.holders, .start = self.mark() };
+}
+
 /// Everything taken after `mark` can be given back with `rewind`.
 pub fn mark(self: *const Scratch) Block.Mark {
     return self.block.mark(self.step.?);
@@ -130,9 +157,9 @@ test "the step opens for the first holder and closes after the last" {
 
     _ = try job.alloc(u8, 40);
 
-    const borrow = scratch.take();
+    const held = scratch.take();
 
-    _ = try borrow.alloc(u8, 8);
+    _ = try held.alloc(u8, 8);
 
     scratch.give();
 
@@ -189,4 +216,27 @@ test "running out names the job" {
         error.InvalidSavedActorCount,
         @as(anyerror!void, scratch.explain(@as(anyerror, error.InvalidSavedActorCount))),
     );
+}
+
+test "a borrow gives back what it took while a job holds the step" {
+    var storage: [256]u8 align(16) = undefined;
+    var block: Block = undefined;
+
+    testBlock(&block, &storage);
+
+    var scratch = Scratch.init(&block);
+    const job = scratch.begin(.saving);
+
+    _ = try job.alloc(u8, 32);
+
+    for (0..3) |_| {
+        const work = scratch.borrow();
+        defer work.end();
+
+        _ = try work.memory().alloc(u8, 64);
+    }
+
+    try testing.expectEqual(@as(usize, 32), block.bottom);
+    scratch.end();
+    try testing.expect(!block.get(.scratch).is_open);
 }

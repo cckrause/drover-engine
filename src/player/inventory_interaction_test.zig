@@ -105,7 +105,6 @@ test "inventory selection health use and drops match player/ execution" {
         const session: ?*Session = if (has_drop) blk: {
             _ = try startup.?.levelForDiagnostics();
             const live = try Session.open(
-                a,
                 @import("../render/test_memory.zig").block(),
                 @import("../render/test_memory.zig").scratch(),
                 "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",

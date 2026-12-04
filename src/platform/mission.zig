@@ -157,7 +157,6 @@ test "Town and Train missions load actors and advance at every difficulty" {
         const session = try @import(
             "../render/session.zig",
         ).Session.open(
-            allocator,
             @import("../render/test_memory.zig").block(),
             @import("../render/test_memory.zig").scratch(),
             path,
@@ -186,7 +185,7 @@ test "Town and Train missions load actors and advance at every difficulty" {
         for (0..if (std.mem.eql(u8, name, "town")) @as(usize, 120) else 3) |tick| {
             const now: u32 = 1016 + @as(u32, @intCast(tick)) * 16;
             const packet = try input.sample(now, .{});
-            try session.advance(allocator, &packet, 16);
+            try session.advance(&packet, 16);
             _ = try session.render(pixels, now);
         }
 

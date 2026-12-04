@@ -64,7 +64,6 @@ test "all three campaign difficulties retain the full-viewport world rendering r
         _ = try startup.levelForDiagnostics();
 
         const session = try Session.open(
-            a,
             @import("test_memory.zig").block(),
             @import("test_memory.zig").scratch(),
             data_path,
@@ -149,7 +148,6 @@ test "campaign HUD and weapon use the reference viewport and independently rende
         _ = try startup.levelForDiagnostics();
 
         const session = try Session.open(
-            a,
             @import("test_memory.zig").block(),
             @import("test_memory.zig").scratch(),
             data_path,
@@ -205,7 +203,6 @@ test "cleared slope flags retain renderer pointers and prepared wall caches" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("test_memory.zig").block(),
         @import("test_memory.zig").scratch(),
         data_path,
@@ -314,7 +311,6 @@ test "Hideout wall texture messages execute independent ATX instances" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("test_memory.zig").block(),
         @import("test_memory.zig").scratch(),
         data_path,
@@ -348,7 +344,7 @@ test "Hideout wall texture messages execute independent ATX instances" {
             .entity_mask = @bitCast(@as(u32, 0xffffffff)),
         } });
 
-        try session.advance(a, &.{}, sample.action.now - session.animation_time);
+        try session.advance(&.{}, sample.action.now - session.animation_time);
 
         try std.testing.expectEqual(sample.rate, @as(u32, @bitCast(instance.state.rate)));
         try std.testing.expectEqual(sample.pc, instance.state.pc);
@@ -404,7 +400,6 @@ test "player input advances the loaded level and updates the software camera" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("test_memory.zig").block(),
         @import("test_memory.zig").scratch(),
         data_path,
@@ -423,7 +418,7 @@ test "player input advances the loaded level and updates the software camera" {
 
     for (0..6) |_| {
         const packet = try input.sample(now, .{});
-        try session.advance(a, &packet, 16);
+        try session.advance(&packet, 16);
         now += 16;
     }
 
@@ -442,7 +437,7 @@ test "player input advances the loaded level and updates the software camera" {
     _ = try session.render(pixels, now);
     try std.testing.expect(session.rendered_sector_visits > 0);
     const player_before = session.player;
-    try session.advance(a, &.{}, 0);
+    try session.advance(&.{}, 0);
     try std.testing.expectEqualDeep(player_before, session.player);
 }
 
@@ -457,7 +452,6 @@ test "walking past adjoining Hideout sectors keeps collision and rendering activ
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("test_memory.zig").block(),
         @import("test_memory.zig").scratch(),
         data_path,
@@ -476,7 +470,7 @@ test "walking past adjoining Hideout sectors keeps collision and rendering activ
     packet.entries[23] = .{ .value = 100, .flags = .{ .unscaled = true } };
 
     for (0..240) |tick| {
-        try session.advance(a, &packet, 16);
+        try session.advance(&packet, 16);
         if (tick == 218) try std.testing.expectEqual(@as(usize, 405), session.player.sector);
         if (tick >= 215 and tick <= 220) _ = try session.render(pixels, @intCast(tick * 16));
     }
@@ -501,7 +495,6 @@ test "backward walking and left strafing reveal animated decorations after turni
         _ = try startup.levelForDiagnostics();
 
         const session = try Session.open(
-            a,
             @import("test_memory.zig").block(),
             @import("test_memory.zig").scratch(),
             data_path,
@@ -530,7 +523,7 @@ test "backward walking and left strafing reveal animated decorations after turni
             }
 
             const packet = try input.sample(now, .{});
-            try session.advance(a, &packet, 16);
+            try session.advance(&packet, 16);
 
             _ = try session.render(pixels, now);
             now += 16;

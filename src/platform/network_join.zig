@@ -75,6 +75,7 @@ const Window = struct {
     }
 };
 
+/// `a` is the game's memory: the joined game's story file stays in it.
 pub fn run(
     a: std.mem.Allocator,
     block: *Block,
@@ -193,11 +194,10 @@ fn joinGame(
 
     while (try startup.joinPass(a, io, data_path, archive, &host.keys) != .story) c.SDL_Delay(1);
 
-    return openLevel(a, block, scratch, mounts, audio, startup, host, persistent);
+    return openLevel(block, scratch, mounts, audio, startup, host, persistent);
 }
 
 fn openLevel(
-    a: std.mem.Allocator,
     block: *Block,
     scratch: *Scratch,
     mounts: *mission.Mounts,
@@ -217,7 +217,6 @@ fn openLevel(
     try startup.beginJoinedLevel();
 
     const session = try Session.openWithState(
-        a,
         block,
         scratch,
         mounts.path(),

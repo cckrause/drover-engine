@@ -28,7 +28,6 @@ test "Hideout toilet seat jumps cross the dry opening and return with audio and 
         _ = try startup.levelForDiagnostics();
 
         const session = try Session.open(
-            a,
             @import("test_memory.zig").block(),
             @import("test_memory.zig").scratch(),
             path,
@@ -71,7 +70,7 @@ test "Hideout toilet seat jumps cross the dry opening and return with audio and 
             if (tick == 150) keys.key(31, false, now - 16);
 
             const packet = try keys.sample(now, .{});
-            try session.advanceWithAudio(a, &packet, 16, audio);
+            try session.advanceWithAudio(&packet, 16, audio);
 
             visited_seat = visited_seat or session.player.sector == 214;
             visited_opening = visited_opening or session.player.sector == 70;

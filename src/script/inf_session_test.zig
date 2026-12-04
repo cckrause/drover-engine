@@ -67,7 +67,6 @@ test "Hideout activation ray matches 320 reference traces" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
@@ -126,7 +125,6 @@ test "Hideout nudge opens TOOLSEC through the live INF task" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -150,22 +148,22 @@ test "Hideout nudge opens TOOLSEC through the live INF task" {
 
     var packet: input.Packet = .{};
     packet.entries[@intFromEnum(input.Slot.nudge)].flags = .{ .pressed = true };
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
 
     try std.testing.expectEqual(@as(f32, 0.125), session.level.sectors[20].ceiling.height);
     try std.testing.expectEqual(@as(u32, 0xffffffff), elevator.next_time);
     try std.testing.expect(!elevator.runtime_flags.moving);
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(u32, 32), elevator.next_time);
     try std.testing.expectEqual(@as(f32, 0.125), session.level.sectors[20].ceiling.height);
     try std.testing.expect(elevator.runtime_flags.moving);
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
     try std.testing.expect(session.level.sectors[20].ceiling.height > 0.125);
 
-    for (0..20) |_| try session.advance(a, &.{}, 16);
+    for (0..20) |_| try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(f32, 4), session.level.sectors[20].ceiling.height);
     try std.testing.expectEqual(@as(u32, 0xffffffff), elevator.next_time);
@@ -189,7 +187,6 @@ test "Hideout automatic swinging door opens and closes through queued messages" 
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -220,11 +217,11 @@ test "Hideout automatic swinging door opens and closes through queued messages" 
         .{ .sector = 32, .mask = .{ .nudge_back = true }, .now_ms = session.animation_time },
     );
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(f32, 0), elevator.value);
 
-    for (0..85) |_| try session.advance(a, &.{}, 16);
+    for (0..85) |_| try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(f32, 3868), elevator.value);
     try std.testing.expectEqual(@as(u32, 0xffffffff), elevator.next_time);
@@ -235,9 +232,9 @@ test "Hideout automatic swinging door opens and closes through queued messages" 
         .{ .sector = 32, .mask = .{ .nudge_back = true }, .now_ms = session.animation_time },
     );
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
-    for (0..85) |_| try session.advance(a, &.{}, 16);
+    for (0..85) |_| try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(f32, 0), elevator.value);
     try std.testing.expectEqualDeep(original, session.level.sectors[32].vertices);
@@ -254,7 +251,6 @@ test "Hideout INF selected keys retain success and failure sound requests" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -284,7 +280,7 @@ test "Hideout INF selected keys retain success and failure sound requests" {
             .{ .sector = brass, .mask = .{ .nudge_front = true }, .object_id = id, .now_ms = session.animation_time },
         );
 
-        try session.advance(a, &.{}, 16);
+        try session.advance(&.{}, 16);
 
         const sound = for (session.pickup_effects.items) |effect| {
             if (effect == .sound and std.mem.eql(
@@ -313,7 +309,6 @@ test "Train starting room door and first moving-ground gap work with audio" {
     try startup.finishMovie(true);
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -353,7 +348,7 @@ test "Train starting room door and first moving-ground gap work with audio" {
 
         now += 16;
         const packet = try controls.sample(now, .{});
-        try session.advanceWithAudio(a, &packet, 16, audio);
+        try session.advanceWithAudio(&packet, 16, audio);
 
         if (std.ascii.eqlIgnoreCase(session.level.sectors[session.player.sector].name, "WEDGE02")) {
             crossed_moving_ground = true;
@@ -413,7 +408,6 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
     try startup.finishMovie(true);
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -458,7 +452,7 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
 
         now += 16;
         const packet = try controls.sample(now, .{});
-        try session.advanceWithAudio(a, &packet, 16, audio);
+        try session.advanceWithAudio(&packet, 16, audio);
 
         var death_message = false;
         var death_voice = false;

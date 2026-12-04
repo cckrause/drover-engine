@@ -7,6 +7,7 @@ const std = @import("std");
 
 const sound = @import("../audio/engine.zig");
 const sound_runtime = @import("../audio/runtime.zig");
+const database = @import("../network/database.zig");
 const message_store = @import("../network/message_store.zig");
 const router = @import("../network/router.zig");
 const MemoryBudget = @import("../platform/MemoryBudget.zig");
@@ -59,10 +60,14 @@ pub const router_storage_bytes: u64 = message_store.MessageStore.storageBytes(
     router.max_queued_messages,
 );
 
-pub const reservation_bytes: u64 = MemoryBudget.reservationSize(limits.heap_bytes) catch
+// A network game's object number tables, made when it opens.
+pub const network_tables_bytes: u64 = @sizeOf(database.Table) * database.Kind.network.tables();
+
+// What the small heap takes from the system, its bookkeeping included.
+pub const reservation_bytes: u64 = MemoryBudget.reservationSize(limits.small_heap_bytes) catch
     @compileError("Memory profile reservation exceeds the target address space");
 
-pub const heap_metadata_bytes: u64 = reservation_bytes - limits.current.heap_bytes;
+pub const heap_metadata_bytes: u64 = reservation_bytes - limits.current.small_heap_bytes;
 
 comptime {
     if (reservation_bytes > std.math.maxInt(usize))

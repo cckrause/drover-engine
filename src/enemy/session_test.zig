@@ -141,7 +141,6 @@ test "live collision dispatch wakes every enemy wrapper and preserves Sanchez ga
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -228,7 +227,6 @@ test "player noise preserves radii recipient masks and synchronous order" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -371,7 +369,6 @@ test "live Hideout session schedules enemies and completes death playback" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -402,7 +399,7 @@ test "live Hideout session schedules enemies and completes death playback" {
     const pixels = try a.alloc(u8, 640 * 480);
 
     _ = try session.render(pixels, 0);
-    try session.advance(a, &.{}, 50);
+    try session.advance(&.{}, 50);
     var scheduled = false;
 
     for (session.targets) |slot| if (slot) |target| {
@@ -433,7 +430,7 @@ test "live Hideout session schedules enemies and completes death playback" {
     var selected_death = false;
 
     for (0..160) |_| {
-        try session.advance(a, &.{}, 50);
+        try session.advance(&.{}, 50);
         const target = session.targets[victim].?;
         selected_death = selected_death or target.dead;
         if (session.removed_actors[victim]) break;
@@ -466,7 +463,6 @@ test "left turn and strafe then walk toward Hideout road enemy keeps alerts live
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -517,7 +513,7 @@ test "left turn and strafe then walk toward Hideout road enemy keeps alerts live
 
         now += 16;
         const packet = try input.sample(now, .{});
-        try session.advance(a, &packet, 16);
+        try session.advance(&packet, 16);
         _ = try session.render(pixels, now);
 
         if (session.targets[road_enemy].?.ai.target) |target| {
@@ -570,7 +566,6 @@ test "map scenery and pickups receive sector removal before appended actors" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
         @import("../render/test_memory.zig").block(),
         @import("../render/test_memory.zig").scratch(),
         path,
@@ -665,7 +660,6 @@ test "corpse construction follows independent outer resource after restore" {
 
     for (corpus.cases) |case| {
         const session = try Session.open(
-            a,
             @import("../render/test_memory.zig").block(),
             @import("../render/test_memory.zig").scratch(),
             path,
