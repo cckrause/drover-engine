@@ -109,6 +109,9 @@ pub const Borrow = struct {
 pub fn borrow(self: *Scratch) Borrow {
     _ = self.take();
 
+    std.debug.assert(self.holders > 0);
+    std.debug.assert(self.step.?.is_open);
+
     return .{ .scratch = self, .holders = self.holders, .start = self.mark() };
 }
 

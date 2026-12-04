@@ -101,17 +101,19 @@ pub fn run(
 
         try playEffects(session, audio);
 
-        const work = session.scratch.borrow();
-        defer work.end();
+        {
+            const work = session.scratch.borrow();
+            defer work.end();
 
-        try network_lobby.refreshPlayers(
-            work.memory(),
-            &screen,
-            session.router,
-            session.database.player_order[0..session.database.player_count],
-            startup.mode,
-            startup.engine.game_type,
-        );
+            try network_lobby.refreshPlayers(
+                work.memory(),
+                &screen,
+                session.router,
+                session.database.player_order[0..session.database.player_count],
+                startup.mode,
+                startup.engine.game_type,
+            );
+        }
 
         var mouse = mouseState();
 

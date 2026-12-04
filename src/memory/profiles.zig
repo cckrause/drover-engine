@@ -39,10 +39,10 @@ pub fn get(profile: Profile) Limits {
         // Usable managed heap capacity; excludes process and host overhead.
         .heap_bytes = 64 * 1024 * 1024,
         .setting = .fixed,
-        // TODO: Measure network games. A windowed main menu and a windowed
-        // Hideout start ask for at most 1.3 MiB ("SDL, ENet and I/O" in the
-        // exit report); the buddy heap rounds each request up on top of that.
-        .small_heap_bytes = 2 * 1024 * 1024,
+        // TODO: Measure network games. SDL asks for the 640x480 window picture
+        // in one 1.2 MiB piece, which the buddy heap rounds up to 2 MiB, so the
+        // heap needs 4 MiB to have room for it next to everything else.
+        .small_heap_bytes = 4 * 1024 * 1024,
         .growing_range_bytes_64 = 1024 * 1024 * 1024,
         // Leaves a 32-bit process room for SDL, drivers and the system.
         .growing_range_bytes_32 = 256 * 1024 * 1024,

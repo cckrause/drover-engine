@@ -89,6 +89,9 @@ pub const Entry = struct {
     const Tag = enum(u3) { none, wall, sector, actor, generator, leaked };
 
     pub fn object(self: Entry) ?Object {
+        // Only `store` writes `head`, so its top bits always name a tag.
+        std.debug.assert(self.head >> index_bits <= @intFromEnum(Tag.leaked));
+
         const packed_index = self.head & index_mask;
         const index: usize = if (packed_index == index_mask) std.math.maxInt(usize) else packed_index;
 
@@ -112,9 +115,12 @@ pub const Entry = struct {
         } else .{ .none, 0, 0 };
 
         // The largest index stands for the largest number, the local player.
-        const packed_index: u32 = if (first == std.math.maxInt(usize)) index_mask else @intCast(first);
+        const local_player = first == std.math.maxInt(usize);
 
-        std.debug.assert(first == std.math.maxInt(usize) or first < index_mask);
+        std.debug.assert(if (local_player) tag == .actor else first < index_mask);
+        std.debug.assert(second <= std.math.maxInt(u32));
+
+        const packed_index: u32 = if (local_player) index_mask else @intCast(first);
 
         self.head = @as(u32, @intFromEnum(tag)) << index_bits | packed_index;
         self.second = @intCast(second);
@@ -200,6 +206,8 @@ pub const Database = struct {
     }
 
     fn takeTable(self: *Database) !*Table {
+        std.debug.assert(self.pool.len <= Kind.network.tables());
+
         var unused = self.pool_used.complement().iterator(.{});
         const index = unused.next() orelse return error.TooManyNumberTables;
 
@@ -211,9 +219,11 @@ pub const Database = struct {
     }
 
     fn giveTable(self: *Database, table: *Table) void {
+        std.debug.assert(@intFromPtr(table) >= @intFromPtr(self.pool.ptr));
+
         const index = (@intFromPtr(table) - @intFromPtr(self.pool.ptr)) / @sizeOf(Table);
 
-        std.debug.assert(self.pool_used.isSet(index));
+        std.debug.assert(index < self.pool.len and self.pool_used.isSet(index));
         self.pool_used.unset(index);
     }
 
@@ -259,50 +269,7 @@ pub const Database = struct {
         var repeat = self.repeating;
 
         if (self.repeating == 0 and self.links_on) {
-            const list = self.repeats[0..self.repeat_count];
-            var index: usize = 0;
-            var found: ?usize = null;
-
-            while (index < self.repeat_count) {
-                const entry = list[index];
-
-                if (entry.time +% 0xfa < now) {
-                    std.mem.copyForwards(Repeat, list[index .. self.repeat_count - 1], list[index + 1 .. self.repeat_count]);
-                    self.repeat_count -= 1;
-                    index = 1;
-                    continue;
-                }
-
-                if (same(
-                    entry.target,
-                    target,
-                ) and same(entry.sender, sender) and std.mem.eql(u32, &entry.words, &words)) {
-                    found = index;
-                    repeat = 1;
-                    break;
-                }
-
-                index += 1;
-            }
-
-            const seen = found orelse blk: {
-                if (self.repeat_count == max_repeats) {
-                    std.log.warn("network: the list of recent messages is full; message 0x{x} is not remembered", .{words[0]});
-                    break :blk null;
-                }
-
-                self.repeats[self.repeat_count] = .{
-                    .target = if (target) |party| party.object else null,
-                    .sender = if (sender) |party| party.object else null,
-                    .words = words,
-                    .time = now,
-                };
-                self.repeat_count += 1;
-
-                break :blk self.repeat_count - 1;
-            };
-
-            if (seen) |index_seen| self.repeats[index_seen].time = now;
+            if (self.remember(target, sender, words, now)) repeat = 1;
         }
 
         const to = target orelse return;
@@ -328,6 +295,52 @@ pub const Database = struct {
             try router.postHereAndEveryone(to.number, .{ .code = @intCast(words[0]), .must_arrive = true }, &bytes)
         else
             _ = try router.post(to.number, .{ .code = @intCast(words[0]), .repeat = true, .must_arrive = true }, &bytes);
+    }
+
+    /// Notes a message in the list of recent ones and says whether it was
+    /// there already. Entries older than 250 ms are dropped on the way; after
+    /// a drop the walk carries on from the second entry, as the original does.
+    fn remember(self: *Database, target: ?Party, sender: ?Party, words: [4]u32, now: u32) bool {
+        std.debug.assert(self.links_on);
+        std.debug.assert(self.repeat_count <= max_repeats);
+
+        var index: usize = 0;
+
+        while (index < self.repeat_count) {
+            const list = self.repeats[0..self.repeat_count];
+            const entry = list[index];
+
+            if (entry.time +% 0xfa < now) {
+                std.mem.copyForwards(Repeat, list[index .. list.len - 1], list[index + 1 ..]);
+                self.repeat_count -= 1;
+                index = 1;
+                continue;
+            }
+
+            if (same(entry.target, target) and same(entry.sender, sender) and
+                std.mem.eql(u32, &entry.words, &words))
+            {
+                list[index].time = now;
+                return true;
+            }
+
+            index += 1;
+        }
+
+        if (self.repeat_count == max_repeats) {
+            std.log.warn("network: the list of recent messages is full; message 0x{x} is not remembered", .{words[0]});
+            return false;
+        }
+
+        self.repeats[self.repeat_count] = .{
+            .target = if (target) |party| party.object else null,
+            .sender = if (sender) |party| party.object else null,
+            .words = words,
+            .time = now,
+        };
+        self.repeat_count += 1;
+
+        return false;
     }
 
     pub fn give(self: *Database, own_client: u32, object: Object) !u32 {

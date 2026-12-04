@@ -257,17 +257,18 @@ pub const Startup = struct {
             '.',
         ) orelse return error.InvalidCampaignFilename;
 
+        var router = try network_router.Router.init(allocator);
+        errdefer router.deinit();
+        var database = try network_database.Database.init(allocator, .single);
+        errdefer database.deinit();
         var self: Startup = .{
             .request = try StartRequest.init(filename[0..dot]),
             .difficulty = difficulty,
             .recipe = undefined,
             .first_event = undefined,
-            .router = try network_router.Router.init(allocator),
-            .database = try network_database.Database.init(allocator, .single),
+            .router = router,
+            .database = database,
         };
-
-        errdefer self.router.deinit();
-        errdefer self.database.deinit();
 
         try self.database.reset(&self.router);
         self.server.reset();
@@ -310,19 +311,20 @@ pub const Startup = struct {
     }
 
     pub fn initHost(allocator: std.mem.Allocator, choice: HostChoice) !Startup {
+        var router = try network_router.Router.init(allocator);
+        errdefer router.deinit();
+        var database = try network_database.Database.init(allocator, .network);
+        errdefer database.deinit();
         var self: Startup = .{
             .request = try StartRequest.initHost(choice.basename, choice.mode, choice.options[1]),
             .difficulty = .bad,
             .recipe = undefined,
             .first_event = undefined,
-            .router = try network_router.Router.init(allocator),
-            .database = try network_database.Database.init(allocator, .network),
+            .router = router,
+            .database = database,
             .mode = choice.mode,
             .team = choice.team,
         };
-
-        errdefer self.router.deinit();
-        errdefer self.database.deinit();
 
         try self.database.reset(&self.router);
         self.server.reset();
@@ -605,17 +607,18 @@ pub const Startup = struct {
     }
 
     pub fn initJoin(allocator: std.mem.Allocator, choice: JoinChoice) !Startup {
+        var router = try network_router.Router.init(allocator);
+        errdefer router.deinit();
+        var database = try network_database.Database.init(allocator, .network);
+        errdefer database.deinit();
         var self: Startup = .{
             .difficulty = .bad,
             .request = .{},
             .recipe = undefined,
             .first_event = undefined,
-            .router = try network_router.Router.init(allocator),
-            .database = try network_database.Database.init(allocator, .network),
+            .router = router,
+            .database = database,
         };
-
-        errdefer self.router.deinit();
-        errdefer self.database.deinit();
 
         try self.database.reset(&self.router);
         self.server.reset();
@@ -834,6 +837,10 @@ pub const Startup = struct {
 
         @memcpy(request.filename[0..filename.len], filename);
 
+        var router = try network_router.Router.init(allocator);
+        errdefer router.deinit();
+        var database = try network_database.Database.init(allocator, .single);
+        errdefer database.deinit();
         var self: Startup = .{
             .request = request,
             .difficulty = difficulty,
@@ -842,12 +849,9 @@ pub const Startup = struct {
             .recipe_data = restored.data,
             .first_event = recipe.story[0],
             .story_index = index,
-            .router = try network_router.Router.init(allocator),
-            .database = try network_database.Database.init(allocator, .single),
+            .router = router,
+            .database = database,
         };
-
-        errdefer self.router.deinit();
-        errdefer self.database.deinit();
 
         try self.database.reset(&self.router);
         self.server.reset();
