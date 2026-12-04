@@ -1,4 +1,5 @@
-//! Inspect the selected profile using sizes from this executable's target.
+//! Inspect the selected profile and the steps of the block using sizes from
+//! this executable's target.
 const builtin = @import("builtin");
 const std = @import("std");
 
@@ -6,12 +7,13 @@ const sound_runtime = @import("audio/runtime.zig");
 const bar = @import("memory/bar.zig");
 const layout = @import("memory/layout.zig");
 const limits = @import("memory/limits.zig");
+const stacks = @import("memory/stacks.zig");
 const actor_slots = @import("render/actor_slots.zig");
 
 pub fn main() void {
     const row = bar.row;
 
-    printBar();
+    printSteps(stacks.sizes);
 
     std.debug.print("profile\n", .{});
     row("memory profile", "{s}", .{@tagName(limits.profile)});
@@ -24,6 +26,10 @@ pub fn main() void {
     row("heap", "{d} bytes", .{limits.heap_bytes});
     row("heap bookkeeping", "{d} bytes", .{layout.heap_metadata_bytes});
     row("reservation", "{d} bytes", .{layout.reservation_bytes});
+    row("setting", "{s}", .{@tagName(limits.current.setting)});
+    row("block budget", "{d} bytes", .{limits.block_bytes});
+    row("block range", "{d} bytes", .{limits.block_range_bytes});
+    row("small heap", "{d} bytes (TODO: measure)", .{limits.small_heap_bytes});
 
     std.debug.print("\nresources\n", .{});
     row("resource store", "{d} bytes", .{limits.current.resource_bytes});
@@ -67,42 +73,34 @@ pub fn main() void {
     );
 }
 
-/// The known storage floor against the heap, one character per MiB of the
-/// shipping profile.
-fn printBar() void {
+/// The deepest stack as a bar, then what each stack takes.
+fn printSteps(sizes: stacks.Sizes) void {
+    const deepest = stacks.deepest(sizes);
+    const held = stacks.steps(sizes, deepest);
+    const scratch = held.scratch_saving + held.scratch_movie;
     const parts = [_]bar.Part{
-        .{
-            .letter = 'R',
-            .name = "resource store",
-            .bytes = limits.current.resource_bytes + layout.resource_handles_bytes + layout.resource_store_bytes,
-        },
-        .{
-            .letter = 'M',
-            .name = "movies",
-            .bytes = layout.movie_workspace_bytes + layout.movie_decoder_bytes,
-        },
-        .{ .letter = 'S', .name = "sound", .bytes = layout.sound_state_bytes },
-        .{
-            .letter = 'F',
-            .name = "frame drawing",
-            .bytes = layout.software_frame_bytes + layout.framebuffer_bytes,
-        },
-        .{ .letter = 'C', .name = "scratch memory", .bytes = layout.scratch_bytes },
-        // Two sessions overlap while a level changes.
-        .{
-            .letter = 'L',
-            .name = "two level sessions",
-            .bytes = 2 * (layout.session_queue_bytes + layout.session_actor_bytes),
-        },
+        .{ .letter = 'R', .name = "run", .bytes = held.run },
+        .{ .letter = 'G', .name = "game", .bytes = held.game },
+        .{ .letter = 'C', .name = "scratch", .bytes = scratch },
+        .{ .letter = 'L', .name = "level (data: TODO)", .bytes = held.level },
+        .{ .letter = 'A', .name = "activity (TODO)", .bytes = held.activity },
+        .{ .letter = 'H', .name = "small heap (TODO)", .bytes = sizes.small_heap, .right = true },
     };
 
-    var used: u64 = 0;
+    std.debug.print("deepest stack: {s}\n", .{stackName(deepest)});
+    bar.print(&parts, sizes.heap);
 
-    for (parts) |part| used += part.bytes;
+    for (std.enums.values(stacks.Stack)) |stack| {
+        bar.row(stackName(stack), "{d:>6.1} MiB", .{bar.mib(stacks.total(sizes, stack))});
+    }
 
-    std.debug.assert(used == layout.known_storage_bytes);
-
-    std.debug.print("reserved at startup\n", .{});
-    bar.print(&parts, limits.current.heap_bytes);
     std.debug.print("\n", .{});
+}
+
+fn stackName(stack: stacks.Stack) []const u8 {
+    return switch (stack) {
+        .level => "in a level, saving",
+        .ranch_movie => "Ranch with RAM.SAN",
+        .story_movie => "story movie",
+    };
 }

@@ -147,11 +147,21 @@ Useful flags: `--headless` (no window), `--frames N` (stop after N frames),
 `--snapshot frame.ppm`, `--movie FILE.SAN`, `--patch none|1.1|2.0`,
 `--installer`.
 
-To see what the fixed budget reserves:
+To see what the fixed budget reserves, and the deepest stack of memory steps:
 
 ```sh
 zig build memory-report -Dmemory-profile=original_pc
 ```
+
+To check that the deepest stack also fits a 32-bit build (compiles only):
+
+```sh
+zig build check-memory -Dtarget=x86-windows-gnu
+```
+
+`-Dmemory-profile=development` is for measuring only: memory may grow past
+the budget, and the report says by how much. Builds for players use
+`original_pc`.
 
 See [`src/memory/profiles.zig`](src/memory/profiles.zig) for what each
 profile reserves.

@@ -48,24 +48,27 @@ pub const software_frame_bytes: u64 = @sizeOf(world.Workspace);
 pub const scratch_bytes: u64 = save_session.scratch_bytes;
 
 // Queues each level session holds from frame to frame, allocated with the
-// session; two sessions overlap while a level changes.
+// session. One session at a time: the old level closes before the next opens.
 pub const session_queue_bytes: u64 = @sizeOf(session_queues.Storage) +
     inf.max_pending * @sizeOf(inf.Pending) + inf.max_effects * @sizeOf(inf.Effect);
 
 // Every actor slot's arrays and the made-order list, held inside each level
-// session; two sessions overlap while a level changes.
+// session.
 pub const session_actor_bytes: u64 = @sizeOf(actor_slots.Storage) + @sizeOf(actor_slots.Made);
 
-// The router's message storage, allocated with each new game's router.
+// The router's message storage, allocated with each new game's router; one
+// game at a time.
 pub const router_storage_bytes: u64 = message_store.MessageStore.storageBytes(
     router.max_queued_bytes,
     router.max_queued_messages,
 );
 
+// Every entry above once. `stacks.zig` checks that its steps hold exactly
+// this, so an entry added here has to land in a step.
 pub const known_storage_bytes: u64 = limits.current.resource_bytes + resource_handles_bytes + resource_store_bytes +
     sound_state_bytes + movie_workspace_bytes + movie_decoder_bytes +
     framebuffer_bytes + software_frame_bytes + scratch_bytes +
-    2 * (session_queue_bytes + session_actor_bytes);
+    session_queue_bytes + session_actor_bytes + router_storage_bytes;
 
 pub const reservation_bytes: u64 = MemoryBudget.reservationSize(limits.heap_bytes) catch
     @compileError("Memory profile reservation exceeds the target address space");

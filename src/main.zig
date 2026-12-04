@@ -20,6 +20,7 @@ const build_options = @import("build_options");
 const audio_runtime = @import("audio/runtime.zig");
 const memory_limits = @import("memory/limits.zig");
 const memory_layout = @import("memory/layout.zig");
+const Counter = @import("memory/Counter.zig");
 const Scratch = @import("memory/Scratch.zig");
 const MemoryBudget = @import("platform/MemoryBudget.zig");
 const asset_installer = @import("platform/asset_installer.zig");
@@ -59,6 +60,10 @@ comptime {
     _ = @import("memory/layout.zig");
 }
 
+/// What SDL, ENet and `std.Io` take, the users of the small heap. Static,
+/// because SDL may free memory from library destructors after main returns.
+var small_heap_users: Counter = undefined;
+
 const RestoredClock = struct { host_time: u32, engine_time: u32 };
 
 pub fn main(init: std.process.Init) !void {
@@ -87,10 +92,12 @@ pub fn main(init: std.process.Init) !void {
 
     // Some SDL implementations retain process globals after SDL_Quit.
     // Their callbacks and allocator owner must outlive library destructors.
-    const hooks = try memory_hooks.install(memory.allocator());
+    small_heap_users = .init(memory.allocator());
+
+    const hooks = try memory_hooks.install(small_heap_users.allocator());
     defer release_reservation = hooks.restore();
 
-    var runtime_io = std.Io.Threaded.init(memory.allocator(), .{
+    var runtime_io = std.Io.Threaded.init(small_heap_users.allocator(), .{
         .argv0 = .init(init.minimal.args),
         .environ = init.minimal.environ,
     });
@@ -137,6 +144,9 @@ fn printMemoryUse(memory: *MemoryBudget) void {
 
     memory_bar.row("in use at exit", "{d:>6.1} MiB", .{memory_bar.mib(state.used)});
     memory_bar.row("failed requests", "{d:>6}", .{state.failures});
+    memory_bar.row("SDL, ENet and I/O at most", "{d:>6.1} MiB", .{
+        memory_bar.mib(small_heap_users.peak.load(.monotonic)),
+    });
 }
 
 fn checkMemory(memory: *MemoryBudget) error{MemoryBudgetExceeded}!void {
