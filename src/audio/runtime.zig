@@ -118,7 +118,11 @@ pub const Runtime = struct {
     startup_registered: bool = false,
     doors_registered: bool = false,
     default_pickup_registration: ?u32 = null,
-    loops: std.AutoHashMap(usize, Handle),
+    /// The open level's memory, from `beginLevel` until `endLevel`: its sight
+    /// lines, music script, ambient sounds and looping sounds live there. Its
+    /// owner gives it back all at once, so the runtime never frees from it.
+    level_memory: ?std.mem.Allocator = null,
+    loops: std.AutoHashMapUnmanaged(usize, Handle) = .empty,
     visibility: ?occlusion.Cache = null,
     script: ?music.Script = null,
     music_resources: ?Archive = null,
@@ -174,7 +178,6 @@ pub const Runtime = struct {
             .registration_ids = .init(&tables.registration_ids),
             .registrations = .init(&tables.registrations),
             .registration_refs = .init(&tables.registration_refs),
-            .loops = std.AutoHashMap(usize, Handle).init(a),
         };
 
         return self;
@@ -213,9 +216,17 @@ pub const Runtime = struct {
         self.directory = self.directory_buffer[0..directory.len];
     }
 
+    /// Reads the samples menus play with no level open, for the whole run.
+    pub fn readRunSounds(self: *const Runtime, names: []const []const u8) !void {
+        for (names) |name| {
+            const archive = try self.soundArchive(name) orelse return error.SoundResourceNotFound;
+
+            _ = try archive.keep(name, asset.resource_type, .run);
+        }
+    }
+
     pub fn deinit(self: *Runtime) void {
         self.endLevel();
-        self.loops.deinit();
         self.allocator.destroy(self.tables);
         self.allocator.destroy(self);
     }
@@ -451,23 +462,28 @@ pub const Runtime = struct {
         self.free_resource_count += 1;
     }
 
+    /// Starts the level's sounds; what they need comes from `level_memory`,
+    /// which must outlive `endLevel`.
     pub fn beginLevel(
         self: *Runtime,
         io: std.Io,
+        level_memory: std.mem.Allocator,
         geometry: *const level.Level,
         resources: Archive,
         now: u32,
     ) !void {
-        if (self.visibility != null or self.script != null) return error.AudioLevelAlreadyLoaded;
+        if (self.visibility != null or self.script != null or self.level_memory != null)
+            return error.AudioLevelAlreadyLoaded;
 
-        self.visibility = try occlusion.Cache.init(self.allocator, geometry);
+        self.level_memory = level_memory;
+        self.visibility = try occlusion.Cache.init(level_memory, geometry);
         self.music_resources = resources;
         self.music_name = geometry.music;
         if (geometry.music.len == 0) return;
 
         const bytes = try self.musicScript(resources, geometry.music) orelse return;
 
-        self.script = try music.Script.parse(self.allocator, bytes);
+        self.script = try music.Script.parse(level_memory, bytes);
         self.player = .{ .script = &self.script.? };
 
         try self.selectMusic(io, try self.player.?.start(), now);
@@ -475,13 +491,12 @@ pub const Runtime = struct {
 
     pub fn restoreMusic(self: *Runtime, io: std.Io, name: []const u8, cue: i32, now: u32) !void {
         const resources = self.music_resources orelse return error.MusicLevelNotLoaded;
+        const memory = self.level_memory orelse return error.MusicLevelNotLoaded;
         const bytes = try self.musicScript(resources, name) orelse return error.ResourceNotFound;
-
-        if (self.script) |script| script.deinit(self.allocator);
 
         self.script = null;
         self.player = null;
-        self.script = try music.Script.parse(self.allocator, bytes);
+        self.script = try music.Script.parse(memory, bytes);
         if (name.len > self.music_name_buffer.len) return error.NameTooLong;
 
         @memcpy(self.music_name_buffer[0..name.len], name);
@@ -521,22 +536,15 @@ pub const Runtime = struct {
         self.music_generation +%= 1;
 
         self.stopAll();
-        self.loops.clearRetainingCapacity();
 
-        if (self.visibility) |*cache| cache.deinit();
-
+        // What the level took goes back with the level's memory.
+        self.level_memory = null;
+        self.loops = .empty;
         self.visibility = null;
-
-        if (self.script) |script| script.deinit(self.allocator);
-
         self.script = null;
         self.music_resources = null;
         self.music_name = "";
-
-        if (self.ambient) |scheduler| scheduler.deinit(self.allocator);
-
         self.ambient = null;
-        self.allocator.free(self.ambient_resources);
         self.ambient_resources = &.{};
         self.dropLevelSamples();
     }
@@ -599,16 +607,15 @@ pub const Runtime = struct {
     ) !void {
         if (self.ambient != null) return error.AmbientAlreadyInitialized;
 
-        var scheduler = try ambient_module.Scheduler.init(
-            self.allocator,
+        const memory = self.level_memory orelse return error.AudioLevelNotLoaded;
+        const scheduler = try ambient_module.Scheduler.init(
+            memory,
             geometry,
             objects,
             difficulty,
         );
 
-        errdefer scheduler.deinit(self.allocator);
-        const resources = try self.allocator.alloc(u32, scheduler.sources.len);
-        errdefer self.allocator.free(resources);
+        const resources = try memory.alloc(u32, scheduler.sources.len);
 
         for (scheduler.sources, resources) |source, *resource| resource.* = try self.register(
             source.basename,
@@ -772,7 +779,10 @@ pub const Runtime = struct {
         if (request.mode == .loop) {
             const key = request.source orelse return error.MissingSoundInstanceOwner;
 
+            const memory = self.level_memory orelse return error.LoopingSoundWithoutLevel;
+
             if (id) |instance| try self.loops.put(
+                memory,
                 key,
                 .{ .id = instance, .generation = self.engine.find(instance).?.generation },
             ) else _ = self.loops.remove(key);
@@ -938,7 +948,7 @@ pub fn nativeNameMatches(registered: []const u8, requested: []const u8) !bool {
 }
 
 fn levelLifetime(archive: Archive) ResourceStore.Lifetime {
-    return if (archive.store.level_open) .level else .run;
+    return if (archive.store.levelOpen()) .level else .run;
 }
 
 test "sound ownership frees only an unreferenced registration without instances" {
@@ -1182,6 +1192,10 @@ test "cancelled campaign starts Hideout ambient with each campaign difficulty" {
 
         const runtime = try Runtime.open(a, path, system);
         defer runtime.deinit();
+        var level_memory = std.heap.ArenaAllocator.init(a);
+        defer level_memory.deinit();
+
+        runtime.level_memory = level_memory.allocator();
 
         try runtime.beginAmbient(&geometry, &objects, startup.difficulty);
         try runtime.advanceAmbient(1, geometry.sectors[0].layer);
@@ -1204,6 +1218,11 @@ test "queued audio uses emission state and retries only never-started loops" {
     };
 
     defer runtime.deinit();
+    // Loops live in the level's memory; no level is open here.
+    var level_memory = std.heap.ArenaAllocator.init(a);
+    defer level_memory.deinit();
+
+    runtime.level_memory = level_memory.allocator();
 
     try std.testing.expectError(
         error.MissingSoundInstanceOwner,
@@ -1271,6 +1290,11 @@ test "ambient runtime preserves failed admission and shared resource loop state"
     };
 
     defer runtime.deinit();
+    // Loops live in the level's memory; no level is open here.
+    var level_memory = std.heap.ArenaAllocator.init(a);
+    defer level_memory.deinit();
+
+    runtime.level_memory = level_memory.allocator();
 
     const archive = try fixtures.archive("inputs/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB");
     var geometry = try level.Level.parse(a, try archive.find("HIDEOUT.LVB", 0));
@@ -1351,7 +1375,11 @@ test "retired sound entries are handed out again once nothing plays them" {
     const runtime = try Runtime.open(a, path, system);
     defer runtime.deinit();
 
-    try system.store.beginLevel();
+    var level_memory = std.heap.ArenaAllocator.init(a);
+    defer level_memory.deinit();
+
+    try system.store.beginLevel(level_memory.allocator());
+    defer system.store.endLevel();
 
     const rifle = try runtime.declare("RIFLOUT.WAV", asset.resource_type, 64, 0);
     const rifle_sound = try runtime.registerAt("RIFLOUT.WAV", asset.resource_type, 64, 0);

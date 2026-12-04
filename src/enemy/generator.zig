@@ -831,15 +831,14 @@ test "generator sound allocation and driver failure match the reference" {
     const session = try @import(
         "../render/session.zig",
     ).Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     for (fixture.value.cases) |case| {
         const name = try std.fmt.allocPrint(session.arena.allocator(), "{s}.ITM", .{case.name});

@@ -219,15 +219,14 @@ test "automap live Session combines explored walls weapon HUD and secret text li
     const session = try @import(
         "session.zig",
     ).Session.open(
-        a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         data_path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     var packet = @import("../player/input.zig").Packet{};
 
     packet.entries[
@@ -245,7 +244,7 @@ test "automap live Session combines explored walls weapon HUD and secret text li
     _ = try session.render(pixels, 0);
 
     try expectPixels(pixels, expected);
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
 
     try std.testing.expectEqual(@as(u32, 0), session.automap.mode);
 }

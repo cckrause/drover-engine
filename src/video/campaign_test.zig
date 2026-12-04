@@ -27,7 +27,7 @@ fn parsedStartup(text: []const u8) !campaign.Startup {
         .recipe_loaded = true,
         .first_event = recipe.story[0],
         .router = try .init(std.testing.allocator),
-        .database = .init(std.testing.allocator),
+        .database = try .init(std.testing.allocator, .single),
     };
 }
 
@@ -46,9 +46,8 @@ test "campaign movie completion and cancellation gate the reference first level"
             try std.testing.expectError(
                 error.MoviePlaybackPending,
                 Session.open(
-                    allocator,
-                    @import("../render/test_workspace.zig").get(),
-                    @import("../render/test_workspace.zig").scratch(),
+                    @import("../render/test_memory.zig").block(),
+                    @import("../render/test_memory.zig").scratch(),
                     "missing/OUTLAWS.LAB",
                     archive,
                     &startup,

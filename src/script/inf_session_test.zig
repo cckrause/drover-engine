@@ -67,15 +67,14 @@ test "Hideout activation ray matches 320 reference traces" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     for (fixture.value.cases, 0..) |case, index| {
         var player = session.player;
@@ -126,15 +125,14 @@ test "Hideout nudge opens TOOLSEC through the live INF task" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     session.player.sector = 337;
     session.player.position = .{ .x = 429.5, .y = 0, .z = 211.5 };
@@ -150,22 +148,22 @@ test "Hideout nudge opens TOOLSEC through the live INF task" {
 
     var packet: input.Packet = .{};
     packet.entries[@intFromEnum(input.Slot.nudge)].flags = .{ .pressed = true };
-    try session.advance(a, &packet, 16);
+    try session.advance(&packet, 16);
 
     try std.testing.expectEqual(@as(f32, 0.125), session.level.sectors[20].ceiling.height);
     try std.testing.expectEqual(@as(u32, 0xffffffff), elevator.next_time);
     try std.testing.expect(!elevator.runtime_flags.moving);
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(u32, 32), elevator.next_time);
     try std.testing.expectEqual(@as(f32, 0.125), session.level.sectors[20].ceiling.height);
     try std.testing.expect(elevator.runtime_flags.moving);
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
     try std.testing.expect(session.level.sectors[20].ceiling.height > 0.125);
 
-    for (0..20) |_| try session.advance(a, &.{}, 16);
+    for (0..20) |_| try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(f32, 4), session.level.sectors[20].ceiling.height);
     try std.testing.expectEqual(@as(u32, 0xffffffff), elevator.next_time);
@@ -189,15 +187,14 @@ test "Hideout automatic swinging door opens and closes through queued messages" 
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try std.testing.expectEqual(@as(usize, 32), session.inf.elevators.len);
     try std.testing.expectEqual(@as(u32, 0xf03a2f29), session.contact_state.random);
@@ -220,11 +217,11 @@ test "Hideout automatic swinging door opens and closes through queued messages" 
         .{ .sector = 32, .mask = .{ .nudge_back = true }, .now_ms = session.animation_time },
     );
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(f32, 0), elevator.value);
 
-    for (0..85) |_| try session.advance(a, &.{}, 16);
+    for (0..85) |_| try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(f32, 3868), elevator.value);
     try std.testing.expectEqual(@as(u32, 0xffffffff), elevator.next_time);
@@ -235,9 +232,9 @@ test "Hideout automatic swinging door opens and closes through queued messages" 
         .{ .sector = 32, .mask = .{ .nudge_back = true }, .now_ms = session.animation_time },
     );
 
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
-    for (0..85) |_| try session.advance(a, &.{}, 16);
+    for (0..85) |_| try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(f32, 0), elevator.value);
     try std.testing.expectEqualDeep(original, session.level.sectors[32].vertices);
@@ -254,15 +251,14 @@ test "Hideout INF selected keys retain success and failure sound requests" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const brass = for (session.level.sectors, 0..) |sector, i| {
         if (std.mem.eql(u8, sector.name, "MHBRASS")) break i;
     } else return error.MissingBrassDoor;
@@ -284,7 +280,7 @@ test "Hideout INF selected keys retain success and failure sound requests" {
             .{ .sector = brass, .mask = .{ .nudge_front = true }, .object_id = id, .now_ms = session.animation_time },
         );
 
-        try session.advance(a, &.{}, 16);
+        try session.advance(&.{}, 16);
 
         const sound = for (session.pickup_effects.items) |effect| {
             if (effect == .sound and std.mem.eql(
@@ -313,15 +309,14 @@ test "Train starting room door and first moving-ground gap work with audio" {
     try startup.finishMovie(true);
 
     const session = try Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try placeAtTrainDoor(session);
 
@@ -334,7 +329,7 @@ test "Train starting room door and first moving-ground gap work with audio" {
     defer audio.deinit();
 
     try audio.engine.updateListener(session.audioListener());
-    try audio.beginLevel(std.testing.io, &session.level, session.geometry_archive, 0);
+    try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
     try audio.beginAmbient(&session.level, &session.objects, startup.difficulty);
 
     var controls: input.State = .{ .previous_time = 1000 };
@@ -353,7 +348,7 @@ test "Train starting room door and first moving-ground gap work with audio" {
 
         now += 16;
         const packet = try controls.sample(now, .{});
-        try session.advanceWithAudio(a, &packet, 16, audio);
+        try session.advanceWithAudio(&packet, 16, audio);
 
         if (std.ascii.eqlIgnoreCase(session.level.sectors[session.player.sector].name, "WEDGE02")) {
             crossed_moving_ground = true;
@@ -413,15 +408,14 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
     try startup.finishMovie(true);
 
     const session = try Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try placeAtTrainDoor(session);
 
@@ -434,7 +428,7 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
     defer audio.deinit();
 
     try audio.engine.updateListener(session.audioListener());
-    try audio.beginLevel(std.testing.io, &session.level, session.geometry_archive, 0);
+    try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
     try audio.beginAmbient(&session.level, &session.objects, startup.difficulty);
 
     var controls: input.State = .{ .previous_time = 1000 };
@@ -458,7 +452,7 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
 
         now += 16;
         const packet = try controls.sample(now, .{});
-        try session.advanceWithAudio(a, &packet, 16, audio);
+        try session.advanceWithAudio(&packet, 16, audio);
 
         var death_message = false;
         var death_voice = false;

@@ -57,8 +57,10 @@ test "patch levels include the ones before them" {
     try std.testing.expectError(error.InvalidPatch, Level.parse("1.2"));
 
     const store = try ResourceStore.create(std.testing.allocator, std.testing.io, .{
-        .block_bytes = 1024 * 1024,
+        .cap_bytes = 1024 * 1024,
         .records = 16,
+        .run_memory = std.testing.failing_allocator,
+        .scratch = @import("../render/test_memory.zig").scratch(),
     });
 
     defer store.destroy(std.testing.allocator);

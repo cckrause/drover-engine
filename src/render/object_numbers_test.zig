@@ -80,21 +80,20 @@ test "Hideout's object numbers follow the reference load order" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
-        @import("test_workspace.zig").get(),
-        @import("test_workspace.zig").scratch(),
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
         path,
         system,
         &startup,
     );
 
     var closed = false;
-    defer if (!closed) session.deinit(a);
+    defer if (!closed) session.deinit();
     const db = &startup.database;
     const last = db.last[1];
 
-    try std.testing.expect(db.repeats != null);
-    try std.testing.expectEqual(@as(usize, 0), db.repeats.?.items.len);
+    try std.testing.expect(db.links_on);
+    try std.testing.expectEqual(@as(usize, 0), db.repeat_count);
 
     var geometry_max: u32 = 0;
     var inf_min: u32 = std.math.maxInt(u32);
@@ -161,7 +160,7 @@ test "Hideout's object numbers follow the reference load order" {
     );
 
     for (db.tables[1].?[1 .. last + 1]) |entry| try std.testing.expect(
-        entry.object != null or entry.freed == session.animation_time,
+        entry.object() != null or entry.freed == session.animation_time,
     );
 
     const sector_index = for (session.scene.sectors, 0..) |sector, index| {
@@ -191,7 +190,7 @@ test "Hideout's object numbers follow the reference load order" {
 
     try std.testing.expect(try db.next(session.router, true, 101) == null);
     try std.testing.expectEqual(@as(u32, 0), db.repeating);
-    try std.testing.expectEqual(@as(usize, 1), db.repeats.?.items.len);
+    try std.testing.expectEqual(@as(usize, 1), db.repeat_count);
 
     try db.post(session.router, to, from, .{ 0x7d7, 0, 0, 0 }, 102);
 
@@ -200,17 +199,17 @@ test "Hideout's object numbers follow the reference load order" {
 
     for (session.generators.records.items, 0..) |record, index| generators[index] = record.number;
 
-    session.deinit(a);
+    session.deinit();
     closed = true;
 
-    try std.testing.expect(db.repeats == null);
+    try std.testing.expect(!db.links_on);
     try std.testing.expectEqual(@as(usize, 1), startup.router.queues[0].count);
     try std.testing.expect(try db.next(&startup.router, false, 103) == null);
 
     for (db.tables[1].?[1 .. last + 1], 1..) |entry, index| {
         const number: u32 = 0x800 | @as(u32, @intCast(index));
         const generator = std.mem.indexOfScalar(u32, generators[0..kept], number) != null;
-        try std.testing.expectEqual(generator, entry.object != null);
-        if (generator) try std.testing.expect(entry.object.? == .leaked);
+        try std.testing.expectEqual(generator, entry.object() != null);
+        if (generator) try std.testing.expect(entry.object().? == .leaked);
     }
 }

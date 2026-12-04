@@ -12,12 +12,12 @@ const audio_platform = @import("audio.zig");
 const mission = @import("mission.zig");
 const movie = @import("movie.zig");
 const sdl = @import("sdl.zig");
-const Workspace = @import("../video/workspace.zig").Workspace;
+const Scratch = @import("../memory/Scratch.zig");
 
 pub const Host = struct {
-    allocator: std.mem.Allocator,
+    /// The movie plays in the scratch step, on the other end from the level.
+    scratch: *Scratch,
     io: std.Io,
-    workspace: *Workspace,
     initial_data_path: []const u8,
     disc: u8,
     window: sdl.Window,
@@ -39,18 +39,19 @@ pub const Host = struct {
         self.audio.stopAll();
         try self.device.sync(self.audio);
 
+        const work = self.scratch.borrow();
+        defer work.end();
+        const memory = work.memory();
         const path = try mission.moviePath(
-            self.allocator,
+            memory,
             self.initial_data_path,
             .{ .kind = .movie, .disc = self.disc, .name = name },
         );
 
-        defer self.allocator.free(path);
         const result = try movie.playWithInput(
-            self.allocator,
+            self.scratch,
             self.io,
             path,
-            self.workspace,
             self.window,
             self.pixels,
             self.palette,

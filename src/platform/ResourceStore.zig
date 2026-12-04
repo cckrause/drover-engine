@@ -1,32 +1,40 @@
-//! The shared store for archive entries: one block reserved at startup and
-//! filled from both ends like an arena.
+//! The shared store for archive entries: each mounted archive's directory,
+//! and the entries read from them.
 //!
-//! The bottom end holds bytes kept for the whole run. The top end holds the
-//! level's kept bytes and bytes borrowed only until they are parsed. Nothing
-//! is thrown out to make room: a full block is an error.
+//! An entry is read straight into the memory of what it belongs to: the run
+//! step for the few entries read once at startup, the level step for a
+//! level's entries, and the scratch step for bytes borrowed only until they
+//! are parsed. Together they may not pass the original game's resource heap:
+//! a full store is an error, and nothing is thrown out to make room.
 
 const builtin = @import("builtin");
 const std = @import("std");
 
 const lab = @import("../assets/lab.zig");
+const Block = @import("../memory/Block.zig");
+const Scratch = @import("../memory/Scratch.zig");
 
 const ResourceStore = @This();
 
 io: std.Io,
-block: []u8,
-/// End of the run's kept bytes; grows up.
-low: usize = 0,
-/// Start of the level's kept and borrowed bytes; grows down.
-high: usize,
 /// Run records grow up from the front, level records down from the back.
 records: []Record,
 run_records: usize = 0,
 level_records: usize = 0,
-level_open: bool = false,
+/// Where run entries go while they are read at startup; null afterwards, so
+/// one that was not read then is an error instead of growing the run.
+run_memory: ?std.mem.Allocator,
+/// The open level's memory, from `beginLevel` until `endLevel`.
+level_memory: ?std.mem.Allocator = null,
+scratch: *Scratch,
 borrows: [max_borrows]Span = undefined,
 borrow_count: usize = 0,
 mounts: [slot_count]Mount = @splat(.{}),
-/// The most the block has held at once.
+/// Bytes the original's resource heap would hold: run and level entries and
+/// live borrows.
+cap: usize,
+held: usize = 0,
+/// The most the store has held at once.
 peak_bytes: usize = 0,
 
 pub const Slot = enum(u4) {
@@ -45,7 +53,15 @@ pub const Slot = enum(u4) {
 
 pub const Lifetime = enum { run, level };
 
-pub const Options = struct { block_bytes: usize, records: usize };
+pub const Options = struct {
+    /// What run, level and borrowed entries may hold together.
+    cap_bytes: usize,
+    records: usize,
+    /// Where entries kept for the run go until `endRunEntries`.
+    run_memory: std.mem.Allocator,
+    /// Lends the memory borrowed entries are read into.
+    scratch: *Scratch,
+};
 
 /// The largest shipped directory is 31,856 bytes (OLTAUNT.LAB, 1,236 entries).
 pub const max_directory_bytes = 32 * 1024;
@@ -61,11 +77,10 @@ pub const Record = struct {
     slot: Slot,
     generation: u32,
     index: u16,
-    start: u32,
-    len: u32,
+    bytes: []const u8,
 };
 
-const Span = struct { start: usize, len: usize, live: bool };
+const Span = struct { bytes: []u8, live: bool };
 
 const Mount = struct {
     file: ?std.Io.File = null,
@@ -80,29 +95,53 @@ const Mount = struct {
 
 const Found = struct { slot: Slot, entry: lab.Entry };
 
+/// The store and its records come from `allocator`; entries go to the
+/// memory of what they belong to.
 pub fn create(allocator: std.mem.Allocator, io: std.Io, options: Options) !*ResourceStore {
     std.debug.assert(options.records <= no_record);
-    std.debug.assert(options.block_bytes <= std.math.maxInt(u32));
 
     const self = try allocator.create(ResourceStore);
     errdefer allocator.destroy(self);
-    const block = try allocator.alloc(u8, options.block_bytes);
-    errdefer allocator.free(block);
     const records = try allocator.alloc(Record, options.records);
 
-    self.* = .{ .io = io, .block = block, .high = block.len, .records = records };
+    self.* = .{
+        .io = io,
+        .records = records,
+        .run_memory = options.run_memory,
+        .scratch = options.scratch,
+        .cap = options.cap_bytes,
+    };
 
     return self;
 }
 
 pub fn destroy(self: *ResourceStore, allocator: std.mem.Allocator) void {
+    self.closeFiles();
+
+    allocator.free(self.records);
+    allocator.destroy(self);
+}
+
+/// Closes every archive file, for a store whose memory goes away with the
+/// step it lives in.
+pub fn closeFiles(self: *ResourceStore) void {
     std.debug.assert(self.liveBorrows() == 0);
 
     for (std.enums.values(Slot)) |slot| self.unmount(slot);
+}
 
-    allocator.free(self.records);
-    allocator.free(self.block);
-    allocator.destroy(self);
+/// Reads `entries` (each with a `name` and a `resource_type`) from `from`
+/// for the whole run. A name a later disc also has is found again by name.
+pub fn readRunEntries(self: *ResourceStore, from: Archive, entries: anytype) !void {
+    std.debug.assert(from.store == self);
+
+    for (entries) |entry| _ = try self.keep(from.slot, entry.name, entry.resource_type, .run);
+}
+
+/// The run's entries are all read: from now on asking for one that was not
+/// is an error instead of growing the run.
+pub fn endRunEntries(self: *ResourceStore) void {
+    self.run_memory = null;
 }
 
 /// Opens the archive at `path` into `slot` and reads its directory. Bytes
@@ -157,17 +196,17 @@ pub fn archive(self: *ResourceStore, slot: Slot) Archive {
     return .{ .store = self, .slot = slot };
 }
 
-/// Starts the level's part of the top end. Only one level is open at a time:
-/// the previous level must have ended before the next one loads.
-pub fn beginLevel(self: *ResourceStore) !void {
-    if (self.level_open) return error.LevelResourcesAlreadyOpen;
+/// Starts keeping the level's entries in `level_memory`, which must outlive
+/// `endLevel`. Only one level is open at a time: the previous level must
+/// have ended before the next one loads.
+pub fn beginLevel(self: *ResourceStore, level_memory: std.mem.Allocator) !void {
+    if (self.level_memory != null) return error.LevelResourcesAlreadyOpen;
 
     std.debug.assert(self.level_records == 0);
-    self.level_open = true;
+    self.level_memory = level_memory;
 }
 
-/// Drops everything the level kept, and the space of borrows that were
-/// released while a level keep sat below them.
+/// Forgets everything the level kept; its bytes go with the level's memory.
 pub fn endLevel(self: *ResourceStore) void {
     std.debug.assert(self.liveBorrows() == 0);
 
@@ -177,33 +216,30 @@ pub fn endLevel(self: *ResourceStore) void {
 
         if (owner.generation == record.generation and ref.* != no_record and
             ref.* >= self.records.len - self.level_records) ref.* = no_record;
+
+        self.held -= record.bytes.len;
     }
 
-    @memset(self.block[self.high..], undefined);
-
-    self.high = self.block.len;
     self.level_records = 0;
-    self.borrow_count = 0;
-    self.level_open = false;
+    self.level_memory = null;
 }
 
-/// Working space for a decoder, taken from the top end like a borrow and
-/// given back with `release`.
-pub fn scratch(self: *ResourceStore, size: usize) !Scratch {
+pub fn levelOpen(self: *const ResourceStore) bool {
+    return self.level_memory != null;
+}
+
+/// Working space for a decoder, taken like a borrow and given back with
+/// `release`.
+pub fn space(self: *ResourceStore, size: usize) !Space {
     std.debug.assert(size > 0);
-    if (self.borrow_count == max_borrows) return error.TooManyBorrowedResources;
 
-    const start = try self.reserve(size, .level);
+    const span = try self.takeBorrow(size);
 
-    self.borrows[self.borrow_count] = .{ .start = start, .len = size, .live = true };
-    self.borrow_count += 1;
-    std.debug.assert(self.high == start);
-
-    return .{ .store = self, .span = self.borrow_count - 1, .bytes = self.block[start..][0..size] };
+    return .{ .store = self, .span = span, .bytes = self.borrows[span].bytes };
 }
 
 pub fn freeBytes(self: *const ResourceStore) usize {
-    return self.high - self.low;
+    return self.cap - self.held;
 }
 
 fn liveBorrows(self: *const ResourceStore) usize {
@@ -228,16 +264,42 @@ fn search(self: *const ResourceStore, slot: Slot, name: []const u8, resource_typ
 }
 
 /// The bytes already kept for `found`, if any are and they last long enough.
-fn keptBytes(self: *const ResourceStore, found: Found, lifetime: Lifetime) ?[]const u8 {
+fn keptBytes(self: *const ResourceStore, found: Found, lifetime: Lifetime) !?[]const u8 {
     const ref = self.mounts[@intFromEnum(found.slot)].kept[found.entry.index];
-    if (ref == no_record) return null;
 
-    const is_run = ref < self.run_records;
-    if (lifetime == .run and !is_run) return null;
+    if (ref != no_record) {
+        const is_run = ref < self.run_records;
 
-    const record = self.records[ref];
+        if (lifetime == .level or is_run) return self.records[ref].bytes;
+    }
 
-    return self.block[record.start..][0..record.len];
+    return self.runEntryNamed(found);
+}
+
+/// A run entry read from another archive under the same name and type, as
+/// when the second disc's system archive asks for a font read at startup.
+fn runEntryNamed(self: *const ResourceStore, found: Found) !?[]const u8 {
+    if (!isSystem(found.slot)) return null;
+
+    const name = found.entry.name;
+
+    for (self.records[0..self.run_records]) |record| {
+        const owner = &self.mounts[@intFromEnum(record.slot)];
+
+        if (!isSystem(record.slot) or owner.generation != record.generation) continue;
+
+        const entry = try owner.directory.entry(record.index);
+
+        if (entry.resource_type == found.entry.resource_type and
+            std.ascii.eqlIgnoreCase(entry.name, name)) return record.bytes;
+    }
+
+    return null;
+}
+
+/// The discs' system archives, which hold the same menu fonts and texts.
+fn isSystem(slot: Slot) bool {
+    return slot == .system_1 or slot == .system_2;
 }
 
 fn keep(
@@ -253,15 +315,24 @@ fn keep(
 }
 
 fn keepFound(self: *ResourceStore, found: Found, lifetime: Lifetime) ![]const u8 {
-    if (self.keptBytes(found, lifetime)) |bytes| return bytes;
-    if (lifetime == .level and !self.level_open) return error.NoLevelResourcesOpen;
+    if (try self.keptBytes(found, lifetime)) |bytes| return bytes;
+
+    const memory = switch (lifetime) {
+        .run => self.run_memory orelse return error.RunEntryNotReadAtStartup,
+        .level => self.level_memory orelse return error.NoLevelResourcesOpen,
+    };
+
     if (self.run_records + self.level_records == self.records.len) return error.ResourceRecordsFull;
 
     const size: usize = found.entry.size;
-    const start = try self.reserve(size, lifetime);
-    errdefer self.unreserve(start, size, lifetime);
 
-    try self.readEntry(found, self.block[start..][0..size]);
+    try self.countAgainstCap(size);
+    errdefer self.held -= size;
+
+    const bytes = try memory.alloc(u8, size);
+    errdefer memory.free(bytes);
+
+    try self.readEntry(found, bytes);
 
     const ref = switch (lifetime) {
         .run => self.run_records,
@@ -277,64 +348,52 @@ fn keepFound(self: *ResourceStore, found: Found, lifetime: Lifetime) ![]const u8
         .slot = found.slot,
         .generation = self.mounts[@intFromEnum(found.slot)].generation,
         .index = @intCast(found.entry.index),
-        .start = @intCast(start),
-        .len = @intCast(size),
+        .bytes = bytes,
     };
 
     self.mounts[@intFromEnum(found.slot)].kept[found.entry.index] = @intCast(ref);
 
-    return self.block[start..][0..size];
+    return bytes;
 }
 
 fn borrow(self: *ResourceStore, slot: Slot, name: []const u8, resource_type: u32) !Borrowed {
     const found = try self.search(slot, name, resource_type) orelse return error.ResourceNotFound;
-    if (self.keptBytes(
+    if (try self.keptBytes(
         found,
         .level,
     )) |bytes| return .{ .store = self, .span = null, .bytes = bytes };
 
+    const span = try self.takeBorrow(found.entry.size);
+    errdefer self.releaseBorrow(span);
+
+    try self.readEntry(found, self.borrows[span].bytes);
+
+    return .{ .store = self, .span = span, .bytes = self.borrows[span].bytes };
+}
+
+/// Room for a borrow in the scratch step, which stays open until the last
+/// borrow is given back.
+fn takeBorrow(self: *ResourceStore, size: usize) !usize {
     if (self.borrow_count == max_borrows) return error.TooManyBorrowedResources;
 
-    const size: usize = found.entry.size;
-    const start = try self.reserve(size, .level);
-    errdefer self.unreserve(start, size, .level);
+    try self.countAgainstCap(size);
+    errdefer self.held -= size;
 
-    try self.readEntry(found, self.block[start..][0..size]);
+    const memory = self.scratch.take();
+    errdefer self.scratch.give();
 
-    self.borrows[self.borrow_count] = .{ .start = start, .len = size, .live = true };
+    self.borrows[self.borrow_count] = .{ .bytes = try memory.alloc(u8, size), .live = true };
     self.borrow_count += 1;
 
-    return .{ .store = self, .span = self.borrow_count - 1, .bytes = self.block[start..][0..size] };
+    return self.borrow_count - 1;
 }
 
-fn reserve(self: *ResourceStore, size: usize, lifetime: Lifetime) !usize {
+/// Counts `size` more bytes against the cap.
+fn countAgainstCap(self: *ResourceStore, size: usize) !void {
     if (size > self.freeBytes()) return error.ResourceStoreFull;
 
-    switch (lifetime) {
-        .run => self.low += size,
-        .level => self.high -= size,
-    }
-
-    self.peak_bytes = @max(self.peak_bytes, self.block.len - self.freeBytes());
-
-    return switch (lifetime) {
-        .run => self.low - size,
-        .level => self.high,
-    };
-}
-
-/// Gives back the space of a read that failed; nothing was placed after it.
-fn unreserve(self: *ResourceStore, start: usize, size: usize, lifetime: Lifetime) void {
-    switch (lifetime) {
-        .run => {
-            std.debug.assert(self.low == start + size);
-            self.low = start;
-        },
-        .level => {
-            std.debug.assert(self.high == start);
-            self.high += size;
-        },
-    }
+    self.held += size;
+    self.peak_bytes = @max(self.peak_bytes, self.held);
 }
 
 fn readEntry(self: *const ResourceStore, found: Found, destination: []u8) !void {
@@ -345,8 +404,8 @@ fn readEntry(self: *const ResourceStore, found: Found, destination: []u8) !void 
         return error.TruncatedArchive;
 }
 
-/// Marks a borrow released and gives back every released borrow on top of the
-/// top end. A borrow with a level keep below it waits for the level's end.
+/// Gives a borrow back. Borrows on top of the scratch step go back in the
+/// order they came; one given back below a live borrow waits for it.
 fn releaseBorrow(self: *ResourceStore, span: usize) void {
     std.debug.assert(span < self.borrow_count and self.borrows[span].live);
 
@@ -357,11 +416,9 @@ fn releaseBorrow(self: *ResourceStore, span: usize) void {
 
         if (top.live) break;
 
-        if (top.start == self.high) {
-            @memset(self.block[top.start..][0..top.len], undefined);
-            self.high += top.len;
-        }
-
+        self.scratch.memory().free(top.bytes);
+        self.scratch.give();
+        self.held -= top.bytes.len;
         self.borrow_count -= 1;
     }
 }
@@ -385,9 +442,27 @@ pub const Archive = struct {
     /// Kept until the open level ends. With no level open (a test or tool
     /// that parses one file) it is kept for the run instead.
     pub fn keepForLevel(self: Archive, name: []const u8, resource_type: u32) ![]const u8 {
-        const lifetime: Lifetime = if (self.store.level_open) .level else .run;
+        const lifetime: Lifetime = if (self.store.levelOpen()) .level else .run;
 
         return self.store.keep(self.slot, name, resource_type, lifetime);
+    }
+
+    /// Reads the entry into memory of `allocator`, for a caller that keeps
+    /// it with its own data. The bytes are the caller's, not the store's.
+    pub fn readInto(
+        self: Archive,
+        allocator: std.mem.Allocator,
+        name: []const u8,
+        resource_type: u32,
+    ) ![]u8 {
+        const found = try self.store.search(self.slot, name, resource_type) orelse
+            return error.ResourceNotFound;
+        const bytes = try allocator.alloc(u8, found.entry.size);
+        errdefer allocator.free(bytes);
+
+        try self.store.readEntry(found, bytes);
+
+        return bytes;
     }
 
     /// Reads the entry for a short use; release it once it is parsed.
@@ -459,12 +534,12 @@ fn Parsed(comptime parseFn: anytype) type {
     };
 }
 
-pub const Scratch = struct {
+pub const Space = struct {
     store: *ResourceStore,
     span: usize,
     bytes: []u8,
 
-    pub fn release(self: Scratch) void {
+    pub fn release(self: Space) void {
         self.store.releaseBorrow(self.span);
     }
 };
@@ -516,38 +591,60 @@ fn writeTestArchive(dir: std.Io.Dir, path: []const u8, contents: TestArchive) !v
     try dir.writeFile(std.testing.io, .{ .sub_path = path, .data = buffer[0..data_cursor] });
 }
 
-fn testStore(tmp: *std.testing.TmpDir, block_bytes: usize) !*ResourceStore {
-    try writeTestArchive(tmp.dir, "base.lab", .{ .entries = &.{
-        .{ .name = "a.txt", .bytes = "base a" },
-        .{ .name = "b.txt", .bytes = "base b" },
-        .{ .name = "big.txt", .bytes = "0123456789" },
-    } });
+/// A store over `base.lab` with its own block, scratch step and run memory.
+const TestStore = struct {
+    storage: [1024]u8 align(16) = undefined,
+    block: Block = undefined,
+    scratch: Scratch = undefined,
+    run: std.heap.ArenaAllocator = undefined,
+    level: std.heap.ArenaAllocator = undefined,
+    store: *ResourceStore = undefined,
 
-    try writeTestArchive(
-        tmp.dir,
-        "patch.lab",
-        .{ .entries = &.{.{ .name = "A.TXT", .bytes = "patched" }} },
-    );
+    fn init(self: *TestStore, tmp: *std.testing.TmpDir, cap_bytes: usize) !void {
+        try writeTestArchive(tmp.dir, "base.lab", .{ .entries = &.{
+            .{ .name = "a.txt", .bytes = "base a" },
+            .{ .name = "b.txt", .bytes = "base b" },
+            .{ .name = "big.txt", .bytes = "0123456789" },
+        } });
 
-    try writeTestArchive(
-        tmp.dir,
-        "other.lab",
-        .{ .entries = &.{.{ .name = "a.txt", .bytes = "other" }} },
-    );
+        try writeTestArchive(
+            tmp.dir,
+            "patch.lab",
+            .{ .entries = &.{.{ .name = "A.TXT", .bytes = "patched" }} },
+        );
 
-    const store = try create(
-        std.testing.allocator,
-        std.testing.io,
-        .{ .block_bytes = block_bytes, .records = 4 },
-    );
+        try writeTestArchive(
+            tmp.dir,
+            "other.lab",
+            .{ .entries = &.{.{ .name = "a.txt", .bytes = "other" }} },
+        );
 
-    errdefer store.destroy(std.testing.allocator);
-    var path: [std.fs.max_path_bytes]u8 = undefined;
+        self.block.init(&self.storage, .{ .budget = self.storage.len, .setting = .fixed });
+        self.scratch = .init(&self.block);
+        self.run = .init(std.testing.allocator);
+        self.level = .init(std.testing.allocator);
+        errdefer self.run.deinit();
+        errdefer self.level.deinit();
 
-    try store.mount(.system_1, try tmpPath(tmp, &path, "base.lab"));
+        self.store = try create(std.testing.allocator, std.testing.io, .{
+            .cap_bytes = cap_bytes,
+            .records = 4,
+            .run_memory = self.run.allocator(),
+            .scratch = &self.scratch,
+        });
 
-    return store;
-}
+        errdefer self.store.destroy(std.testing.allocator);
+        var path: [std.fs.max_path_bytes]u8 = undefined;
+
+        try self.store.mount(.system_1, try tmpPath(tmp, &path, "base.lab"));
+    }
+
+    fn deinit(self: *TestStore) void {
+        self.store.destroy(std.testing.allocator);
+        self.level.deinit();
+        self.run.deinit();
+    }
+};
 
 fn tmpPath(tmp: *std.testing.TmpDir, buffer: []u8, name: []const u8) ![]const u8 {
     return std.fmt.bufPrint(buffer, ".zig-cache/tmp/{s}/{s}", .{ &tmp.sub_path, name });
@@ -556,8 +653,10 @@ fn tmpPath(tmp: *std.testing.TmpDir, buffer: []u8, name: []const u8) ![]const u8
 test "patches are searched first and kept bytes are read once" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const store = try testStore(&tmp, 64);
-    defer store.destroy(std.testing.allocator);
+    var t: TestStore = .{};
+    try t.init(&tmp, 64);
+    defer t.deinit();
+    const store = t.store;
     const system = store.archive(.system_1);
 
     try std.testing.expectEqualStrings("base a", try system.keep("A.TXT", 0, .run));
@@ -570,7 +669,7 @@ test "patches are searched first and kept bytes are read once" {
     try std.testing.expectEqualStrings("patched", patched);
     try std.testing.expectEqual(patched.ptr, (try system.keep("A.TXT", 0, .run)).ptr);
     try std.testing.expectEqualStrings("base b", try system.keep("b.txt", 0, .run));
-    try std.testing.expectEqual(@as(usize, 6 + 7 + 6), store.low);
+    try std.testing.expectEqual(@as(usize, 6 + 7 + 6), store.held);
     try std.testing.expectError(error.ResourceNotFound, system.keep("c.txt", 0, .run));
     try std.testing.expectError(
         error.ArchiveNotMounted,
@@ -578,58 +677,68 @@ test "patches are searched first and kept bytes are read once" {
     );
 }
 
-test "borrowed bytes are given back on release, in any order" {
+test "borrowed bytes sit in the scratch step until the last one is given back" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const store = try testStore(&tmp, 64);
-    defer store.destroy(std.testing.allocator);
-    const system = store.archive(.system_1);
+    var t: TestStore = .{};
+    try t.init(&tmp, 64);
+    defer t.deinit();
+    const system = t.store.archive(.system_1);
 
     const first = try system.borrow("a.txt", 0);
     const second = try system.borrow("big.txt", 0);
 
     try std.testing.expectEqualStrings("base a", first.bytes);
     try std.testing.expectEqualStrings("0123456789", second.bytes);
+    try std.testing.expect(t.block.get(.scratch).is_open);
 
     first.release();
-    try std.testing.expectEqual(@as(usize, 64 - 16), store.high);
+    try std.testing.expectEqual(@as(usize, 16), t.store.held);
     second.release();
 
-    try std.testing.expectEqual(@as(usize, 64), store.high);
-    try std.testing.expectEqual(@as(usize, 0), store.borrow_count);
+    try std.testing.expect(!t.block.get(.scratch).is_open);
+    try std.testing.expectEqual(@as(usize, 0), t.store.held);
+    try std.testing.expectEqual(@as(usize, 0), t.store.borrow_count);
 }
 
-test "scratch space sits on top of a borrow and both are given back" {
+test "working space sits on top of a borrow and both count against the cap" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const store = try testStore(&tmp, 64);
-    defer store.destroy(std.testing.allocator);
+    var t: TestStore = .{};
+    try t.init(&tmp, 64);
+    defer t.deinit();
+    const store = t.store;
 
     const raw = try store.archive(.system_1).borrow("big.txt", 0);
-    const space = try store.scratch(20);
+    const space_ = try store.space(20);
 
-    try std.testing.expectEqual(@as(usize, 64 - 10 - 20), store.high);
-    @memset(space.bytes, 7);
+    try std.testing.expectEqual(@as(usize, 30), store.held);
+    @memset(space_.bytes, 7);
     try std.testing.expectEqualStrings("0123456789", raw.bytes);
-    try std.testing.expectError(error.ResourceStoreFull, store.scratch(64));
+    try std.testing.expectError(error.ResourceStoreFull, store.space(64));
 
-    space.release();
+    space_.release();
     raw.release();
 
-    try std.testing.expectEqual(@as(usize, 64), store.high);
-    try std.testing.expectEqual(@as(usize, 0), store.borrow_count);
+    try std.testing.expectEqual(@as(usize, 0), store.held);
+    try std.testing.expect(!t.block.get(.scratch).is_open);
 }
 
-test "level keeps last until the level ends and a full block is refused" {
+test "level entries last until the level ends and a full store is refused" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const store = try testStore(&tmp, 20);
-    defer store.destroy(std.testing.allocator);
+    var t: TestStore = .{};
+    try t.init(&tmp, 20);
+    defer t.deinit();
+    const store = t.store;
     const system = store.archive(.system_1);
 
     try std.testing.expectError(error.NoLevelResourcesOpen, system.keep("a.txt", 0, .level));
-    try store.beginLevel();
-    try std.testing.expectError(error.LevelResourcesAlreadyOpen, store.beginLevel());
+    try store.beginLevel(t.level.allocator());
+    try std.testing.expectError(
+        error.LevelResourcesAlreadyOpen,
+        store.beginLevel(t.level.allocator()),
+    );
 
     const kept = try system.keep("a.txt", 0, .level);
     const borrowed = try system.borrow("a.txt", 0);
@@ -643,35 +752,40 @@ test "level keeps last until the level ends and a full block is refused" {
 
     store.endLevel();
 
-    try std.testing.expectEqual(@as(usize, 20), store.high);
+    try std.testing.expectEqual(@as(usize, 6), store.held);
     try std.testing.expectEqualStrings("0123456789", try system.keep("big.txt", 0, .run));
 }
 
-test "a borrow released below a level keep waits for the level's end" {
+test "run entries are read only at startup, and another disc finds them by name" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const store = try testStore(&tmp, 64);
-    defer store.destroy(std.testing.allocator);
+    var t: TestStore = .{};
+    try t.init(&tmp, 64);
+    defer t.deinit();
+    const store = t.store;
     const system = store.archive(.system_1);
+    var path: [std.fs.max_path_bytes]u8 = undefined;
 
-    try store.beginLevel();
+    try store.readRunEntries(system, &[_]struct { name: []const u8, resource_type: u32 }{
+        .{ .name = "A.TXT", .resource_type = 0 },
+    });
 
-    const parsed = try system.borrow("big.txt", 0);
-    _ = try system.keep("a.txt", 0, .level);
-    parsed.release();
+    store.endRunEntries();
 
-    try std.testing.expectEqual(@as(usize, 64 - 16), store.high);
-    try std.testing.expectEqual(@as(usize, 0), store.borrow_count);
+    try std.testing.expectError(error.RunEntryNotReadAtStartup, system.keep("b.txt", 0, .run));
 
-    store.endLevel();
-    try std.testing.expectEqual(@as(usize, 64), store.high);
+    // The second disc's system archive has an entry of the same name.
+    try store.mount(.system_2, try tmpPath(&tmp, &path, "other.lab"));
+    try std.testing.expectEqualStrings("base a", try store.archive(.system_2).keep("a.txt", 0, .run));
 }
 
 test "remounting a slot keeps old bytes and finds the new file's entries" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
-    const store = try testStore(&tmp, 64);
-    defer store.destroy(std.testing.allocator);
+    var t: TestStore = .{};
+    try t.init(&tmp, 64);
+    defer t.deinit();
+    const store = t.store;
     const system = store.archive(.system_1);
     const before = try system.keep("a.txt", 0, .run);
 

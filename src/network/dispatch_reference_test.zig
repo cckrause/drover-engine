@@ -47,7 +47,7 @@ test "object messages are dispatched as the reference database does" {
 
     router.reset();
 
-    var db = database.Database.init(a);
+    var db = try database.Database.init(a, .network);
     defer db.deinit();
 
     try db.reset(&router);

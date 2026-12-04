@@ -404,6 +404,16 @@ pub const Dialog = struct {
             else => return error.NotALinesWidget,
         };
 
+        // The same lines again leave the widget as it is, without taking new
+        // copies, so a screen that sets them every frame does not grow.
+        if (data.bottom_up == bottom_up and data.items.items.len == lines.len) {
+            const same = for (data.items.items, lines) |held, line| {
+                if (!std.mem.eql(u8, held, line)) break false;
+            } else true;
+
+            if (same) return;
+        }
+
         freeLines(self.allocator, data, 0);
         data.bottom_up = bottom_up;
         try data.items.ensureUnusedCapacity(self.allocator, lines.len);

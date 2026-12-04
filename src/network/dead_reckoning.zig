@@ -95,34 +95,40 @@ pub const Change = struct {
     words: [4]u32 = @splat(0),
 };
 
+/// The host's map changes waiting to be sent. A change replaces a waiting
+/// one of the same kind for the same sector and wall, so it never holds
+/// more than one entry per kind that can reach it: `per_sector` for each
+/// sector and `per_wall` for each wall.
 pub const ArchitectureQueue = struct {
-    entries: std.ArrayList(Change) = .empty,
+    entries: []Change = &.{},
     count: usize = 0,
 
-    pub fn deinit(self: *ArchitectureQueue, allocator: std.mem.Allocator) void {
-        self.entries.deinit(allocator);
+    /// Slope (three kinds), heights, ceiling, floor, flags and light.
+    pub const per_sector = 8;
+    /// Flags and corners.
+    pub const per_wall = 2;
+
+    pub fn capacity(sectors: usize, walls: usize) usize {
+        return per_sector * sectors + per_wall * walls;
     }
 
     pub fn queue(
         self: *ArchitectureQueue,
-        allocator: std.mem.Allocator,
         router: *const Router,
         change: Change,
     ) !void {
         if (!router.session_open or router.own_client != 1) return;
 
-        for (self.entries.items[0..self.count]) |*entry| {
+        for (self.entries[0..self.count]) |*entry| {
             if (entry.kind == change.kind and entry.sector == change.sector and entry.wall == change.wall) {
                 entry.* = change;
                 return;
             }
         }
 
-        if (self.count < self.entries.items.len)
-            self.entries.items[self.count] = change
-        else
-            try self.entries.append(allocator, change);
+        if (self.count == self.entries.len) return error.ArchitectureQueueFull;
 
+        self.entries[self.count] = change;
         self.count += 1;
     }
 
@@ -141,7 +147,7 @@ pub const ArchitectureQueue = struct {
 
             const start = index;
             const length = try pack(
-                self.entries.items[0..self.count],
+                self.entries[0..self.count],
                 &index,
                 bytes[0x12..][0..0x1ee],
             );

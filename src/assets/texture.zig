@@ -83,16 +83,16 @@ pub fn decode(allocator: std.mem.Allocator, scratch: []u8, data: []const u8) !Te
     };
 }
 
-/// Reads a PCX texture and decodes it in the store's scratch space.
+/// Reads a PCX texture and decodes it in working space from the store.
 pub fn load(allocator: std.mem.Allocator, archive: Archive, name: []const u8) !Texture {
     const raw = try archive.borrow(name, 0);
     defer raw.release();
 
     const size = try pcx.imageSize(raw.bytes);
-    const scratch = try archive.store.scratch(2 * size.width * size.height);
-    defer scratch.release();
+    const space = try archive.store.space(2 * size.width * size.height);
+    defer space.release();
 
-    return decode(allocator, scratch.bytes, raw.bytes);
+    return decode(allocator, space.bytes, raw.bytes);
 }
 
 const Crop = struct { width: usize, height: usize, first_column: usize };

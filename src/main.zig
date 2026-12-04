@@ -18,11 +18,14 @@ const Session = @import("render/session.zig").Session;
 const build_options = @import("build_options");
 
 const audio_runtime = @import("audio/runtime.zig");
-const memory_limits = @import("memory/limits.zig");
-const memory_layout = @import("memory/layout.zig");
+const Block = @import("memory/Block.zig");
 const Counter = @import("memory/Counter.zig");
 const Scratch = @import("memory/Scratch.zig");
+const memory_bar = @import("memory/bar.zig");
+const memory_limits = @import("memory/limits.zig");
+const memory_pages = @import("memory/pages.zig");
 const MemoryBudget = @import("platform/MemoryBudget.zig");
+const ResourceStore = @import("platform/ResourceStore.zig");
 const asset_installer = @import("platform/asset_installer.zig");
 const audio_platform = @import("platform/audio.zig");
 const c_memory = @import("platform/c_memory.zig");
@@ -32,9 +35,6 @@ const memory_hooks = @import("platform/memory_hooks.zig");
 const mission = @import("platform/mission.zig");
 const mission_menu = @import("platform/mission_menu.zig");
 const movie_platform = @import("platform/movie.zig");
-const MovieWorkspace = @import("video/workspace.zig").Workspace;
-const memory_bar = @import("memory/bar.zig");
-const ResourceStore = @import("platform/ResourceStore.zig");
 const network_join = @import("platform/network_join.zig");
 const network_lobby_platform = @import("platform/network_lobby.zig");
 const network_menu_platform = @import("platform/network_menu.zig");
@@ -44,7 +44,6 @@ const saved_game = @import("platform/saved_game.zig");
 const platform = @import("platform/sdl.zig");
 const settings_file = @import("platform/settings.zig");
 const trigger_movie = @import("platform/trigger_movie.zig");
-const world = @import("render/backends/software/world.zig");
 const display_palette = @import("render/display_palette.zig");
 const view_box = @import("render/view_box.zig");
 const save_game = @import("save/game.zig");
@@ -67,7 +66,9 @@ var small_heap_users: Counter = undefined;
 const RestoredClock = struct { host_time: u32, engine_time: u32 };
 
 pub fn main(init: std.process.Init) !void {
-    const capacity = memory_limits.heap_bytes;
+    // The small heap, for SDL, ENet and `std.Io` only. Everything the game
+    // holds lives in the block.
+    const capacity = memory_limits.small_heap_bytes;
     const backing = std.heap.page_allocator;
     const memory = blk: {
         const owner = try backing.create(MemoryBudget);
@@ -106,12 +107,27 @@ pub fn main(init: std.process.Init) !void {
 
     var bounded = init;
 
-    bounded.gpa = memory.allocator();
+    bounded.gpa = small_heap_users.allocator();
     bounded.io = runtime_io.io();
 
-    run(bounded, memory) catch |err| {
+    // The one block, lent out by what is running. Its pages come straight
+    // from the system.
+    const range = try memory_pages.take(memory_limits.block_range_bytes);
+    defer memory_pages.giveBack(range);
+    var block: Block = undefined;
+
+    block.init(range, .{
+        .budget = memory_limits.block_bytes,
+        .setting = memory_limits.current.setting,
+    });
+
+    run(bounded, memory, &block) catch |err| {
+        if (block.first_failure) |failure| std.log.err("{f}", .{failure});
+
         if (err == error.OutOfMemory or err == error.MemoryBudgetExceeded or c_memory.exhausted()) {
             printMemoryUse(memory);
+            printBlockUse(&block);
+
             const state = memory.stats();
             std.log.err("memory profile {s} exceeded: capacity {d} MiB, reserved {d} bytes, peak {d} bytes; fix residency or review the build profile", .{
                 @tagName(
@@ -129,14 +145,39 @@ pub fn main(init: std.process.Init) !void {
     };
 
     printMemoryUse(memory);
+    printBlockUse(&block);
     try checkMemory(memory);
 }
 
-/// How much of the budget the run used at its busiest, as a bar.
+/// What each step of the block held at most, and what it left as waste.
+fn printBlockUse(block: *const Block) void {
+    std.debug.print("\nblock at exit\n", .{});
+    memory_bar.row("most held at once", "{d:>6.1} MiB", .{memory_bar.mib(block.peak)});
+    memory_bar.row("failed requests", "{d:>6}", .{block.failures});
+
+    for (std.enums.values(Block.Name)) |name| {
+        const step = block.get(name);
+
+        if (step.peak == 0) continue;
+
+        memory_bar.row(@tagName(name), "{d:>6.1} MiB at most, {d:.1} MiB wasted", .{
+            memory_bar.mib(step.peak),
+            memory_bar.mib(@max(step.most_wasted, step.wasted)),
+        });
+
+        for (step.parts[0..step.part_count]) |part| {
+            if (part.peak == 0) continue;
+
+            memory_bar.row(part.name, "  {d:>6.1} MiB at most", .{memory_bar.mib(part.peak)});
+        }
+    }
+}
+
+/// How much of the small heap the run used at its busiest, as a bar.
 fn printMemoryUse(memory: *MemoryBudget) void {
     const state = memory.stats();
 
-    std.debug.print("\nmemory at exit\n", .{});
+    std.debug.print("\nsmall heap at exit (SDL, ENet and I/O)\n", .{});
     memory_bar.print(
         &.{.{ .letter = '#', .name = "peak use", .bytes = state.peak }},
         state.capacity,
@@ -144,7 +185,7 @@ fn printMemoryUse(memory: *MemoryBudget) void {
 
     memory_bar.row("in use at exit", "{d:>6.1} MiB", .{memory_bar.mib(state.used)});
     memory_bar.row("failed requests", "{d:>6}", .{state.failures});
-    memory_bar.row("SDL, ENet and I/O at most", "{d:>6.1} MiB", .{
+    memory_bar.row("asked for at most", "{d:>6.1} MiB", .{
         memory_bar.mib(small_heap_users.peak.load(.monotonic)),
     });
 }
@@ -154,7 +195,7 @@ fn checkMemory(memory: *MemoryBudget) error{MemoryBudgetExceeded}!void {
     if (c_memory.exhausted()) return error.MemoryBudgetExceeded;
 }
 
-fn run(init: std.process.Init, memory: *MemoryBudget) !void {
+fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     var args = std.process.Args.Iterator.init(init.minimal.args);
     _ = args.skip();
 
@@ -220,20 +261,24 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
     if (movie_path != null and (diagnostic_start != null or initial_menu != .main)) return error.IncompatibleMovieArguments;
 
-    // Storage for every movie, reserved once here.
-    const movie_workspace = try MovieWorkspace.create(init.gpa);
-    defer movie_workspace.destroy(init.gpa);
+    // Everything that lasts the whole run, taken before any game opens on top.
+    const run_step = block.open(.run);
+    defer block.close(run_step);
+    const screen_memory = run_step.allocatorFor("screen");
+
+    // Short work borrows the scratch step: saving, a movie, bytes parsed.
+    var scratch_memory = Scratch.init(block);
+    const scratch = &scratch_memory;
 
     if (movie_path) |path| {
-        const pixels = try init.gpa.alloc(u8, menu.width * menu.height);
-        defer init.gpa.free(pixels);
+        const pixels = try screen_memory.alloc(u8, menu.width * menu.height);
         var palette: [256]u32 = @splat(0);
 
         if (headless) {
             palette = try movie_platform.renderFrames(
+                scratch,
                 init.io,
                 path,
-                movie_workspace,
                 frame_limit orelse 1,
                 pixels,
             );
@@ -243,10 +288,9 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             var frames: usize = 0;
 
             _ = try movie_platform.play(
-                init.gpa,
+                scratch,
                 init.io,
                 path,
-                movie_workspace,
                 window,
                 pixels,
                 &palette,
@@ -255,21 +299,19 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             );
         }
 
-        if (snapshot) |path_out| try writeSnapshot(init, path_out, pixels, &palette);
+        if (snapshot) |path_out| try writeSnapshot(init, scratch, path_out, pixels, &palette);
         return;
     }
 
-    const pixels = try init.gpa.alloc(u8, menu.width * menu.height);
-    defer init.gpa.free(pixels);
-    // The picture a menu shows behind it, reserved once here. A save runs
-    // while it is in use, so it cannot come from the scratch memory.
-    const behind_menu = try init.gpa.alloc(u8, pixels.len);
-    defer init.gpa.free(behind_menu);
+    const pixels = try screen_memory.alloc(u8, menu.width * menu.height);
+    // The picture a menu shows behind it. A save runs while it is in use, so
+    // it cannot come from the scratch step.
+    const behind_menu = try screen_memory.alloc(u8, pixels.len);
 
     @memset(pixels, 0);
 
+    // Lives in run memory.
     var owned_data_path: ?[]u8 = null;
-    defer if (owned_data_path) |path| init.gpa.free(path);
     var startup_window: ?platform.Window = null;
     defer if (startup_window) |window| window.deinit();
     const missing_data = blk: {
@@ -283,14 +325,22 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
     if (!headless and (installer_requested or missing_data)) {
         if (!installer_requested) owned_data_path = try asset_installer.bundledPath(
-            init.gpa,
+            run_step.allocatorFor("data path"),
             init.io,
         );
 
         if (owned_data_path == null) {
             startup_window = try platform.Window.init(pixels, menu.width, menu.height);
-            const selected = (try asset_installer.run(init, &startup_window.?)) orelse return;
-            owned_data_path = selected.path;
+
+            const work = scratch.borrow();
+            defer work.end();
+            const selected = (try asset_installer.run(
+                init,
+                work.memory(),
+                &startup_window.?,
+            )) orelse return;
+
+            owned_data_path = try run_step.allocatorFor("data path").dupe(u8, selected.path);
         }
 
         data_path = owned_data_path.?;
@@ -298,13 +348,17 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
         if (!explicit_patch) patch = .none;
     }
 
-    // Archive entries for the whole run, reserved once here.
-    const resources = try ResourceStore.create(init.gpa, init.io, .{
-        .block_bytes = @intCast(memory_limits.current.resource_bytes),
+    // Archive directories; entries go to the steps they belong to.
+    const archive_memory = run_step.allocatorFor("archives");
+    const resources = try ResourceStore.create(archive_memory, init.io, .{
+        .cap_bytes = @intCast(memory_limits.current.resource_bytes),
         .records = memory_limits.current.resource_handles,
+        .run_memory = run_step.allocatorFor("archive entries"),
+        .scratch = scratch,
     });
 
-    defer resources.destroy(init.gpa);
+    // The store's memory goes when the run step closes.
+    defer resources.closeFiles();
 
     resources.mount(.system_1, data_path) catch |err| {
         std.log.err("cannot read {s}: {s}", .{ data_path, @errorName(err) });
@@ -314,25 +368,21 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
     try patches.mount(resources, patch);
 
     const archive = resources.archive(.system_1);
-    var mounts = mission.Mounts.init(init.gpa, data_path, archive);
-    defer mounts.deinit();
-    var shell = Shell{ .screen = try menu.Menu.initKind(init.gpa, archive, initial_menu) };
-    defer shell.deinit(init.gpa);
-    var palette = try shell.screen.render(pixels, 0);
-    // Frame drawing storage for every level, reserved once here.
-    const render_workspace = try world.Workspace.create(init.gpa);
-    defer render_workspace.destroy(init.gpa);
-    // Scratch memory every level lends to saving and loading, reserved once here.
-    const scratch_storage = try init.gpa.alloc(u8, memory_layout.scratch_bytes);
-    defer init.gpa.free(scratch_storage);
-    var scratch_memory = Scratch.init(scratch_storage);
-    const scratch = &scratch_memory;
+
+    try resources.readRunEntries(archive, title.current.run_entries);
+
+    var mounts = mission.Mounts.init(data_path, archive);
+    var shell = try Shell.init(archive, block, initial_menu);
+    defer shell.deinit();
+    var palette = try shell.screen.?.render(pixels, 0);
     var session: ?*Session = null;
-    defer if (session) |loaded| loaded.deinit(init.gpa);
+    defer if (session) |loaded| loaded.deinit();
 
     if (headless) {
+        resources.endRunEntries();
+
         if (diagnostic_start) |difficulty| {
-            try shell.accept(init.gpa, archive, 0, 0, .{});
+            try shell.accept(archive, 0, 0, .{});
             const index: i32 = switch (difficulty) {
                 .good => 0,
                 .bad => 1,
@@ -340,9 +390,9 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 .unpicked => return error.InvalidDifficulty,
             };
 
-            shell.screen.select(index, 0);
-            palette = try shell.screen.render(pixels, 0);
-            try shell.accept(init.gpa, archive, index, 0, .{});
+            shell.screen.?.select(index, 0);
+            palette = try shell.screen.?.render(pixels, 0);
+            try shell.accept(archive, index, 0, .{});
 
             if (build_options.mission) |name| try mission.select(&shell.startup.?, name);
 
@@ -350,8 +400,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             try mounts.selectDisc(diagnostic_level.disc);
 
             session = try Session.openWithState(
-                init.gpa,
-                render_workspace,
+                block,
                 scratch,
                 mounts.path(),
                 mounts.system(),
@@ -365,7 +414,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             reportStartup(&shell.startup.?, session.?);
         }
 
-        if (snapshot) |path| try writeSnapshot(init, path, pixels, &palette);
+        if (snapshot) |path| try writeSnapshot(init, scratch, path, pixels, &palette);
 
         var hash: [32]u8 = undefined;
         std.crypto.hash.sha2.Sha256.hash(pixels, &hash, .{});
@@ -378,7 +427,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
         } else {
             std.debug.print(
                 "Rendered {s} menu: {d}x{d}, indexed pixels SHA256 {x}\n",
-                .{ @tagName(shell.screen.kind), menu.width, menu.height, &hash },
+                .{ @tagName(shell.screen.?.kind), menu.width, menu.height, &hash },
             );
         }
 
@@ -393,10 +442,14 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
     var window = startup_window.?;
 
-    var store = settings.Store.init(init.gpa);
-    defer store.deinit();
+    var store: settings.Store = .{};
 
-    try settings_file.load(init.gpa, init.io, &store);
+    {
+        const work = scratch.borrow();
+        defer work.end();
+
+        try settings_file.load(work.memory(), init.io, &store);
+    }
 
     var view = view_box.State{ .index = try view_box.load(&store) };
     var display = display_palette.Display{};
@@ -407,30 +460,45 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             .{},
         );
 
-    try settings_file.save(init.gpa, init.io, &store);
+    {
+        const work = scratch.borrow();
+        defer work.end();
+
+        try settings_file.save(work.memory(), init.io, &store);
+    }
 
     _ = display.setBrightness(0xff);
 
     window.display = &display;
 
-    const audio = try audio_runtime.Runtime.open(init.gpa, data_path, archive);
-    defer audio.deinit();
+    const audio = try audio_runtime.Runtime.open(
+        run_step.allocatorFor("sound tables"),
+        data_path,
+        archive,
+    );
 
-    const audio_device = try audio_platform.Device.open(init.gpa);
+    // Its tables go when the run step closes.
+    defer audio.endLevel();
+
+    try audio.readRunSounds(title.current.run_sounds);
+    resources.endRunEntries();
+
+    const audio_device = try audio_platform.Device.open(run_step.allocatorFor("audio device"));
     defer audio_device.deinit();
 
     var player_input = platform.PlayerInput{};
     defer player_input.deinit();
+    // ENet's memory comes from the small heap.
     var network_opener: enet_driver.Opener = .{ .allocator = init.gpa };
     var join_selection: network_menu_platform.JoinSelection = undefined;
     defer if (shell.startup) |*startup| startup.router.close();
     var persistent_state = Session.PersistentState{ .base_palette = palette };
     var engine_clock_offset: u32 = 0;
 
-    _ = c.SDL_GetMouseState(&shell.screen.mouse_x, &shell.screen.mouse_y);
-    shell.screen.mouse_x = std.math.clamp(shell.screen.mouse_x, 0, menu.width - 1);
-    shell.screen.mouse_y = std.math.clamp(shell.screen.mouse_y, 0, menu.height - 1);
-    shell.screen.selected_at = c.SDL_GetTicks();
+    _ = c.SDL_GetMouseState(&shell.screen.?.mouse_x, &shell.screen.?.mouse_y);
+    shell.screen.?.mouse_x = std.math.clamp(shell.screen.?.mouse_x, 0, menu.width - 1);
+    shell.screen.?.mouse_y = std.math.clamp(shell.screen.?.mouse_y, 0, menu.height - 1);
+    shell.screen.?.selected_at = c.SDL_GetTicks();
 
     var running = true;
     var frames: usize = 0;
@@ -458,16 +526,16 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     if (event.key.repeat != 0) continue;
 
                     switch (event.key.keysym.sym) {
-                        c.SDLK_TAB => shell.screen.tab(
+                        c.SDLK_TAB => shell.screen.?.tab(
                             event.key.keysym.mod & c.KMOD_SHIFT != 0,
                             now,
                         ),
-                        c.SDLK_UP => shell.screen.arrow(.up, now),
-                        c.SDLK_DOWN => shell.screen.arrow(.down, now),
-                        c.SDLK_LEFT => shell.screen.arrow(.left, now),
-                        c.SDLK_RIGHT => shell.screen.arrow(.right, now),
-                        c.SDLK_RETURN, c.SDLK_KP_ENTER => shell.screen.enter(),
-                        c.SDLK_ESCAPE => shell.screen.escape(),
+                        c.SDLK_UP => shell.screen.?.arrow(.up, now),
+                        c.SDLK_DOWN => shell.screen.?.arrow(.down, now),
+                        c.SDLK_LEFT => shell.screen.?.arrow(.left, now),
+                        c.SDLK_RIGHT => shell.screen.?.arrow(.right, now),
+                        c.SDLK_RETURN, c.SDLK_KP_ENTER => shell.screen.?.enter(),
+                        c.SDLK_ESCAPE => shell.screen.?.escape(),
                         else => {},
                     }
                 },
@@ -484,8 +552,15 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 loaded.campaign_completion_requested = false;
 
                 const startup = &shell.startup.?;
-                var carry = try loaded.campaignState(init.gpa);
-                defer carry.deinit();
+                // The carry state waits in scratch, under the story movies,
+                // until the next level has read it. Scratch sits on top of
+                // the game's memory, so it is given back before the game
+                // can end.
+                const carry_memory = scratch.take();
+                var carry_held = true;
+                defer if (carry_held) scratch.give();
+                var carry = try loaded.campaignState(carry_memory);
+                defer if (carry_held) carry.deinit();
 
                 persistent_state = loaded.persistentState();
                 engine_clock_offset = player_input.last_sample -% loaded.animation_time;
@@ -493,17 +568,16 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 player_input.suspendMenu();
                 try loaded.closeSounds();
                 try audio_device.sync(audio);
-                loaded.deinit(init.gpa);
+                loaded.deinit();
 
                 session = null;
                 try startup.finishLevel();
                 const story_result = try playCampaignMovies(
-                    init.gpa,
+                    scratch,
                     init.io,
                     data_path,
                     &mounts,
                     startup,
-                    movie_workspace,
                     window,
                     pixels,
                     &palette,
@@ -516,9 +590,13 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 if (story_result == .quit or story_result == .frame_limit) break :main_loop;
 
                 if (startup.currentEvent() == null) {
+                    carry.deinit();
+                    scratch.give();
+
+                    carry_held = false;
+
                     const mouse = mission_menu.mouseState();
                     try shell.endGame(
-                        init.gpa,
                         archive,
                         c.SDL_GetTicks(),
                         .{ .x = mouse.x, .y = mouse.y, .buttons = mouse.buttons },
@@ -536,8 +614,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 const opened_at = c.SDL_GetTicks();
                 warnViewBox(&view);
                 const next = try Session.openWithCampaignState(
-                    init.gpa,
-                    render_workspace,
+                    block,
                     scratch,
                     mounts.path(),
                     mounts.system(),
@@ -552,7 +629,14 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
                 try next.bindAudio(audio);
                 try audio.engine.updateListener(next.audioListener());
-                try audio.beginLevel(init.io, &next.level, next.geometry_archive, c.SDL_GetTicks());
+                try audio.beginLevel(
+                    init.io,
+                    next.arena.allocator(),
+                    &next.level,
+                    next.geometry_archive,
+                    c.SDL_GetTicks(),
+                );
+
                 try audio.beginAmbient(&next.level, &next.objects, startup.difficulty);
                 try audio_device.sync(audio);
 
@@ -579,7 +663,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 try shell.startup.?.restartInLevel();
 
                 switch (try network_lobby_platform.waitForStart(
-                    init.gpa,
                     audio,
                     audio_device,
                     &player_input,
@@ -607,7 +690,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 // Restart closes the old level on every path.
                 session = null;
                 const next = try loaded.restart(
-                    init.gpa,
                     mounts.path(),
                     mounts.system(),
                     &shell.startup.?,
@@ -621,7 +703,14 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 try next.bindAudio(audio);
                 shell.startup.?.bindLevel();
                 try audio.engine.updateListener(next.audioListener());
-                try audio.beginLevel(init.io, &next.level, next.geometry_archive, c.SDL_GetTicks());
+                try audio.beginLevel(
+                    init.io,
+                    next.arena.allocator(),
+                    &next.level,
+                    next.geometry_archive,
+                    c.SDL_GetTicks(),
+                );
+
                 try audio.beginAmbient(&next.level, &next.objects, shell.startup.?.difficulty);
                 try audio_device.sync(audio);
                 player_input.clearLevelKeys();
@@ -637,24 +726,32 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
         if (session) |loaded| if (menu_requested and loaded.animation_tick_count > 2) {
             menu_requested = false;
-            try loaded.prepareMenu(init.gpa, audio);
+            try loaded.prepareMenu(audio);
 
             const game_pixels = behind_menu;
 
             @memcpy(game_pixels, pixels);
+
             const game_palette = palette;
-            const result = try mission_menu.run(
-                init.gpa,
-                archive,
-                window,
-                pixels,
-                &palette,
-                &player_input,
-                audio,
-                audio_device,
-                &frames,
-                frame_limit,
-            );
+            const result = popup: {
+                // The game waits while the popup is open, so the level does
+                // not grow under it.
+                const popup_step = block.open(.menu);
+                defer block.close(popup_step);
+
+                break :popup try mission_menu.run(
+                    popup_step.allocatorFor("popup menu"),
+                    archive,
+                    window,
+                    pixels,
+                    &palette,
+                    &player_input,
+                    audio,
+                    audio_device,
+                    &frames,
+                    frame_limit,
+                );
+            };
 
             try audio_device.sync(audio);
 
@@ -674,7 +771,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     // Restart closes the old level on every path.
                     session = null;
                     const next = try loaded.restart(
-                        init.gpa,
                         mounts.path(),
                         mounts.system(),
                         &shell.startup.?,
@@ -690,6 +786,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     try audio.engine.updateListener(next.audioListener());
                     try audio.beginLevel(
                         init.io,
+                        next.arena.allocator(),
                         &next.level,
                         next.geometry_archive,
                         c.SDL_GetTicks(),
@@ -707,6 +804,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 .options => {
                     switch (try runOptions(
                         init,
+                        block,
                         archive,
                         window,
                         pixels,
@@ -731,10 +829,14 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     try player_input.resumeMenu();
                 },
                 .save, .load => {
-                    var catalog = try saved_game.Catalog.open(init.gpa, init.io);
-                    defer catalog.deinit();
+                    // The save menu, its slots and a save being written.
+                    const saving_step = block.open(.saving);
+                    var saving_open = true;
+                    defer if (saving_open) block.close(saving_step);
+                    const saving_memory = saving_step.allocatorFor("save menu");
+                    const catalog = try saved_game.Catalog.open(saving_memory, init.io);
                     const choice = try saved_game.run(
-                        init.gpa,
+                        saving_memory,
                         archive,
                         if (result == .save) .save else .load,
                         &catalog,
@@ -754,13 +856,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                         .quit, .frame_limit => break :main_loop,
                         .cancel => {},
                         .selection => |selected| {
-                            defer if (selected.thumbnail) |thumbnail| init.gpa.free(thumbnail);
-
                             if (result == .save) {
                                 const engine_now = loaded.animation_time +% (c.SDL_GetTicks() -% player_input.last_sample);
                                 const links = save_player_module.TaskLinks.of(&loaded.inventory);
                                 const bytes_out = try save_game.write(
-                                    init.gpa,
+                                    saving_memory,
                                     loaded,
                                     &shell.startup.?,
                                     audio,
@@ -774,8 +874,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                     },
                                 );
 
-                                defer init.gpa.free(bytes_out);
-
                                 catalog.write(init.io, selected.slot, bytes_out) catch |err| {
                                     links.restore(&loaded.inventory);
                                     return err;
@@ -783,16 +881,21 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                             } else {
                                 persistent_state = loaded.persistentState();
 
-                                const bytes_in = try catalog.read(init.gpa, init.io, selected.slot);
-                                defer init.gpa.free(bytes_in);
+                                var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+                                const path = try catalog.savePath(&path_buffer, selected.slot);
+
+                                // The menu closes before the old level does.
+                                saving_open = false;
+
+                                block.close(saving_step);
 
                                 warnViewBox(&view);
+
                                 const restored = try restoreGame(
-                                    init.gpa,
-                                    render_workspace,
+                                    block,
                                     scratch,
                                     init.io,
-                                    bytes_in,
+                                    path,
                                     &shell,
                                     &mounts,
                                     &session,
@@ -820,17 +923,16 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                     persistent_state = loaded.persistentState();
                     engine_clock_offset = player_input.last_sample -% loaded.animation_time;
 
-                    loaded.deinit(init.gpa);
+                    loaded.deinit();
                     session = null;
                     const mouse = mission_menu.mouseState();
                     try shell.endGame(
-                        init.gpa,
                         archive,
                         c.SDL_GetTicks(),
                         .{ .x = mouse.x, .y = mouse.y, .buttons = mouse.buttons },
                     );
 
-                    palette = try shell.screen.render(pixels, c.SDL_GetTicks());
+                    palette = try shell.screen.?.render(pixels, c.SDL_GetTicks());
                     try window.present(&palette);
                     continue :main_loop;
                 },
@@ -846,9 +948,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             if (sampled) |sample| {
                 loaded.automap_input = sample.map_input;
                 var movie_host = trigger_movie.Host{
-                    .allocator = init.gpa,
+                    .scratch = scratch,
                     .io = init.io,
-                    .workspace = movie_workspace,
                     .initial_data_path = data_path,
                     .disc = mounts.active,
                     .window = window,
@@ -865,7 +966,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 defer loaded.movie_host = null;
 
                 loaded.advanceWithAudio(
-                    init.gpa,
                     &sample.packet,
                     sample.elapsed_ms,
                     audio,
@@ -916,9 +1016,9 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
         var mouse_y: c_int = 0;
         const buttons = platform.mouseButtons(c.SDL_GetMouseState(&mouse_x, &mouse_y));
 
-        shell.screen.mouseState(mouse_x, mouse_y, buttons, c.SDL_GetTicks());
+        shell.screen.?.mouseState(mouse_x, mouse_y, buttons, c.SDL_GetTicks());
 
-        if (shell.screen.takeSelectionSound()) {
+        if (shell.screen.?.takeSelectionSound()) {
             _ = try audio.play(
                 .{ .basename = "RIFLOUT.WAV", .priority = 64, .volume = 127, .flags = .default },
                 null,
@@ -927,14 +1027,13 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
         }
 
         try audio_device.sync(audio);
-        palette = try shell.screen.render(pixels, c.SDL_GetTicks());
+        palette = try shell.screen.?.render(pixels, c.SDL_GetTicks());
 
         try window.present(&palette);
-        shell.screen.presented(c.SDL_GetTicks());
+        shell.screen.?.presented(c.SDL_GetTicks());
 
-        if (shell.screen.takeResult(c.SDL_GetTicks(), buttons)) |result| {
+        if (shell.screen.?.takeResult(c.SDL_GetTicks(), buttons)) |result| {
             shell.accept(
-                init.gpa,
                 archive,
                 result,
                 c.SDL_GetTicks(),
@@ -950,13 +1049,17 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             if (shell.load_requested) {
                 shell.load_requested = false;
 
-                var catalog = try saved_game.Catalog.open(init.gpa, init.io);
-                defer catalog.deinit();
+                // The load menu and its slots.
+                const saving_step = block.open(.saving);
+                var saving_open = true;
+                defer if (saving_open) block.close(saving_step);
+                const saving_memory = saving_step.allocatorFor("load menu");
+                const catalog = try saved_game.Catalog.open(saving_memory, init.io);
                 const background = behind_menu;
 
                 @memcpy(background, pixels);
                 const choice = try saved_game.run(
-                    init.gpa,
+                    saving_memory,
                     archive,
                     .load,
                     &catalog,
@@ -975,25 +1078,31 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 switch (choice) {
                     .quit, .frame_limit => break :main_loop,
                     .cancel => {
+                        saving_open = false;
+                        block.close(saving_step);
+
                         const mouse = mission_menu.mouseState();
                         try shell.returnFromLoad(
-                            init.gpa,
                             archive,
                             c.SDL_GetTicks(),
                             .{ .x = mouse.x, .y = mouse.y, .buttons = mouse.buttons },
                         );
                     },
                     .selection => |selected| {
+                        var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+                        const path = try catalog.savePath(&path_buffer, selected.slot);
+
+                        saving_open = false;
+
+                        block.close(saving_step);
+
                         warnViewBox(&view);
 
-                        const bytes_in = try catalog.read(init.gpa, init.io, selected.slot);
-                        defer init.gpa.free(bytes_in);
                         const restored = try restoreGame(
-                            init.gpa,
-                            render_workspace,
+                            block,
                             scratch,
                             init.io,
-                            bytes_in,
+                            path,
                             &shell,
                             &mounts,
                             &session,
@@ -1017,6 +1126,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             if (shell.options_requested) {
                 switch (try runOptions(
                     init,
+                    block,
                     archive,
                     window,
                     pixels,
@@ -1036,7 +1146,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
                 const mouse = mission_menu.mouseState();
                 try shell.returnFromOptions(
-                    init.gpa,
                     archive,
                     c.SDL_GetTicks(),
                     .{ .x = mouse.x, .y = mouse.y, .buttons = mouse.buttons },
@@ -1046,43 +1155,55 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
             }
 
             if (shell.multiplayer_requested) {
-                const choice = try network_menu_platform.run(
-                    init.gpa,
-                    init.io,
-                    archive,
-                    window,
-                    pixels,
-                    &palette,
-                    &store,
-                    audio,
-                    audio_device,
-                    &frames,
-                    frame_limit,
-                );
+                // Each network menu takes a menu step and gives it back
+                // before the game it chose opens.
+                const choice = network: {
+                    const network_step = block.open(.menu);
+                    defer block.close(network_step);
+
+                    break :network try network_menu_platform.run(
+                        network_step.allocatorFor("network menu"),
+                        init.io,
+                        archive,
+                        window,
+                        pixels,
+                        &palette,
+                        &store,
+                        audio,
+                        audio_device,
+                        &frames,
+                        frame_limit,
+                    );
+                };
 
                 switch (choice) {
                     .quit, .frame_limit => break :main_loop,
                     .choice => |selected| switch (selected) {
                         .cancel => {},
-                        .host => switch (try network_menu_platform.runHost(
-                            init.gpa,
-                            init.io,
-                            archive,
-                            data_path,
-                            window,
-                            pixels,
-                            &palette,
-                            &store,
-                            audio,
-                            audio_device,
-                            &frames,
-                            frame_limit,
-                        )) {
+                        .host => switch (host: {
+                            const network_step = block.open(.menu);
+                            defer block.close(network_step);
+
+                            break :host try network_menu_platform.runHost(
+                                network_step.allocatorFor("host menu"),
+                                init.io,
+                                archive,
+                                data_path,
+                                window,
+                                pixels,
+                                &palette,
+                                &store,
+                                audio,
+                                audio_device,
+                                &frames,
+                                frame_limit,
+                            );
+                        }) {
                             .quit, .frame_limit => break :main_loop,
                             .cancel => {},
                             .selected => |selection| {
                                 shell.startup = try campaign.Startup.initHost(
-                                    init.gpa,
+                                    shell.openGame(),
                                     try network_menu_platform.hostChoice(&selection),
                                 );
 
@@ -1091,7 +1212,13 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                 startup.router.now = c.SDL_GetTicks() -% engine_clock_offset;
 
                                 if (try hostSession(startup, &network_opener)) {
-                                    try startup.beginHost(init.gpa, init.io, data_path, archive);
+                                    try startup.beginHost(
+                                        shell.gameMemory(),
+                                        init.io,
+                                        data_path,
+                                        archive,
+                                    );
+
                                     const level_entry = startup.currentEvent() orelse return error.CampaignHasNoLevel;
 
                                     try mounts.selectDisc(level_entry.disc);
@@ -1102,8 +1229,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
                                     persistent_state.base_palette = palette;
                                     session = try Session.openWithState(
-                                        init.gpa,
-                                        render_workspace,
+                                        block,
                                         scratch,
                                         mounts.path(),
                                         mounts.system(),
@@ -1116,6 +1242,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                     try audio.engine.updateListener(session.?.audioListener());
                                     try audio.beginLevel(
                                         init.io,
+                                        session.?.arena.allocator(),
                                         &session.?.level,
                                         session.?.geometry_archive,
                                         c.SDL_GetTicks(),
@@ -1133,7 +1260,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                     player_input.last_sample = opened_at;
 
                                     switch (try network_lobby_platform.run(
-                                        init.gpa,
                                         archive,
                                         window,
                                         pixels,
@@ -1160,23 +1286,27 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                     continue :main_loop;
                                 }
 
-                                shell.startup.?.deinit(init.gpa);
-                                shell.startup = null;
+                                shell.closeGame();
                             },
                         },
-                        .join => switch (try network_menu_platform.runJoin(
-                            init.gpa,
-                            init.io,
-                            archive,
-                            window,
-                            pixels,
-                            &palette,
-                            &store,
-                            audio,
-                            audio_device,
-                            &frames,
-                            frame_limit,
-                        )) {
+                        .join => switch (join: {
+                            const network_step = block.open(.menu);
+                            defer block.close(network_step);
+
+                            break :join try network_menu_platform.runJoin(
+                                network_step.allocatorFor("join menu"),
+                                init.io,
+                                archive,
+                                window,
+                                pixels,
+                                &palette,
+                                &store,
+                                audio,
+                                audio_device,
+                                &frames,
+                                frame_limit,
+                            );
+                        }) {
                             .quit, .frame_limit => break :main_loop,
                             .cancel => {},
                             .selected => |selection| {
@@ -1188,7 +1318,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                 ) orelse return error.InvalidJoinHost;
 
                                 network_opener.host = join_selection.host[0..host_length :0];
-                                shell.startup = try campaign.Startup.initJoin(init.gpa, .{
+                                shell.startup = try campaign.Startup.initJoin(shell.openGame(), .{
                                     .session_name = std.mem.sliceTo(&join_selection.name, 0),
                                     .password = std.mem.sliceTo(&join_selection.password, 0),
                                 });
@@ -1199,8 +1329,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                 warnViewBox(&view);
 
                                 switch (try network_join.run(
-                                    init.gpa,
-                                    render_workspace,
+                                    shell.gameMemory(),
+                                    block,
                                     scratch,
                                     init.io,
                                     archive,
@@ -1221,8 +1351,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                 )) {
                                     .quit, .frame_limit => break :main_loop,
                                     .menu => {
-                                        shell.startup.?.deinit(init.gpa);
-                                        shell.startup = null;
+                                        shell.closeGame();
                                     },
                                     .level => |loaded| {
                                         session = loaded;
@@ -1232,6 +1361,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                         try audio.engine.updateListener(session.?.audioListener());
                                         try audio.beginLevel(
                                             init.io,
+                                            session.?.arena.allocator(),
                                             &session.?.level,
                                             session.?.geometry_archive,
                                             opened_at,
@@ -1249,7 +1379,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                                         player_input.last_sample = opened_at;
 
                                         switch (try network_lobby_platform.run(
-                                            init.gpa,
                                             archive,
                                             window,
                                             pixels,
@@ -1283,7 +1412,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
                 const mouse = mission_menu.mouseState();
                 try shell.returnFromMultiplayer(
-                    init.gpa,
                     archive,
                     c.SDL_GetTicks(),
                     .{ .x = mouse.x, .y = mouse.y, .buttons = mouse.buttons },
@@ -1296,12 +1424,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 if (build_options.mission) |name| try mission.select(startup, name);
 
                 const story_result = try playCampaignMovies(
-                    init.gpa,
+                    scratch,
                     init.io,
                     data_path,
                     &mounts,
                     startup,
-                    movie_workspace,
                     window,
                     pixels,
                     &palette,
@@ -1323,8 +1450,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
 
                 persistent_state.base_palette = palette;
                 session = try Session.openWithState(
-                    init.gpa,
-                    render_workspace,
+                    block,
                     scratch,
                     mounts.path(),
                     mounts.system(),
@@ -1338,6 +1464,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
                 try audio.engine.updateListener(session.?.audioListener());
                 try audio.beginLevel(
                     init.io,
+                    session.?.arena.allocator(),
                     &session.?.level,
                     session.?.geometry_archive,
                     c.SDL_GetTicks(),
@@ -1368,7 +1495,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget) !void {
         c.SDL_Delay(16);
     }
 
-    if (snapshot) |path| try writeSnapshot(init, path, pixels, &palette);
+    if (snapshot) |path| try writeSnapshot(init, scratch, path, pixels, &palette);
 }
 
 fn warnViewBox(view: *view_box.State) void {
@@ -1382,6 +1509,7 @@ fn warnViewBox(view: *view_box.State) void {
 
 fn runOptions(
     init: std.process.Init,
+    block: *Block,
     archive: Archive,
     window: platform.Window,
     pixels: []u8,
@@ -1395,8 +1523,11 @@ fn runOptions(
     frames: *usize,
     frame_limit: ?usize,
 ) !options_platform.Result {
+    const options_step = block.open(.options);
+    defer block.close(options_step);
+    const memory = options_step.allocatorFor("options");
     const names = drivers.names(
-        init.gpa,
+        memory,
         init.io,
         std.fs.path.dirname(data_path) orelse ".",
         "LEC INPUT DRIVER",
@@ -1406,13 +1537,11 @@ fn runOptions(
             .{@errorName(err)},
         );
 
-        break :blk try init.gpa.alloc([]const u8, 0);
+        break :blk &.{};
     };
 
-    defer drivers.free(init.gpa, names);
-
     return options_platform.run(
-        init.gpa,
+        memory,
         init.io,
         archive,
         window,
@@ -1427,12 +1556,11 @@ fn runOptions(
 }
 
 fn playCampaignMovies(
-    allocator: std.mem.Allocator,
+    scratch: *Scratch,
     io: std.Io,
     initial_data_path: []const u8,
     mounts: *mission.Mounts,
     startup: *campaign.Startup,
-    workspace: *MovieWorkspace,
     window: platform.Window,
     pixels: []u8,
     palette: *[256]u32,
@@ -1452,18 +1580,22 @@ fn playCampaignMovies(
         try mounts.selectDisc(entry.disc);
         try audio.remount(mounts.path(), mounts.system());
 
-        const path = try mission.moviePath(
-            allocator,
+        // The path and the pieces it is built from.
+        var path_buffer: [4 * std.fs.max_path_bytes]u8 = undefined;
+        var path_memory = std.heap.FixedBufferAllocator.init(&path_buffer);
+        const path = mission.moviePath(
+            path_memory.allocator(),
             initial_data_path,
             .{ .kind = entry.kind, .disc = mounts.active, .name = entry.name },
-        );
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return error.NameTooLong,
+            else => return err,
+        };
 
-        defer allocator.free(path);
         const result = try movie_platform.play(
-            allocator,
+            scratch,
             io,
             path,
-            workspace,
             window,
             pixels,
             palette,
@@ -1530,13 +1662,15 @@ fn reportStartup(startup: *const campaign.Startup, session: *const Session) void
 
 fn writeSnapshot(
     init: std.process.Init,
+    scratch: *Scratch,
     path: []const u8,
     pixels: []const u8,
     palette: *const [256]u32,
 ) !void {
     const header = "P6\n640 480\n255\n";
-    const output = try init.gpa.alloc(u8, header.len + pixels.len * 3);
-    defer init.gpa.free(output);
+    const work = scratch.borrow();
+    defer work.end();
+    const output = try work.memory().alloc(u8, header.len + pixels.len * 3);
 
     @memcpy(output[0..header.len], header);
 
@@ -1555,12 +1689,15 @@ fn startRequest(session: *Session) void {
     session.seedStartRequest(c.SDL_GetTicks());
 }
 
+/// Loads the save at `path` in place of the open game. The file is read
+/// twice into the scratch step: first to check it, while a bad save still
+/// leaves the old game running, then again once the old game has closed and
+/// the new one is open, to fill in the level.
 fn restoreGame(
-    a: std.mem.Allocator,
-    render_workspace: *world.Workspace,
+    block: *Block,
     scratch: *Scratch,
     io: std.Io,
-    bytes: []const u8,
+    path: []const u8,
     shell: *Shell,
     mounts: *mission.Mounts,
     session: *?*Session,
@@ -1568,66 +1705,60 @@ fn restoreGame(
     device: *audio_platform.Device,
     persistent: Session.PersistentState,
 ) !RestoredClock {
-    var arena = std.heap.ArenaAllocator.init(a);
-    defer arena.deinit();
-    var reader: save_stream.Reader = .{ .bytes = bytes };
-    const header = try save_header.Header.read(arena.allocator(), &reader);
-    const difficulty = try save_game.validate(header);
-    const recipe = header.recipe.?;
-
-    try mounts.selectDisc(@intCast(header.mounted_disc));
-
-    var restored = try campaign.Startup.restore(
-        a,
-        mounts.system(),
-        difficulty,
-        recipe.filename,
-        recipe.ordinal,
-    );
-
-    var placed = false;
-    errdefer if (!placed) restored.deinit(a);
-    const selected = restored.currentEvent().?;
-    if (!std.ascii.eqlIgnoreCase(
-        selected.name,
-        header.level_name,
-    ) or (selected.disc != 0 and selected.disc != header.mounted_disc)) return error.SaveCampaignLevelMismatch;
+    const checked = try checkSave(scratch, io, path, mounts);
 
     if (session.*) |old| try old.closeSounds() else audio.endLevel();
 
     try device.sync(audio);
 
-    if (session.*) |old| old.deinit(a);
+    if (session.*) |old| old.deinit();
 
     session.* = null;
 
-    if (shell.startup) |*old| old.deinit(a);
-
-    shell.startup = restored;
-    placed = true;
+    // The old game closes before the restored one opens in its place.
+    shell.closeGame();
+    shell.startup = try campaign.Startup.restore(
+        shell.openGame(),
+        mounts.system(),
+        checked.difficulty,
+        checked.filename(),
+        checked.ordinal,
+    );
 
     const startup = &shell.startup.?;
     try audio.remount(mounts.path(), mounts.system());
 
     const next = try Session.openForRestore(
-        a,
-        render_workspace,
+        block,
         scratch,
         mounts.path(),
         mounts.system(),
         startup,
-        header.clock,
+        checked.clock,
         persistent,
     );
 
-    errdefer next.deinit(a);
+    errdefer next.deinit();
 
     try next.bindAudio(audio);
-    try save_game.readBody(next, startup, audio, &reader, header);
+
+    {
+        const memory = scratch.take();
+        defer scratch.give();
+
+        const bytes = try saved_game.readSave(memory, io, path);
+        if (std.hash.Wyhash.hash(0, bytes) != checked.hash) return error.SaveChangedWhileLoading;
+
+        var reader: save_stream.Reader = .{ .bytes = bytes };
+        const header = try save_header.Header.read(memory, &reader);
+
+        try save_game.readBody(next, startup, audio, &reader, header);
+    }
+
     try audio.engine.updateListener(next.audioListener());
 
     const host_time = c.SDL_GetTicks();
-    try audio.beginLevel(io, &next.level, next.geometry_archive, host_time);
+    try audio.beginLevel(io, next.arena.allocator(), &next.level, next.geometry_archive, host_time);
 
     if (next.saved_music) |music| try audio.restoreMusic(io, music.name, music.cue, host_time);
 
@@ -1636,5 +1767,69 @@ fn restoreGame(
 
     session.* = next;
 
-    return .{ .host_time = host_time, .engine_time = header.clock };
+    return .{ .host_time = host_time, .engine_time = checked.clock };
+}
+
+/// What the first read of a save keeps for opening its game.
+const CheckedSave = struct {
+    difficulty: campaign.Difficulty,
+    filename_bytes: [24]u8,
+    filename_len: u8,
+    ordinal: u32,
+    clock: u32,
+    /// The whole file's, to tell the second read it is the same save.
+    hash: u64,
+
+    fn filename(self: *const CheckedSave) []const u8 {
+        return self.filename_bytes[0..self.filename_len];
+    }
+};
+
+/// Reads the save at `path` and checks that it fits its campaign, and
+/// mounts the disc it was made on.
+fn checkSave(
+    scratch: *Scratch,
+    io: std.Io,
+    path: []const u8,
+    mounts: *mission.Mounts,
+) !CheckedSave {
+    const memory = scratch.take();
+    defer scratch.give();
+
+    const bytes = try saved_game.readSave(memory, io, path);
+    var reader: save_stream.Reader = .{ .bytes = bytes };
+    const header = try save_header.Header.read(memory, &reader);
+    const difficulty = try save_game.validate(header);
+    const recipe = header.recipe.?;
+
+    try mounts.selectDisc(@intCast(header.mounted_disc));
+
+    // A save that does not fit its campaign leaves the old game running.
+    const selected = try campaign.Startup.restoredLevel(
+        memory,
+        mounts.system(),
+        recipe.filename,
+        recipe.ordinal,
+    );
+
+    if (!std.ascii.eqlIgnoreCase(
+        selected.name,
+        header.level_name,
+    ) or (selected.disc != 0 and selected.disc != header.mounted_disc)) return error.SaveCampaignLevelMismatch;
+
+    var checked: CheckedSave = .{
+        .difficulty = difficulty,
+        .filename_bytes = @splat(0),
+        .filename_len = 0,
+        .ordinal = recipe.ordinal,
+        .clock = header.clock,
+        .hash = std.hash.Wyhash.hash(0, bytes),
+    };
+
+    if (recipe.filename.len > checked.filename_bytes.len) return error.CampaignFilenameTooLong;
+
+    @memcpy(checked.filename_bytes[0..recipe.filename.len], recipe.filename);
+    checked.filename_len = @intCast(recipe.filename.len);
+
+    return checked;
 }

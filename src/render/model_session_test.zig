@@ -39,15 +39,14 @@ test "3DO real Hideout dynamite and Town knife render and collect through moveme
         _ = try startup.levelForDiagnostics();
 
         const session = try Session.open(
-            a,
-            @import("test_workspace.zig").get(),
-            @import("test_workspace.zig").scratch(),
+            @import("test_memory.zig").block(),
+            @import("test_memory.zig").scratch(),
             path,
             archive,
             &startup,
         );
 
-        defer session.deinit(a);
+        defer session.deinit();
         const source = for (session.objects.entries, 0..) |object, index| {
             if (object.id == case.id) break index;
         } else return error.MissingModelPlacement;
@@ -100,7 +99,7 @@ test "3DO real Hideout dynamite and Town knife render and collect through moveme
         ] = .{ .value = 5120, .flags = .{ .absolute = true } };
 
         for (0..64) |_| {
-            try session.advance(a, &crouch, 16);
+            try session.advance(&crouch, 16);
             if (session.player.eye_height == session.player.crouch_height) break;
         }
 
@@ -130,7 +129,7 @@ test "3DO real Hideout dynamite and Town knife render and collect through moveme
         session.player.yaw = 0;
         session.look = .{};
 
-        try session.advance(a, &packet, 16);
+        try session.advance(&packet, 16);
 
         try std.testing.expect(!session.removed_actors[source]);
         try std.testing.expectEqual(maximum, session.inventory.slots[slot].?.count);
@@ -142,7 +141,7 @@ test "3DO real Hideout dynamite and Town knife render and collect through moveme
         session.player.yaw = 0;
         session.look = .{};
 
-        try session.advance(a, &packet, 16);
+        try session.advance(&packet, 16);
 
         try std.testing.expect(session.removed_actors[source]);
         try std.testing.expect(session.source_to_entry[source] == null);

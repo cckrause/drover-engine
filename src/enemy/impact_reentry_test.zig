@@ -264,15 +264,14 @@ test "enemy rays preserve nested noise83 state and RNG while actors are added" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const old_sectors = session.level.sectors;
     const old_states = session.scene.sectors;
     var vertices = [_]level.Vec2{
@@ -515,15 +514,14 @@ test "alternating player and enemy pellets share the shared random stream" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const old_sectors = session.level.sectors;
     const old_states = session.scene.sectors;
     var sectors = [_]level.Sector{std.mem.zeroInit(level.Sector, .{ .vadjoin = -1 })};

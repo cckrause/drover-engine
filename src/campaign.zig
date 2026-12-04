@@ -257,17 +257,18 @@ pub const Startup = struct {
             '.',
         ) orelse return error.InvalidCampaignFilename;
 
+        var router = try network_router.Router.init(allocator);
+        errdefer router.deinit();
+        var database = try network_database.Database.init(allocator, .single);
+        errdefer database.deinit();
         var self: Startup = .{
             .request = try StartRequest.init(filename[0..dot]),
             .difficulty = difficulty,
             .recipe = undefined,
             .first_event = undefined,
-            .router = try network_router.Router.init(allocator),
-            .database = network_database.Database.init(allocator),
+            .router = router,
+            .database = database,
         };
-
-        errdefer self.router.deinit();
-        errdefer self.database.deinit();
 
         try self.database.reset(&self.router);
         self.server.reset();
@@ -310,19 +311,20 @@ pub const Startup = struct {
     }
 
     pub fn initHost(allocator: std.mem.Allocator, choice: HostChoice) !Startup {
+        var router = try network_router.Router.init(allocator);
+        errdefer router.deinit();
+        var database = try network_database.Database.init(allocator, .network);
+        errdefer database.deinit();
         var self: Startup = .{
             .request = try StartRequest.initHost(choice.basename, choice.mode, choice.options[1]),
             .difficulty = .bad,
             .recipe = undefined,
             .first_event = undefined,
-            .router = try network_router.Router.init(allocator),
-            .database = network_database.Database.init(allocator),
+            .router = router,
+            .database = database,
             .mode = choice.mode,
             .team = choice.team,
         };
-
-        errdefer self.router.deinit();
-        errdefer self.database.deinit();
 
         try self.database.reset(&self.router);
         self.server.reset();
@@ -605,17 +607,18 @@ pub const Startup = struct {
     }
 
     pub fn initJoin(allocator: std.mem.Allocator, choice: JoinChoice) !Startup {
+        var router = try network_router.Router.init(allocator);
+        errdefer router.deinit();
+        var database = try network_database.Database.init(allocator, .network);
+        errdefer database.deinit();
         var self: Startup = .{
             .difficulty = .bad,
             .request = .{},
             .recipe = undefined,
             .first_event = undefined,
-            .router = try network_router.Router.init(allocator),
-            .database = network_database.Database.init(allocator),
+            .router = router,
+            .database = database,
         };
-
-        errdefer self.router.deinit();
-        errdefer self.database.deinit();
 
         try self.database.reset(&self.router);
         self.server.reset();
@@ -778,6 +781,42 @@ pub const Startup = struct {
         );
     }
 
+    /// The level a save's campaign position names, checked the way `restore`
+    /// checks it, without making a game. Its name lives in `allocator`'s
+    /// memory.
+    pub fn restoredLevel(
+        allocator: std.mem.Allocator,
+        archive: Archive,
+        filename: []const u8,
+        ordinal: u32,
+    ) !rcp.Entry {
+        const restored = try restoredRecipe(allocator, archive, filename, ordinal);
+        defer restored.recipe.deinit(allocator);
+
+        return restored.recipe.story[ordinal - 1];
+    }
+
+    const RestoredRecipe = struct { recipe: rcp.Recipe, data: []u8 };
+
+    fn restoredRecipe(
+        allocator: std.mem.Allocator,
+        archive: Archive,
+        filename: []const u8,
+        ordinal: u32,
+    ) !RestoredRecipe {
+        if (filename.len >= 24) return error.CampaignFilenameTooLong;
+
+        // The recipe keeps names that point into its bytes.
+        const data = try archive.readInto(allocator, filename, 0x52435042);
+        errdefer allocator.free(data);
+        const recipe = try rcp.Recipe.parse(allocator, data);
+        errdefer recipe.deinit(allocator);
+        if (ordinal == 0 or ordinal > recipe.story.len) return error.InvalidSaveCampaignPosition;
+        if (recipe.story[ordinal - 1].kind != .level) return error.InvalidSaveCampaignPosition;
+
+        return .{ .recipe = recipe, .data = data };
+    }
+
     pub fn restore(
         allocator: std.mem.Allocator,
         archive: Archive,
@@ -785,34 +824,34 @@ pub const Startup = struct {
         filename: []const u8,
         ordinal: u32,
     ) !Startup {
-        if (filename.len >= 24) return error.CampaignFilenameTooLong;
-
-        // The recipe keeps names that point into its bytes.
-        const data = try archive.keep(filename, 0x52435042, .run);
-        const recipe = try rcp.Recipe.parse(allocator, data);
-        errdefer recipe.deinit(allocator);
-        if (ordinal == 0 or ordinal > recipe.story.len) return error.InvalidSaveCampaignPosition;
+        const restored = try restoredRecipe(allocator, archive, filename, ordinal);
+        const recipe = restored.recipe;
+        errdefer {
+            recipe.deinit(allocator);
+            allocator.free(restored.data);
+        }
 
         const index = ordinal - 1;
-        if (recipe.story[index].kind != .level) return error.InvalidSaveCampaignPosition;
 
         var request: StartRequest = .{};
 
         @memcpy(request.filename[0..filename.len], filename);
 
+        var router = try network_router.Router.init(allocator);
+        errdefer router.deinit();
+        var database = try network_database.Database.init(allocator, .single);
+        errdefer database.deinit();
         var self: Startup = .{
             .request = request,
             .difficulty = difficulty,
             .recipe = recipe,
             .recipe_loaded = true,
+            .recipe_data = restored.data,
             .first_event = recipe.story[0],
             .story_index = index,
-            .router = try network_router.Router.init(allocator),
-            .database = network_database.Database.init(allocator),
+            .router = router,
+            .database = database,
         };
-
-        errdefer self.router.deinit();
-        errdefer self.database.deinit();
 
         try self.database.reset(&self.router);
         self.server.reset();
@@ -828,7 +867,6 @@ pub const Startup = struct {
 
         if (self.recipe_data) |data| allocator.free(data);
 
-        self.architecture.deinit(self.router.allocator);
         self.router.deinit();
         self.database.deinit();
     }
@@ -1187,14 +1225,25 @@ pub const Startup = struct {
         record: *const network_message.GameRecord,
     ) !void {
         self.mode = record.mode;
-        const data = if (self.recipe_data) |external| external else archive.keep(
+        // The recipe keeps names that point into its bytes, which stay with
+        // the game.
+        const read_here = self.recipe_data == null;
+
+        if (read_here) self.recipe_data = archive.readInto(
+            allocator,
             record.name(),
             0x52435042,
-            .run,
         ) catch |err| switch (err) {
             error.ResourceNotFound => return error.CampaignNotFoundNotPorted,
             else => return err,
         };
+
+        errdefer if (read_here) {
+            allocator.free(self.recipe_data.?);
+            self.recipe_data = null;
+        };
+
+        const data = self.recipe_data.?;
 
         self.recipe = try rcp.Recipe.parse(allocator, data);
         errdefer self.recipe.deinit(allocator);

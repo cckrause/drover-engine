@@ -179,7 +179,7 @@ test "fighting between machines matches the reference's messages, texts and poin
         } else if (std.mem.eql(u8, kind, "frag")) {
             var router = try Router.init(a);
             defer router.deinit();
-            var database = database_module.Database.init(a);
+            var database = try database_module.Database.init(a, .network);
             defer database.deinit();
 
             try database.reset(&router);

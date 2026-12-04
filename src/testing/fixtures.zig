@@ -43,8 +43,7 @@ pub fn read(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
 /// when the file is not installed.
 ///
 /// `Archive.find` keeps each entry until the run ends, so a shared store reads
-/// every entry at most once. Test stores are large, but their pages are only
-/// committed when used.
+/// every entry at most once.
 pub fn archive(path: []const u8) !Archive {
     for (shared[0..shared_count]) |entry| {
         if (std.mem.eql(u8, entry.path[0..entry.path_len], path)) return entry.archive;
@@ -68,8 +67,10 @@ pub fn archive(path: []const u8) !Archive {
 /// at once. Close it with `closeArchive`.
 pub fn privateArchive(path: []const u8) !Archive {
     const store = try ResourceStore.create(std.heap.page_allocator, std.testing.io, .{
-        .block_bytes = 256 * 1024 * 1024,
+        .cap_bytes = 256 * 1024 * 1024,
         .records = std.math.maxInt(u16),
+        .run_memory = run_memory,
+        .scratch = @import("../render/test_memory.zig").scratch(),
     });
 
     errdefer store.destroy(std.heap.page_allocator);
@@ -98,8 +99,10 @@ pub fn bytesArchive(bytes: []const u8, slot: ResourceStore.Slot) !Archive {
     try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = bytes });
 
     const store = try ResourceStore.create(std.heap.page_allocator, std.testing.io, .{
-        .block_bytes = 1024 * 1024,
+        .cap_bytes = 1024 * 1024,
         .records = 64,
+        .run_memory = run_memory,
+        .scratch = @import("../render/test_memory.zig").scratch(),
     });
 
     errdefer store.destroy(std.heap.page_allocator);
@@ -116,6 +119,9 @@ pub fn emptyArchive(slot: ResourceStore.Slot) !Archive {
 pub fn closeArchive(opened: Archive) void {
     opened.store.destroy(std.heap.page_allocator);
 }
+
+/// Test stores keep what `Archive.find` reads until the test program ends.
+const run_memory = std.heap.smp_allocator;
 
 const Shared = struct {
     archive: Archive,

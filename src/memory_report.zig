@@ -23,13 +23,12 @@ pub fn main() void {
         @bitSizeOf(usize),
     });
 
-    row("heap", "{d} bytes", .{limits.heap_bytes});
-    row("heap bookkeeping", "{d} bytes", .{layout.heap_metadata_bytes});
-    row("reservation", "{d} bytes", .{layout.reservation_bytes});
+    row("budget", "{d} bytes", .{limits.heap_bytes});
     row("setting", "{s}", .{@tagName(limits.current.setting)});
     row("block budget", "{d} bytes", .{limits.block_bytes});
     row("block range", "{d} bytes", .{limits.block_range_bytes});
     row("small heap", "{d} bytes (TODO: measure)", .{limits.small_heap_bytes});
+    row("small heap bookkeeping", "{d} bytes", .{layout.heap_metadata_bytes});
 
     std.debug.print("\nresources\n", .{});
     row("resource store", "{d} bytes", .{limits.current.resource_bytes});
@@ -42,7 +41,7 @@ pub fn main() void {
 
     std.debug.print("\nmovies and sound\n", .{});
     row("movie input", "{d} bytes", .{limits.current.movie_input_bytes});
-    row("movie storage", "{d} bytes", .{layout.movie_workspace_bytes});
+    row("movie storage", "{d} bytes, in scratch while a movie plays", .{layout.movie_workspace_bytes});
     row("sound instances", "{d}", .{limits.current.sound_instances});
     row("sound voices", "{d}", .{limits.current.sound_voices});
     row("sound files", "{d}", .{sound_runtime.max_sounds});
@@ -50,8 +49,8 @@ pub fn main() void {
 
     std.debug.print("\ndrawing and levels\n", .{});
     row("software frame", "{d} bytes", .{layout.software_frame_bytes});
-    row("scratch memory", "{d} bytes, shared by every level", .{layout.scratch_bytes});
-    row("session queues", "{d} bytes per level session", .{layout.session_queue_bytes});
+    row("saving", "{d} bytes, in scratch while saving or loading", .{layout.scratch_bytes});
+    row("level queues", "{d} bytes", .{layout.session_queue_bytes});
     row("actor slots", "{d} (level {d}, corpses {d}, bullet marks {d}, no limit {d})", .{
         actor_slots.capacity,
         actor_slots.level_actors,
@@ -60,11 +59,9 @@ pub fn main() void {
         actor_slots.unlimited_actors,
     });
 
-    row("actor storage", "{d} bytes per level session", .{layout.session_actor_bytes});
+    row("actor storage", "{d} bytes", .{layout.session_actor_bytes});
     row("network router", "{d} bytes per game", .{layout.router_storage_bytes});
-
-    std.debug.print("\n", .{});
-    row("known storage floor", "{d} bytes", .{layout.known_storage_bytes});
+    row("network object tables", "{d} bytes per network game", .{layout.network_tables_bytes});
 
     std.debug.print(
         "\nTODO: Give runtime containers fixed startup capacities.\n" ++
@@ -83,7 +80,7 @@ fn printSteps(sizes: stacks.Sizes) void {
         .{ .letter = 'G', .name = "game", .bytes = held.game },
         .{ .letter = 'C', .name = "scratch", .bytes = scratch },
         .{ .letter = 'L', .name = "level (data: TODO)", .bytes = held.level },
-        .{ .letter = 'A', .name = "activity (TODO)", .bytes = held.activity },
+        .{ .letter = 'A', .name = "activity (menus: TODO)", .bytes = held.activity },
         .{ .letter = 'H', .name = "small heap (TODO)", .bytes = sizes.small_heap, .right = true },
     };
 

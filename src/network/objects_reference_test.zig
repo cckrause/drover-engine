@@ -46,7 +46,7 @@ test "object number tables match the reference" {
 
     var router = try @import("router.zig").Router.init(a);
     defer router.deinit();
-    var db = Database.init(a);
+    var db = try Database.init(a, .network);
     defer db.deinit();
     var steps: usize = 0;
 
@@ -65,7 +65,7 @@ test "object number tables match the reference" {
                 const table = db.tables[client].?;
 
                 for (pair.value_ptr.*.array.items, table) |expected, entry| {
-                    try std.testing.expectEqual(int(expected.array.items[0]), word(entry.object));
+                    try std.testing.expectEqual(int(expected.array.items[0]), word(entry.object()));
                     try std.testing.expectEqual(int(expected.array.items[1]), entry.freed);
                 }
             }

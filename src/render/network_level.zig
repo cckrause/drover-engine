@@ -77,7 +77,7 @@ pub const Architecture = struct {
     }
 
     fn put(self: Architecture, change: dead_reckoning.Change) !void {
-        try self.queue.queue(self.router.allocator, self.router, change);
+        try self.queue.queue(self.router, change);
     }
 
     fn slopes(self: Architecture, sector: usize) ?dead_reckoning.Change {

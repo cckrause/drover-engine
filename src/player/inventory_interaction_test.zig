@@ -105,9 +105,8 @@ test "inventory selection health use and drops match player/ execution" {
         const session: ?*Session = if (has_drop) blk: {
             _ = try startup.?.levelForDiagnostics();
             const live = try Session.open(
-                a,
-                @import("../render/test_workspace.zig").get(),
-                @import("../render/test_workspace.zig").scratch(),
+                @import("../render/test_memory.zig").block(),
+                @import("../render/test_memory.zig").scratch(),
                 "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
                 archives[2],
                 &startup.?,
@@ -120,7 +119,7 @@ test "inventory selection health use and drops match player/ execution" {
             break :blk live;
         } else null;
 
-        defer if (session) |live| live.deinit(a);
+        defer if (session) |live| live.deinit();
         var inventory = inventory_module.Inventory{
             .health = case.health,
             .selected = case.selected,

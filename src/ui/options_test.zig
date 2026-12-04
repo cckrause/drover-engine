@@ -549,8 +549,7 @@ test "OPTIONS frames, focus, settings and sounds match the reference" {
 
     for (cases) |case| {
         errdefer std.debug.print("case {s}\n", .{case.name});
-        var store = settings.Store.init(a);
-        defer store.deinit();
+        var store: settings.Store = .{};
         var display = display_palette.Display{ .brightness = 255, .gamma = case.gamma };
         var view = view_box.State{ .index = case.view_box };
         var shared = dialog.Shared{};

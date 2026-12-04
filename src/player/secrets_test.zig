@@ -92,15 +92,14 @@ test "Hideout secret discovery updates the live HUD once and retains primary fla
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     try std.testing.expectEqual(@as(u32, 4), session.secrets.total);
 
@@ -108,7 +107,7 @@ test "Hideout secret discovery updates the live HUD once and retains primary fla
     const original = session.scene.sectors[sector].flags;
 
     session.scene.sectors[sector].runtime_flags.secret_unfound = true;
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(u32, 1), session.secrets.found);
     try std.testing.expectEqual(original, session.scene.sectors[sector].flags);
@@ -116,7 +115,7 @@ test "Hideout secret discovery updates the live HUD once and retains primary fla
 
     const entries = session.messages.entries;
     try std.testing.expect(entries[0].string().len != 0);
-    try session.advance(a, &.{}, 16);
+    try session.advance(&.{}, 16);
 
     try std.testing.expectEqual(@as(u32, 1), session.secrets.found);
     try std.testing.expectEqualDeep(entries, session.messages.entries);

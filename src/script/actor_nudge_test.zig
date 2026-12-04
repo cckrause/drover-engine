@@ -84,15 +84,14 @@ test "actor use rays preserve filters bounds and recipient ordering" {
     _ = try startup.levelForDiagnostics();
 
     const session = try Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
 
     for (fixture.cases, 0..) |case, case_index| {
         errdefer std.debug.print("actor use native case{d}\n", .{case_index});

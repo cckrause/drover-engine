@@ -271,15 +271,14 @@ test "Hideout pistol routes ray hit through queued enemy damage" {
     const session = try @import(
         "../render/session.zig",
     ).Session.open(
-        a,
-        @import("../render/test_workspace.zig").get(),
-        @import("../render/test_workspace.zig").scratch(),
+        @import("../render/test_memory.zig").block(),
+        @import("../render/test_memory.zig").scratch(),
         path,
         archive,
         &startup,
     );
 
-    defer session.deinit(a);
+    defer session.deinit();
     const pixels = try a.alloc(u8, 640 * 480);
 
     _ = try session.render(pixels, 0);

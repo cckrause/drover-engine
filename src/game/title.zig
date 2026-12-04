@@ -27,6 +27,14 @@ pub const Title = struct {
     discs: []const []const u8,
     /// The subdirectory holding the archives inside an installed disc.
     disc_data_directory: []const u8,
+    /// System archive entries read once at startup and kept for the whole
+    /// run: the menus' and HUD's fonts and texts.
+    run_entries: []const RunEntry,
+    /// Sounds read once at startup and kept for the whole run: what menus
+    /// play with no level open.
+    run_sounds: []const []const u8,
+
+    pub const RunEntry = struct { name: []const u8, resource_type: u32 };
 
     pub const LevelArchives = struct {
         geometry: []const u8,
@@ -89,7 +97,20 @@ pub const current: Title = .{
     .default_data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
     .discs = &.{ "OUTLAWS_CD1", "OUTLAWS_CD2" },
     .disc_data_directory = "OUTLAWS",
+    .run_entries = &.{
+        .{ .name = "LOCAL.MSG", .resource_type = 0 },
+        .{ .name = "FL3X.LAF", .resource_type = font },
+        .{ .name = "SF3.LAF", .resource_type = font },
+        .{ .name = "MF3X.LAF", .resource_type = font },
+        .{ .name = "INFO.LAF", .resource_type = font },
+        .{ .name = "INFOSM.LAF", .resource_type = font },
+        .{ .name = "F24.LAF", .resource_type = font },
+    },
+    // The original reads these two when a menu first opens and keeps them.
+    .run_sounds = &.{ "RIFLOUT.WAV", "CHICKEN1.WAV" },
 };
+
+const font = 0x4e464e54;
 
 test "disc 2 resolves next to the first disc" {
     const path = try current.discPath(

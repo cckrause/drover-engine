@@ -16,7 +16,7 @@ const mission = @import("mission.zig");
 const sdl = @import("sdl.zig");
 const Session = @import("../render/session.zig").Session;
 const Scratch = @import("../memory/Scratch.zig");
-const world = @import("../render/backends/software/world.zig");
+const Block = @import("../memory/Block.zig");
 const Runtime = @import("../audio/runtime.zig").Runtime;
 const Device = @import("audio.zig").Device;
 const Archive = @import("ResourceStore.zig").Archive;
@@ -75,9 +75,10 @@ const Window = struct {
     }
 };
 
+/// `a` is the game's memory: the joined game's story file stays in it.
 pub fn run(
     a: std.mem.Allocator,
-    render_workspace: *world.Workspace,
+    block: *Block,
     scratch: *Scratch,
     io: std.Io,
     archive: Archive,
@@ -123,7 +124,7 @@ pub fn run(
 
     return joinGame(
         a,
-        render_workspace,
+        block,
         scratch,
         io,
         archive,
@@ -144,7 +145,7 @@ pub fn run(
 
 fn joinGame(
     a: std.mem.Allocator,
-    render_workspace: *world.Workspace,
+    block: *Block,
     scratch: *Scratch,
     io: std.Io,
     archive: Archive,
@@ -193,12 +194,11 @@ fn joinGame(
 
     while (try startup.joinPass(a, io, data_path, archive, &host.keys) != .story) c.SDL_Delay(1);
 
-    return openLevel(a, render_workspace, scratch, mounts, audio, startup, host, persistent);
+    return openLevel(block, scratch, mounts, audio, startup, host, persistent);
 }
 
 fn openLevel(
-    a: std.mem.Allocator,
-    render_workspace: *world.Workspace,
+    block: *Block,
     scratch: *Scratch,
     mounts: *mission.Mounts,
     audio: *Runtime,
@@ -217,8 +217,7 @@ fn openLevel(
     try startup.beginJoinedLevel();
 
     const session = try Session.openWithState(
-        a,
-        render_workspace,
+        block,
         scratch,
         mounts.path(),
         mounts.system(),
@@ -227,7 +226,7 @@ fn openLevel(
         persistent,
     );
 
-    errdefer session.deinit(a);
+    errdefer session.deinit();
 
     try startup.endJoinedLevel();
 
