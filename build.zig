@@ -37,6 +37,7 @@ pub fn build(b: *std.Build) void {
     options.addOption(?[]const u8, "mission", if (mission) |selected| @tagName(selected) else null);
     engine.addOptions("build_options", options);
     addMemoryChecks(b, target, optimize, options);
+    addWeb(b, optimize, options, memory_profile);
 
     const asset_installer = b.createModule(.{
         .root_source_file = b.path("modules/asset_installer/src/root.zig"),
@@ -203,6 +204,104 @@ fn addMemoryChecks(
 }
 
 /// Links SDL2 and gives `module` its translated headers as `sdl_c`.
+/// Builds the engine for the browser: Zig compiles it to a library for
+/// wasm32-emscripten, and emcc links it with emscripten's SDL2 into
+/// `zig-out/web/drover.{js,wasm}`. There is no network driver in the browser.
+fn addWeb(
+    b: *std.Build,
+    optimize: std.builtin.OptimizeMode,
+    options: *std.Build.Step.Options,
+    memory_profile: memory_profiles.Profile,
+) void {
+    const web_step = b.step("web", "Build the browser version (needs emscripten; see -Demscripten)");
+    const emscripten = b.option(
+        []const u8,
+        "emscripten",
+        "emscripten folder holding emcc and cache/sysroot (default: $EMSDK/upstream/emscripten)",
+    ) orelse if (b.graph.environ_map.get("EMSDK")) |emsdk|
+        b.pathJoin(&.{ emsdk, "upstream", "emscripten" })
+    else {
+        web_step.dependOn(&b.addFail("web needs emscripten: set EMSDK or pass -Demscripten=<folder with emcc>").step);
+        return;
+    };
+    const limits = memory_profiles.get(memory_profile);
+
+    if (limits.setting != .fixed) {
+        web_step.dependOn(&b.addFail("web needs a fixed memory profile; the browser page does not grow").step);
+        return;
+    }
+
+    const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .emscripten });
+    const sysroot = b.pathJoin(&.{ emscripten, "cache", "sysroot", "include" });
+    const engine = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
+    engine.addOptions("build_options", options);
+    engine.addImport("asset_installer", b.createModule(.{
+        .root_source_file = b.path("modules/asset_installer/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    }));
+
+    const headers = b.addTranslateC(.{
+        .root_source_file = b.path("src/platform/sdl.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    headers.addSystemIncludePath(.{ .cwd_relative = sysroot });
+    headers.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "SDL2" }) });
+    engine.addImport("sdl_c", headers.createModule());
+
+    const library = b.addLibrary(.{ .linkage = .static, .name = "drover", .root_module = engine });
+
+    // The engine's 80-bit float math needs Zig's soft-float routines, which
+    // emscripten's runtime does not have.
+    library.bundle_compiler_rt = true;
+    const link = b.addSystemCommand(&.{b.pathJoin(&.{ emscripten, "emcc" })});
+
+    link.addArtifactArg(library);
+    link.addArgs(&.{
+        "-sUSE_SDL=2",
+        "-sASYNCIFY",
+        "-sFORCE_FILESYSTEM",
+        "-lidbfs.js",
+        b.fmt("-sSTACK_SIZE={d}", .{web_stack_bytes}),
+        b.fmt("-sINITIAL_MEMORY={d}", .{webMemoryBytes(limits.heap_bytes)}),
+        if (optimize == .debug) "-O0" else "-O2",
+        "-o",
+    });
+
+    const script = link.addOutputFileArg("drover.js");
+
+    web_step.dependOn(&b.addInstallDirectory(.{
+        .source_dir = script.dirname(),
+        .install_dir = .prefix,
+        .install_subdir = "web",
+    }).step);
+}
+
+/// The browser's stack for the game's main loop, the same as a macOS main
+/// thread gets.
+const web_stack_bytes = 8 << 20;
+
+/// emscripten's own memory beyond the stack and the game's heap: program
+/// data, its allocator's bookkeeping and Asyncify's saved stacks.
+const web_room_bytes = 16 << 20;
+
+/// The page's whole memory, fixed for its lifetime: the game's heap (block
+/// and small heap) plus the stack and emscripten's room, in whole 64 KiB
+/// wasm pages.
+fn webMemoryBytes(heap_bytes: u64) u64 {
+    const wasm_page = 64 << 10;
+
+    return std.mem.alignForward(u64, heap_bytes + web_stack_bytes + web_room_bytes, wasm_page);
+}
+
 fn addSdl(b: *std.Build, module: *std.Build.Module, prefix: []const u8) void {
     const include: std.Build.LazyPath = .{ .cwd_relative = b.fmt("{s}/include/SDL2", .{prefix}) };
     const headers = b.addTranslateC(.{

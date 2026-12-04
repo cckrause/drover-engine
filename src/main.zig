@@ -7,6 +7,7 @@
 //! a warning and leave the setting as it is, so an unfinished page never
 //! stops the game.
 
+const builtin = @import("builtin");
 const std = @import("std");
 
 const lab = @import("assets/lab.zig");
@@ -31,6 +32,8 @@ const audio_platform = @import("platform/audio.zig");
 const c_memory = @import("platform/c_memory.zig");
 const drivers = @import("platform/drivers.zig");
 const enet_driver = @import("platform/enet_driver.zig");
+/// Browsers allow no plain UDP, so the browser build has no network driver.
+const network_play = builtin.os.tag != .emscripten;
 const memory_hooks = @import("platform/memory_hooks.zig");
 const mission = @import("platform/mission.zig");
 const mission_menu = @import("platform/mission_menu.zig");
@@ -69,7 +72,7 @@ pub fn main(init: std.process.Init) !void {
     // The small heap, for SDL, ENet and `std.Io` only. Everything the game
     // holds lives in the block.
     const capacity = memory_limits.small_heap_bytes;
-    const backing = std.heap.page_allocator;
+    const backing = memory_pages.system;
     const memory = blk: {
         const owner = try backing.create(MemoryBudget);
         errdefer backing.destroy(owner);
@@ -489,7 +492,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     var player_input = platform.PlayerInput{};
     defer player_input.deinit();
     // ENet's memory comes from the small heap.
-    var network_opener: enet_driver.Opener = .{ .allocator = init.gpa };
+    var network_opener: if (network_play) enet_driver.Opener else void =
+        if (network_play) .{ .allocator = init.gpa } else {};
     var join_selection: network_menu_platform.JoinSelection = undefined;
     defer if (shell.startup) |*startup| startup.router.close();
     var persistent_state = Session.PersistentState{ .base_palette = palette };
@@ -1170,7 +1174,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                     .quit, .frame_limit => break :main_loop,
                     .choice => |selected| switch (selected) {
                         .cancel => {},
-                        .host => switch (host: {
+                        .host => if (!network_play) warnNoNetworkPlay() else switch (host: {
                             const network_step = block.open(.menu);
                             defer block.close(network_step);
 
@@ -1279,7 +1283,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                 shell.closeGame();
                             },
                         },
-                        .join => switch (join: {
+                        .join => if (!network_play) warnNoNetworkPlay() else switch (join: {
                             const network_step = block.open(.menu);
                             defer block.close(network_step);
 
@@ -1599,6 +1603,10 @@ fn playCampaignMovies(
     }
 
     return .completed;
+}
+
+fn warnNoNetworkPlay() void {
+    std.log.warn("network play is not in the browser version; staying in the menu", .{});
 }
 
 fn hostSession(startup: *campaign.Startup, opener: *enet_driver.Opener) !bool {
