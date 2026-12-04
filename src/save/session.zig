@@ -342,7 +342,10 @@ fn writeActors(
         defer session.scratch.rewind(before);
 
         try (try captureActor(session, scratch, source, 0)).write(writer);
-        if (source == player_source) try (try player_save.capture(session, audio)).write(writer);
+        if (source == player_source) try (try player_save.capture(
+            session,
+            @import("sound.zig").registrations(audio),
+        )).write(writer);
     }
 
     try writer.integer(u32, session.next_actor_id);

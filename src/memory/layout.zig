@@ -19,6 +19,7 @@ const inf = @import("../script/inf.zig");
 const pcm = @import("../video/audio.zig");
 const codec = @import("../video/smush_codec.zig");
 const save_session = @import("../save/session.zig");
+const carry = @import("../save/carry.zig");
 const MovieWorkspace = @import("../video/workspace.zig").Workspace;
 const limits = @import("limits.zig");
 
@@ -66,12 +67,17 @@ pub const router_storage_bytes: u64 = message_store.MessageStore.storageBytes(
 // A network game's object number tables, made when it opens.
 pub const network_tables_bytes: u64 = @sizeOf(database.Table) * database.Kind.network.tables();
 
+// The inventory a campaign carries from one level into the next, made when
+// it opens.
+pub const carry_slot_bytes: u64 = @sizeOf(carry.Slot);
+
 // Every entry above once. `stacks.zig` checks that its steps hold exactly
 // this, so an entry added here has to land in a step.
 pub const known_storage_bytes: u64 = limits.current.resource_bytes + resource_handles_bytes +
     resource_store_bytes + sound_state_bytes + movie_workspace_bytes + movie_decoder_bytes +
     framebuffer_bytes + menu_picture_bytes + software_frame_bytes + scratch_bytes +
-    session_queue_bytes + session_actor_bytes + router_storage_bytes + network_tables_bytes;
+    session_queue_bytes + session_actor_bytes + router_storage_bytes + network_tables_bytes +
+    carry_slot_bytes;
 
 // What the small heap takes from the system, its bookkeeping included.
 pub const reservation_bytes: u64 = MemoryBudget.reservationSize(limits.small_heap_bytes) catch

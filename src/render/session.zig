@@ -22,6 +22,7 @@ const occlusion = @import("../audio/occlusion.zig");
 const player_audio = @import("../audio/player.zig");
 const rail_audio = @import("../audio/rail.zig");
 const sound_registration = @import("../audio/registration.zig");
+const carry_save = @import("../save/carry.zig");
 const audio_runtime = @import("../audio/runtime.zig");
 const campaign = @import("../campaign.zig");
 const blood = @import("../enemy/blood.zig");
@@ -303,13 +304,16 @@ pub const Session = struct {
     };
 
     pub const CampaignState = struct {
-        arena: std.heap.ArenaAllocator,
-        inventory: inventory_module.Inventory,
+        /// The carried inventory, in the game's carry slot.
+        carried: *const carry_save.Slot,
+        /// Without a sound device: the sounds every level so far registered,
+        /// waiting for one.
+        arena: ?std.heap.ArenaAllocator = null,
         pending_sound_ledgers: []sound_registration.Ledger = &.{},
         retained_audio: ?*audio_runtime.Runtime = null,
 
         pub fn deinit(self: *CampaignState) void {
-            self.arena.deinit();
+            if (self.arena) |*arena| arena.deinit();
         }
     };
 
@@ -395,40 +399,36 @@ pub const Session = struct {
         return openWithState(block, scratch, data_path, system, startup, 0, .{});
     }
 
-    pub fn campaignState(self: *Session, allocator: std.mem.Allocator) !CampaignState {
-        var result = CampaignState{
-            .arena = std.heap.ArenaAllocator.init(allocator),
-            .inventory = undefined,
+    /// Writes what the player carries into the next level into `slot`.
+    /// `ledger_memory` is only needed without a sound device, for the
+    /// sounds every level so far registered.
+    pub fn campaignState(
+        self: *Session,
+        slot: *carry_save.Slot,
+        ledger_memory: ?std.mem.Allocator,
+    ) !CampaignState {
+        try self.closeSounds();
+        try carry_save.write(slot, self);
+
+        var result: CampaignState = .{
+            .carried = slot,
+            .retained_audio = self.sound_ledger.audio,
         };
 
-        errdefer result.arena.deinit();
+        if (self.sound_ledger.audio != null) return result;
 
-        try self.closeSounds();
+        result.arena = .init(ledger_memory orelse return error.CarryNeedsLedgerMemory);
+        errdefer result.arena.?.deinit();
 
-        result.inventory = try self.inventory.clone(result.arena.allocator());
-        result.retained_audio = self.sound_ledger.audio;
+        const a = result.arena.?.allocator();
+        result.pending_sound_ledgers = try a.alloc(
+            sound_registration.Ledger,
+            self.inherited_sound_ledgers.len + 1,
+        );
 
-        if (self.sound_ledger.audio == null) {
-            const a = result.arena.allocator();
-            result.pending_sound_ledgers = try a.alloc(
-                sound_registration.Ledger,
-                self.inherited_sound_ledgers.len + 1,
-            );
+        for (self.inherited_sound_ledgers, result.pending_sound_ledgers[0..self.inherited_sound_ledgers.len]) |*inherited, *pending| pending.* = try inherited.clone(a);
 
-            for (self.inherited_sound_ledgers, result.pending_sound_ledgers[0..self.inherited_sound_ledgers.len]) |*inherited, *pending| pending.* = try inherited.clone(a);
-
-            result.pending_sound_ledgers[self.inherited_sound_ledgers.len] = try self.sound_ledger.clone(a);
-        }
-
-        result.inventory.player_flags.lamp_on = false;
-        result.inventory.sheriff_active = false;
-        result.inventory.sheriff_visible = false;
-        result.inventory.sheriff_due = null;
-        result.inventory.sheriff_task_linked = false;
-        result.inventory.cloak_active = false;
-        result.inventory.cloak_visible = false;
-        result.inventory.cloak_due = null;
-        result.inventory.cloak_task_linked = false;
+        result.pending_sound_ledgers[self.inherited_sound_ledgers.len] = try self.sound_ledger.clone(a);
 
         return result;
     }
@@ -507,10 +507,11 @@ pub const Session = struct {
 
         const block = self.arena.block;
         const scratch = self.scratch;
-        // The carry state waits in scratch until the new level has read it.
-        const carry_memory = scratch.take();
-        defer scratch.give();
-        var carry = try self.campaignState(carry_memory);
+        // Without a sound device, the sounds registered so far wait in
+        // scratch until the new level has read them.
+        const ledger_memory = if (self.sound_ledger.audio == null) scratch.take() else null;
+        defer if (ledger_memory != null) scratch.give();
+        var carry = try self.campaignState(try startup.carrySlot(), ledger_memory);
         defer carry.deinit();
 
         // The old level lets go of its resources before the new one loads.
@@ -3053,9 +3054,10 @@ pub const Session = struct {
         self.pending_player_death = null;
         self.inventory = if (restoring) .{
             .clock = now,
-        } else if (carry) |previous| try previous.inventory.clone(
-            a,
-        ) else try inventory_module.Inventory.initAt(
+        } else if (carry) |previous| try carry_save.read(previous.carried, a, now, .{
+            .audio = previous.retained_audio,
+            .ledgers = self.inherited_sound_ledgers,
+        }) else try inventory_module.Inventory.initAt(
             a,
             &.{ self.object_archive, self.weapon_archive, system },
             &definition,
@@ -4663,7 +4665,7 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
         const health_id = audio.lookup("COOL.wav") orelse return error.MissingCarriedHealthSound;
         const pistol_id = audio.lookup("PRELOAD.wav") orelse return error.MissingCarriedPistolSound;
         const rifle_id = audio.lookup("RRELOAD.wav") orelse return error.MissingCarriedRifleSound;
-        const state = try old.campaignState(a);
+        const state = try old.campaignState(try startup.carrySlot(), a);
 
         try std.testing.expectEqual(audio, state.retained_audio.?);
         try std.testing.expectEqual(@as(usize, 0), state.pending_sound_ledgers.len);

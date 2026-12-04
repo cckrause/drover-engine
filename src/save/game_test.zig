@@ -398,7 +398,7 @@ test "campaign opens all nine levels across both discs" {
             if (carry) |*state| state.deinit();
 
             carry = null;
-            carry = try session.campaignState(a);
+            carry = try session.campaignState(try startup.carrySlot(), a);
             count += 1;
 
             try startup.finishLevel();

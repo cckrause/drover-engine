@@ -552,15 +552,10 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 loaded.campaign_completion_requested = false;
 
                 const startup = &shell.startup.?;
-                // The carry state waits in scratch, under the story movies,
-                // until the next level has read it. Scratch sits on top of
-                // the game's memory, so it is given back before the game
-                // can end.
-                const carry_memory = scratch.take();
-                var carry_held = true;
-                defer if (carry_held) scratch.give();
-                var carry = try loaded.campaignState(carry_memory);
-                defer if (carry_held) carry.deinit();
+                // The carried inventory waits in the game's carry slot
+                // while the story movies play.
+                var carry = try loaded.campaignState(try startup.carrySlot(), null);
+                defer carry.deinit();
 
                 persistent_state = loaded.persistentState();
                 engine_clock_offset = player_input.last_sample -% loaded.animation_time;
@@ -590,11 +585,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 if (story_result == .quit or story_result == .frame_limit) break :main_loop;
 
                 if (startup.currentEvent() == null) {
-                    carry.deinit();
-                    scratch.give();
-
-                    carry_held = false;
-
                     const mouse = mission_menu.mouseState();
                     try shell.endGame(
                         archive,
