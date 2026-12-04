@@ -13,12 +13,27 @@ pub const Writer = struct {
     compressed: bool = false,
     block: [1024]u8 = undefined,
     used: usize = 0,
+    fixed_buffer: bool = false,
+
+    /// Writes into `buffer` without ever allocating; running out of room
+    /// is `error.WriterFull`. The written bytes are `bytes.items`, and
+    /// there is nothing to deinit.
+    pub fn fixed(buffer: []u8) Writer {
+        return .{ .allocator = .failing, .bytes = .initBuffer(buffer), .fixed_buffer = true };
+    }
 
     pub fn deinit(self: *Writer) void {
         self.bytes.deinit(self.allocator);
     }
 
     pub fn write(self: *Writer, source: []const u8) !void {
+        if (self.fixed_buffer) {
+            std.debug.assert(!self.compressed);
+            if (source.len > self.bytes.unusedCapacitySlice().len) return error.WriterFull;
+
+            return self.bytes.appendSliceAssumeCapacity(source);
+        }
+
         if (!self.compressed) return self.bytes.appendSlice(self.allocator, source);
 
         var remaining = source;

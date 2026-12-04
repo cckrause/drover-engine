@@ -326,7 +326,9 @@ pub const State = struct {
     }
 };
 
-pub fn captureInventory(owned: inventory_module.OwnedItem, audio: anytype) !Inventory {
+/// `sounds` gives each sound's record: `sound.registrations` for a saved
+/// game.
+pub fn captureInventory(owned: inventory_module.OwnedItem, sounds: anytype) !Inventory {
     const definition = owned.definition;
     if (definition.native_name.len == 0) return error.MissingSavedInventoryBinding;
 
@@ -344,13 +346,13 @@ pub fn captureInventory(owned: inventory_module.OwnedItem, audio: anytype) !Inve
             .playback = playback,
             .native = definition.native_name,
         } else null,
-        .success_sound = try sound.capture(audio, definition.use_success_sound),
-        .failure_sound = try sound.capture(audio, definition.use_failure_sound),
+        .success_sound = try sounds.capture(definition.use_success_sound),
+        .failure_sound = try sounds.capture(definition.use_failure_sound),
         .flags = definition.flags,
         .count = owned.count,
         .maximum = definition.max_count,
         .use_id = definition.use_id,
-        .health_sound = try sound.capture(audio, definition.health_sound),
+        .health_sound = try sounds.capture(definition.health_sound),
     };
 
     if (definition.weapon) |config| {
@@ -374,8 +376,8 @@ pub fn captureInventory(owned: inventory_module.OwnedItem, audio: anytype) !Inve
             .fire_sound = undefined,
             .empty_sound = undefined,
             .action_sound = undefined,
-            .reload_sound = try sound.capture(audio, config.reload_sound),
-            .extra_sound = try sound.capture(audio, config.extra_sound),
+            .reload_sound = try sounds.capture(config.reload_sound),
+            .extra_sound = try sounds.capture(config.extra_sound),
             .modes = config.modes,
             .flash = config.flash,
             .kick = config.kick,
@@ -389,9 +391,9 @@ pub fn captureInventory(owned: inventory_module.OwnedItem, audio: anytype) !Inve
         };
 
         for (0..3) |i| {
-            weapon.fire_sound[i] = try sound.capture(audio, config.fire_sound[i]);
-            weapon.empty_sound[i] = try sound.capture(audio, config.empty_sound[i]);
-            weapon.action_sound[i] = try sound.capture(audio, config.action_sound[i]);
+            weapon.fire_sound[i] = try sounds.capture(config.fire_sound[i]);
+            weapon.empty_sound[i] = try sounds.capture(config.empty_sound[i]);
+            weapon.action_sound[i] = try sounds.capture(config.action_sound[i]);
         }
 
         result.weapon = weapon;
@@ -400,7 +402,8 @@ pub fn captureInventory(owned: inventory_module.OwnedItem, audio: anytype) !Inve
     return result;
 }
 
-pub fn restoreInventory(value: Inventory, audio: anytype) !inventory_module.OwnedItem {
+/// `sounds` turns each record back into the name the item plays it by.
+pub fn restoreInventory(value: Inventory, sounds: anytype) !inventory_module.OwnedItem {
     const function = try cmm.inventoryFunction(value.native);
     try validateSize(value.allocation_size, function);
 
@@ -416,9 +419,9 @@ pub fn restoreInventory(value: Inventory, audio: anytype) !inventory_module.Owne
         .no_drop = value.no_drop,
         .flags = value.flags,
         .use_id = value.use_id,
-        .use_success_sound = try sound.restore(audio, value.success_sound),
-        .use_failure_sound = try sound.restore(audio, value.failure_sound),
-        .health_sound = try sound.restore(audio, value.health_sound),
+        .use_success_sound = try sounds.restore(value.success_sound),
+        .use_failure_sound = try sounds.restore(value.failure_sound),
+        .health_sound = try sounds.restore(value.health_sound),
         .sound_names_resolved = true,
         .ground_item = value.ground_item,
         .costume = value.wax_resource,
@@ -471,14 +474,14 @@ pub fn restoreInventory(value: Inventory, audio: anytype) !inventory_module.Owne
             .multiples = weapon.multiples,
             .auto_reload = weapon.auto_reload,
             .projectile = if (weapon.projectile.len != 0) weapon.projectile else null,
-            .reload_sound = try sound.restore(audio, weapon.reload_sound),
-            .extra_sound = try sound.restore(audio, weapon.extra_sound),
+            .reload_sound = try sounds.restore(weapon.reload_sound),
+            .extra_sound = try sounds.restore(weapon.extra_sound),
         };
 
         for (0..3) |i| {
-            config.fire_sound[i] = try sound.restore(audio, weapon.fire_sound[i]);
-            config.empty_sound[i] = try sound.restore(audio, weapon.empty_sound[i]);
-            config.action_sound[i] = try sound.restore(audio, weapon.action_sound[i]);
+            config.fire_sound[i] = try sounds.restore(weapon.fire_sound[i]);
+            config.empty_sound[i] = try sounds.restore(weapon.empty_sound[i]);
+            config.action_sound[i] = try sounds.restore(weapon.action_sound[i]);
         }
 
         definition.weapon = config;
@@ -493,7 +496,7 @@ pub fn restoreInventory(value: Inventory, audio: anytype) !inventory_module.Owne
     };
 }
 
-pub fn capture(session: anytype, audio: anytype) !State {
+pub fn capture(session: anytype, sounds: anytype) !State {
     const inventory = &session.inventory;
     var result: State = .{
         .character = inventory.character,
@@ -524,7 +527,7 @@ pub fn capture(session: anytype, audio: anytype) !State {
     };
 
     for (inventory.slots[1..], 0..) |owned, index| {
-        if (owned) |item| result.inventory[index] = try captureInventory(item, audio);
+        if (owned) |item| result.inventory[index] = try captureInventory(item, sounds);
     }
 
     return result;
@@ -596,7 +599,10 @@ pub fn apply(session: anytype, audio: anytype, value: State) !void {
     inventory.browsing = value.browsing;
     inventory.player_name = value.name_138;
 
-    for (value.inventory, 1..) |item, index| inventory.slots[index] = if (item) |owned| try restoreInventory(owned, audio) else null;
+    for (value.inventory, 1..) |item, index| inventory.slots[index] = if (item) |owned| try restoreInventory(
+        owned,
+        sound.registrations(audio),
+    ) else null;
 
     if (flags.lamp_on) {
         inventory.player_flags.lamp_on = false;

@@ -296,7 +296,7 @@ test "memory budget: leaving a level for a story movie and coming back keeps the
             for (0..120) |_| try session.advance(&.{}, 16);
 
             if (carry) |*state| state.deinit();
-            carry = try session.campaignState(a);
+            carry = try session.campaignState(try startup.carrySlot(), a);
         }
 
         _ = try @import("../video/frames.zig").renderFrames(&scratch, std.testing.io, movie_path, 60, pixels);

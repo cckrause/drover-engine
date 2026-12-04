@@ -51,6 +51,29 @@ pub fn read(reader: *stream.Reader, a: std.mem.Allocator) !?Record {
     };
 }
 
+/// A saved game's sounds: taken from the audio runtime's registrations
+/// when writing, and registered with it again when reading.
+pub fn Registrations(comptime Audio: type) type {
+    return struct {
+        audio: Audio,
+
+        pub fn capture(self: @This(), name: ?[]const u8) !?Record {
+            return captureFrom(self.audio, name);
+        }
+
+        pub fn restore(self: @This(), record: ?Record) !?[]const u8 {
+            return restoreInto(self.audio, record);
+        }
+    };
+}
+
+pub fn registrations(audio: anytype) Registrations(@TypeOf(audio)) {
+    return .{ .audio = audio };
+}
+
+const captureFrom = capture;
+const restoreInto = restore;
+
 pub fn capture(audio: anytype, name: ?[]const u8) !?Record {
     const requested = name orelse return null;
 
@@ -112,7 +135,7 @@ pub fn restore(audio: anytype, record: ?Record) !?[]const u8 {
     return audio.registrations.items[registration].name;
 }
 
-fn matches(registered: []const u8, requested: []const u8) bool {
+pub fn matches(registered: []const u8, requested: []const u8) bool {
     if (std.ascii.eqlIgnoreCase(registered, requested)) return true;
 
     return std.fs.path.extension(requested).len == 0 and registered.len == requested.len + 4 and

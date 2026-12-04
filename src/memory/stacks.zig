@@ -31,8 +31,9 @@ pub const sizes: Sizes = .{
     // Sound tables, archive directories and records, and the screen.
     .run = layout.resource_handles_bytes + layout.resource_store_bytes +
         layout.sound_state_bytes + layout.framebuffer_bytes,
-    // A network game: the router and its object number tables.
-    .game = layout.router_storage_bytes + layout.network_tables_bytes,
+    // The router, and a network game's object number tables or a
+    // campaign's carry slot. Both are counted, though a game has only one.
+    .game = layout.router_storage_bytes + layout.network_tables_bytes + layout.carry_slot_bytes,
     .scratch_saving = layout.scratch_bytes,
     .scratch_movie = layout.movie_workspace_bytes + layout.movie_decoder_bytes,
     // One level and its frame drawing, and the resource store's limit: run

@@ -24,6 +24,7 @@ test {
     _ = @import("audio/registration.zig");
     _ = @import("audio/level_ownership.zig");
     _ = @import("save/sound.zig");
+    _ = @import("save/carry.zig");
     _ = @import("assets/atx.zig");
     _ = @import("assets/level_text.zig");
     _ = @import("script/actor_nudge_test.zig");

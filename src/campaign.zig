@@ -19,6 +19,7 @@ const network_layer = @import("network/network.zig");
 const network_router = @import("network/router.zig");
 const network_server = @import("network/server.zig");
 const loading_display = @import("ui/loading_display.zig");
+const carry_save = @import("save/carry.zig");
 pub const KeyQueue = @import("ui/dialog.zig").KeyQueue;
 pub const CompletionGate = @import("network/server.zig").CompletionGate;
 
@@ -170,6 +171,9 @@ pub const Startup = struct {
     architecture_skip: u32 = 0,
     architecture: network_dead_reckoning.ArchitectureQueue = .{},
     architecture_due: u32 = 0,
+    /// What the player carries from one level into the next. Only
+    /// campaigns have one; it is made when the game opens.
+    carried: ?*carry_save.Slot = null,
 
     pub const NetworkLevel = struct {
         context: *anyopaque,
@@ -261,6 +265,11 @@ pub const Startup = struct {
         errdefer router.deinit();
         var database = try network_database.Database.init(allocator, .single);
         errdefer database.deinit();
+        const carried = try allocator.create(carry_save.Slot);
+        errdefer allocator.destroy(carried);
+
+        carried.* = .{};
+
         var self: Startup = .{
             .request = try StartRequest.init(filename[0..dot]),
             .difficulty = difficulty,
@@ -268,6 +277,7 @@ pub const Startup = struct {
             .first_event = undefined,
             .router = router,
             .database = database,
+            .carried = carried,
         };
 
         try self.database.reset(&self.router);
@@ -841,6 +851,11 @@ pub const Startup = struct {
         errdefer router.deinit();
         var database = try network_database.Database.init(allocator, .single);
         errdefer database.deinit();
+        const carried = try allocator.create(carry_save.Slot);
+        errdefer allocator.destroy(carried);
+
+        carried.* = .{};
+
         var self: Startup = .{
             .request = request,
             .difficulty = difficulty,
@@ -851,6 +866,7 @@ pub const Startup = struct {
             .story_index = index,
             .router = router,
             .database = database,
+            .carried = carried,
         };
 
         try self.database.reset(&self.router);
@@ -869,6 +885,12 @@ pub const Startup = struct {
 
         self.router.deinit();
         self.database.deinit();
+
+        if (self.carried) |slot| allocator.destroy(slot);
+    }
+
+    pub fn carrySlot(self: *Startup) !*carry_save.Slot {
+        return self.carried orelse error.NoCarryOutsideCampaign;
     }
 
     pub fn currentEvent(self: *const Startup) ?rcp.Entry {
