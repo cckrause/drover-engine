@@ -18,6 +18,7 @@ const inventory = @import("../player/inventory.zig");
 const object_state = @import("../render/object_state.zig");
 const Archive = @import("../platform/ResourceStore.zig").Archive;
 const fixtures = @import("../testing/fixtures.zig");
+const item_files = @import("../render/item_files.zig");
 
 const fx_sounds = [_]struct { name: []const u8, priority: u8 }{
     .{ .name = "bubbles1.wav", .priority = 1 }, .{ .name = "bubbles2.wav", .priority = 1 },
@@ -474,11 +475,8 @@ pub fn initial(session: anytype, cid: *const Item, now: u32, retained_audio: ?*R
 
     const level_name = try std.fmt.allocPrint(a, "{s}.ITM", .{session.level_name});
 
-    if (try find(&archives, level_name)) |bytes| {
-        var level_item = try Item.parse(a, bytes);
-        defer level_item.deinit();
-
-        try defaultPickup(ledger, a, &level_item, now);
+    if (try find(&archives, level_name)) |level_item| {
+        try defaultPickup(ledger, a, level_item, now);
 
         if (try level_item.stringValue(
             "SND_REDWON",
@@ -500,8 +498,8 @@ pub fn initial(session: anytype, cid: *const Item, now: u32, retained_audio: ?*R
             now,
         ) else try ledger.append(a, "hornblo1.wav", 107, now, .{});
 
-        try field(ledger, a, &level_item, "SND_DOCWON", 107, now);
-        try field(ledger, a, &level_item, "SND_TAGTRANS", 107, now);
+        try field(ledger, a, level_item, "SND_DOCWON", 107, now);
+        try field(ledger, a, level_item, "SND_TAGTRANS", 107, now);
     } else {
         try ledger.append(a, "hornblo4.wav", 107, now, .{});
         try ledger.append(a, "hornblo1.wav", 107, now, .{});
@@ -521,8 +519,7 @@ pub fn initial(session: anytype, cid: *const Item, now: u32, retained_audio: ?*R
         }
 
         const name = try std.fmt.allocPrint(a, "{s}.ITM", .{std.fs.path.stem(object.name)});
-        var definition = try Item.parse(a, try find(&archives, name) orelse continue);
-        defer definition.deinit();
+        const definition = try find(&archives, name) orelse continue;
 
         if (std.mem.eql(
             u8,
@@ -533,7 +530,7 @@ pub fn initial(session: anytype, cid: *const Item, now: u32, retained_audio: ?*R
             sanchez_created = true;
         }
 
-        try actor(ledger, a, &archives, &definition, session.difficulty, now);
+        try actor(ledger, a, &archives, definition, session.difficulty, now);
     }
 
     const inf_name = try std.fmt.allocPrint(a, "{s}.INF", .{session.level_name});
@@ -718,24 +715,14 @@ pub fn actor(
         ) orelse return error.MissingProjectileConfiguration;
 
         const path = try std.fmt.allocPrint(a, "{s}.ITM", .{std.fs.path.stem(name)});
-        var projectile = try Item.parse(
-            a,
-            try find(archives, path) orelse return error.MissingProjectileConfiguration,
-        );
+        const projectile = try find(archives, path) orelse return error.MissingProjectileConfiguration;
 
-        defer projectile.deinit();
-
-        try projectileTemplate(ledger, a, &projectile, name, now);
+        try projectileTemplate(ledger, a, projectile, name, now);
 
         if (try projectile.stringValue("DEAD_ITEM")) |dead_name| {
-            var dead = try Item.parse(
-                a,
-                try find(archives, dead_name) orelse return error.MissingInventoryItem,
-            );
+            const dead = try find(archives, dead_name) orelse return error.MissingInventoryItem;
 
-            defer dead.deinit();
-
-            try field(ledger, a, &dead, "PICKUP_SOUND", 64, now);
+            try field(ledger, a, dead, "PICKUP_SOUND", 64, now);
         }
 
         return;
@@ -911,10 +898,8 @@ fn taunts(
 ) !void {
     if (depth >= 32) return error.InvalidEnemyInheritance;
 
-    if (try item.stringValue("INHERIT")) |name| if (try find(archives, name)) |bytes| {
-        var parent = try Item.parse(a, bytes);
-        defer parent.deinit();
-        try taunts(ledger, a, archives, &parent, now, depth + 1);
+    if (try item.stringValue("INHERIT")) |name| if (try find(archives, name)) |parent| {
+        try taunts(ledger, a, archives, parent, now, depth + 1);
     };
 
     for ([_][]const u8{
@@ -945,13 +930,8 @@ fn defaultPickup(ledger: *Ledger, a: std.mem.Allocator, item: *const Item, now: 
     }
 }
 
-fn find(archives: []const Archive, name: []const u8) !?[]const u8 {
-    for (archives) |archive| return archive.keepForLevel(name, 0) catch |err| switch (err) {
-        error.ResourceNotFound => continue,
-        else => return err,
-    };
-
-    return null;
+fn find(archives: []const Archive, name: []const u8) !?*const Item {
+    return item_files.find(archives, name, 0);
 }
 
 test "default pickup replacement survives headless replay and runs startup once" {
@@ -1099,9 +1079,8 @@ test "constructor sound registrations preserve order priority and names" {
             try ownedItem(&ledger, a, try inventory.Definition.load(a, &archives, case.name), 1000);
         } else {
             const path = try std.fmt.allocPrint(a, "{s}.ITM", .{case.name});
-            var definition = try Item.parse(a, (try find(&archives, path)).?);
-            defer definition.deinit();
-            try actor(&ledger, a, &archives, &definition, .good, 1000);
+            const definition = (try find(&archives, path)).?;
+            try actor(&ledger, a, &archives, definition, .good, 1000);
         }
 
         var unique: std.ArrayList(Registration) = .empty;
@@ -1203,12 +1182,11 @@ test "enemy template sound ownership is cached across repeated constructors" {
 
     for (corpus.enemies) |case| {
         errdefer std.debug.print("reference cached sound template {s}\n", .{case.name});
-        var definition = try Item.parse(
-            a,
-            (try find(&archives, try std.fmt.allocPrint(a, "{s}.ITM", .{case.name}))).?,
-        );
+        const definition = (try find(
+            &archives,
+            try std.fmt.allocPrint(a, "{s}.ITM", .{case.name}),
+        )).?;
 
-        defer definition.deinit();
         var ledger: Ledger = .{};
 
         for (case.stage_counts, 0..) |count, stage| {
@@ -1216,7 +1194,7 @@ test "enemy template sound ownership is cached across repeated constructors" {
                 &ledger,
                 a,
                 &archives,
-                &definition,
+                definition,
                 .good,
                 1000 + @as(u32, @intCast(stage)),
             );

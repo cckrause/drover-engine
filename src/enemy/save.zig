@@ -5,6 +5,7 @@
 //! database, and keeps their ids.
 
 const std = @import("std");
+const item_files = @import("../render/item_files.zig");
 const bits = @import("../util/bits.zig");
 const Difficulty = @import("../difficulty.zig").Difficulty;
 
@@ -568,12 +569,11 @@ fn readFrame(
     var buffer: [255]u8 = undefined;
     const name = try r.string(&buffer);
     const filename = try std.fmt.allocPrint(a, "{s}.ITM", .{name});
-    var definition = try Item.parse(a, try itemBytes(archives, filename));
-    defer definition.deinit();
+    const definition = try item_files.get(archives, filename, 0);
     var target = try Target.load(
         a,
         archives,
-        &definition,
+        definition,
         difficulty,
     ) orelse return error.InvalidSavedEnemyTemplate;
 
@@ -581,7 +581,7 @@ fn readFrame(
         ledger,
         a,
         archives,
-        &definition,
+        definition,
         refs.now,
     );
 
@@ -662,15 +662,6 @@ fn readFrame(
     target.ai = ai;
 
     return .{ .owner_id = owner, .target = target };
-}
-
-fn itemBytes(archives: []const Archive, filename: []const u8) ![]const u8 {
-    for (archives) |archive| return archive.keepForLevel(filename, 0) catch |err| switch (err) {
-        error.ResourceNotFound => continue,
-        else => return err,
-    };
-
-    return error.ResourceNotFound;
 }
 
 fn optional(w: *stream.Writer, value: ?u32) !void {

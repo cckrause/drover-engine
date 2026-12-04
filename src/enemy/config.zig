@@ -10,6 +10,7 @@ const Item = @import("../assets/item.zig").Item;
 const lab = @import("../assets/lab.zig");
 const WeaponMode = @import("../player/weapon_config.zig").Mode;
 const Archive = @import("../platform/ResourceStore.zig").Archive;
+const item_files = @import("../render/item_files.zig");
 
 pub const Config = struct {
     los_timer_time: u32 = 250,
@@ -129,7 +130,7 @@ pub const Config = struct {
         }
 
         try self.fields(a, archives, item, 0);
-        self.weapon_mode = try loadWeapon(a, archives, self.weapon);
+        self.weapon_mode = try loadWeapon(archives, self.weapon);
         self.scaleDifficulty(difficulty);
 
         return self;
@@ -145,10 +146,8 @@ pub const Config = struct {
         if (depth >= 32) return error.InvalidEnemyInheritance;
 
         if (try item.stringValue("INHERIT")) |name| {
-            if (try find(archives, name)) |bytes| {
-                var parent = try Item.parse(a, bytes);
-                defer parent.deinit();
-                try self.fields(a, archives, &parent, depth + 1);
+            if (try item_files.find(archives, name, 0)) |parent| {
+                try self.fields(a, archives, parent, depth + 1);
             }
         }
 
@@ -354,13 +353,12 @@ pub const Config = struct {
 };
 
 pub fn loadWeapon(
-    a: std.mem.Allocator,
     archives: []const Archive,
     selected: Config.Weapon,
 ) !WeaponMode {
     var result: WeaponMode = .{};
 
-    if (try find(archives, "ipistol.itm")) |bytes| result = try weaponFields(a, bytes);
+    if (try item_files.find(archives, "ipistol.itm", 0)) |item| result = try weaponFields(item);
 
     const override: ?[]const u8 = switch (selected) {
         .pistol => null,
@@ -379,15 +377,13 @@ pub fn loadWeapon(
     };
 
     if (override) |name| {
-        if (try find(archives, name)) |bytes| result = try weaponFields(a, bytes);
+        if (try item_files.find(archives, name, 0)) |item| result = try weaponFields(item);
     }
 
     return result;
 }
 
-fn weaponFields(a: std.mem.Allocator, bytes: []const u8) !WeaponMode {
-    var item = try Item.parse(a, bytes);
-    defer item.deinit();
+fn weaponFields(item: *const Item) !WeaponMode {
     var result: WeaponMode = .{};
 
     inline for (.{
@@ -406,15 +402,6 @@ fn weaponFields(a: std.mem.Allocator, bytes: []const u8) !WeaponMode {
     }
 
     return result;
-}
-
-fn find(archives: []const Archive, name: []const u8) !?[]const u8 {
-    for (archives) |archive| return archive.keepForLevel(name, 0) catch |err| switch (err) {
-        error.ResourceNotFound => continue,
-        else => return err,
-    };
-
-    return null;
 }
 
 fn truncI32(value: f64) !i32 {

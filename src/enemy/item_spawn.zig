@@ -7,9 +7,11 @@
 const std = @import("std");
 
 const lab = @import("../assets/lab.zig");
-const Archive = @import("../platform/ResourceStore.zig").Archive;
+const ResourceStore = @import("../platform/ResourceStore.zig");
+const Archive = ResourceStore.Archive;
 const level_flags = @import("../assets/level.zig");
 const Item = @import("../assets/item.zig").Item;
+const item_files = @import("../render/item_files.zig");
 const Object = @import("../assets/level.zig").Object;
 const Actor = @import("../render/objects.zig").Actor;
 const Model = @import("../assets/model.zig").Model;
@@ -35,20 +37,29 @@ pub fn spawnNumbered(
     return spawnWith(session, name, place, number);
 }
 
-pub fn resource(session: anytype, name: []const u8) ![]const u8 {
+/// Borrows `name` from the spawn archives until it is parsed.
+fn borrow(session: anytype, name: []const u8) !ResourceStore.Borrowed {
     for ([_]Archive{
         session.object_archive,
         session.weapon_archive,
         session.texture_archive,
         session.system_archive,
     }) |archive| {
-        return archive.keepForLevel(name, 0) catch |err| switch (err) {
-            error.ResourceNotFound => continue,
-            else => return err,
-        };
+        if (try archive.contains(name, 0)) return archive.borrow(name, 0);
     }
 
     return error.ResourceNotFound;
+}
+
+/// The item file `name` from the spawn archives, parsed once
+/// per level.
+pub fn itemFile(session: anytype, name: []const u8) !?*const Item {
+    return item_files.find(&.{
+        session.object_archive,
+        session.weapon_archive,
+        session.texture_archive,
+        session.system_archive,
+    }, name, 0);
 }
 
 pub fn model(session: anytype, name: []const u8) !*Model {
@@ -59,9 +70,12 @@ pub fn model(session: anytype, name: []const u8) !*Model {
 
     const value = try a.create(Model);
 
+    const raw = try borrow(session, name);
+    defer raw.release();
+
     value.* = try Model.parse(
         a,
-        try resource(session, name),
+        raw.bytes,
         &.{ session.object_archive, session.texture_archive, session.system_archive },
     );
 
@@ -95,14 +109,7 @@ fn spawnWith(session: anytype, name: []const u8, place: lifecycle.Placement, giv
     const basename = std.fs.path.stem(std.fs.path.basename(name));
     var path_buffer: lab.NameBuffer = undefined;
     const path = try lab.printName(&path_buffer, "{s}.ITM", .{basename});
-    const bytes = resource(session, path) catch |err| switch (err) {
-        error.ResourceNotFound => null,
-        else => return err,
-    };
-
-    var definition = if (bytes) |data| try Item.parse(a, data) else null;
-    defer if (definition) |*value| value.deinit();
-    const item = if (definition) |*value| value else null;
+    const item = try itemFile(session, path);
     const object = descriptor(session, basename, place, .{});
 
     if (given != null) {

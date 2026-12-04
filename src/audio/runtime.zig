@@ -1378,7 +1378,7 @@ test "retired sound entries are handed out again once nothing plays them" {
     var level_memory = std.heap.ArenaAllocator.init(a);
     defer level_memory.deinit();
 
-    try system.store.beginLevel(level_memory.allocator());
+    try system.store.beginLevel(.{ .entries = level_memory.allocator(), .items = level_memory.allocator() });
     defer system.store.endLevel();
 
     const rifle = try runtime.declare("RIFLOUT.WAV", asset.resource_type, 64, 0);
