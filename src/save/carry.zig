@@ -45,10 +45,14 @@ const weapon_bytes = text(63) + text(31) + text(63) + text(31) + 1 + 4 + 4 + 2 +
 const item_bytes = 4 + 4 + text(31) + text(31) + text(31) + 1 + 1 + text(255) +
     costume_bytes + 2 * sound_bytes + 4 * 4 + @max(sound_bytes, weapon_bytes);
 
-const player_bytes = 1 + text(31) + 4 + 4 + 4 + 2 * 2 + 3 * 4 + 4 + 2 + 4 + 4 + 4 + 4 + 1 +
-    25 * (1 + item_bytes) + text(31);
+// The player record's numbers, without its two texts and its slots.
+const player_numbers_bytes = 1 + 4 + 4 + 4 + 2 * 2 + 3 * 4 + 4 + 2 + 4 + 4 + 4 + 4 + 1;
+const player_bytes = player_numbers_bytes + text(31) + 25 * (1 + item_bytes) + text(31);
 
 const tasks_bytes = 3 * 4 + 2 * (1 + 2 * 4) + 4 + 4;
+
+/// The shortest carry: empty texts, empty slots and no running tasks.
+const min_bytes = player_numbers_bytes + text(0) + 25 + text(0) + 3 * 4 + 1 + 1 + 4 + 4;
 
 /// Writes `session`'s inventory into `slot`. Lit lamps and running
 /// sheriff stars and cloaks stay behind; the next level reopens the
@@ -81,9 +85,14 @@ pub fn write(slot: *Slot, session: anytype) !void {
     };
 
     slot.len = writer.bytes.items.len;
+
+    std.debug.assert(slot.len >= min_bytes and slot.len <= max_bytes);
 }
 
-/// Reads the inventory back from `slot`, with its strings in `a`.
+/// Reads the inventory back from `slot`, with its strings in `a`. The
+/// items' sound names are borrowed from where `sounds` found them: the
+/// audio runtime's registrations or the new level's copy of the sound
+/// lists. They stay valid while the items hold those sounds.
 pub fn read(
     slot: *const Slot,
     a: std.mem.Allocator,
@@ -91,6 +100,8 @@ pub fn read(
     sounds: Found,
 ) !inventory_module.Inventory {
     if (slot.len == 0) return error.NothingCarried;
+
+    std.debug.assert(slot.len >= min_bytes and slot.len <= max_bytes);
 
     var reader: stream.Reader = .{ .bytes = slot.bytes[0..slot.len] };
     const player = try player_save.State.read(&reader, a);
@@ -116,12 +127,16 @@ pub fn read(
         .clock = now,
     };
 
-    for (player.inventory, 1..) |item, index| inventory.slots[index] = if (item) |owned| try player_save.restoreInventory(
-        owned,
-        sounds,
-    ) else null;
+    for (player.inventory, inventory.slots[1..]) |item, *slot_item| {
+        const owned = item orelse continue;
+        slot_item.* = try player_save.restoreInventory(owned, sounds);
+    }
 
     player_module.apply(&inventory, tasks);
+
+    // The player reader refuses slot numbers past the inventory.
+    std.debug.assert(inventory.selected < inventory.slots.len);
+    std.debug.assert(inventory.selected_weapon < inventory.slots.len);
 
     return inventory;
 }
@@ -165,6 +180,8 @@ const Captured = struct {
             result.name = result.name[0..13];
             result.zero_tail = true;
         }
+
+        std.debug.assert(result.name.len < 13 or result.zero_tail);
 
         return result;
     }
@@ -236,13 +253,80 @@ fn sameSound(registered: []const u8, carried: []const u8) bool {
 
 test "the slot holds the longest carry the save reader accepts" {
     const a = std.testing.allocator;
-    const long_sound: sound.Record = .{
-        .name = "X" ** 13,
-        .registered_at = 0,
-        .zero_tail = true,
+    const player = longestPlayer();
+    var tasks: player_module.State = .{
+        .star = .{ .due = 0, .parameter = 0 },
+        .cloak = .{ .due = 0, .parameter = 0 },
     };
 
-    const weapon: player_save.Weapon = .{
+    var writer: stream.Writer = .{ .allocator = a };
+    defer writer.deinit();
+
+    try player.write(&writer);
+    try tasks.write(&writer);
+
+    // The native name has to be a real one, so it is the only text
+    // shorter than the reader allows.
+    const native_short = 31 - longest_native.len;
+
+    try std.testing.expectEqual(max_bytes, writer.bytes.items.len + 25 * native_short);
+
+    var slot: Slot = .{};
+    var fixed = stream.Writer.fixed(&slot.bytes);
+
+    try player.write(&fixed);
+
+    var short = stream.Writer.fixed(slot.bytes[0..100]);
+    try std.testing.expectError(error.WriterFull, player.write(&short));
+}
+
+const longest_native = "Weapon_PistolHandler";
+const longest_sound: sound.Record = .{ .name = "X" ** 13, .registered_at = 0, .zero_tail = true };
+
+fn longestPlayer() player_save.State {
+    return .{
+        .character = 'J',
+        .definition = "D" ** 31,
+        .word_1c = 0,
+        .health = 0,
+        .energy = 0,
+        .angles_64 = @splat(0),
+        .words_8c = @splat(0),
+        .flags = 0,
+        .short_9c = 0,
+        .booleans_a4 = @splat(false),
+        .selected = 0,
+        .selected_weapon = 0,
+        .browse_cursor = 0,
+        .browsing = false,
+        .inventory = @splat(longestItem()),
+        .name_138 = "M" ** 31,
+    };
+}
+
+fn longestItem() player_save.Inventory {
+    return .{
+        .allocation_size = 0x250,
+        .item_class = 0,
+        .name = "I" ** 31,
+        .ground_item = "G" ** 31,
+        .native = longest_native,
+        .no_show = false,
+        .no_drop = false,
+        .wax_resource = "W" ** 255,
+        .instance = .{ .resource = "R" ** 255, .playback = .{}, .native = "B" ** 32 },
+        .success_sound = longest_sound,
+        .failure_sound = longest_sound,
+        .flags = 0,
+        .count = 0,
+        .maximum = 0,
+        .use_id = 0,
+        .weapon = longestWeapon(),
+    };
+}
+
+fn longestWeapon() player_save.Weapon {
+    return .{
         .native_88 = "N" ** 63,
         .costume_name = "C" ** 31,
         .native_e8 = "E" ** 63,
@@ -258,11 +342,11 @@ test "the slot holds the longest carry the save reader accepts" {
         .scope_rest = 0,
         .scope_fire = @splat(0),
         .scope_empty = @splat(0),
-        .fire_sound = @splat(long_sound),
-        .empty_sound = @splat(long_sound),
-        .action_sound = @splat(long_sound),
-        .reload_sound = long_sound,
-        .extra_sound = long_sound,
+        .fire_sound = @splat(longest_sound),
+        .empty_sound = @splat(longest_sound),
+        .action_sound = @splat(longest_sound),
+        .reload_sound = longest_sound,
+        .extra_sound = longest_sound,
         .modes = @splat(.{}),
         .flash = 0,
         .kick = 0,
@@ -274,66 +358,4 @@ test "the slot holds the longest carry the save reader accepts" {
         .projectile = "P" ** 31,
         .ammo = "A" ** 31,
     };
-
-    // The native name has to be a real one, so it is the only text
-    // shorter than the reader allows.
-    const native = "Weapon_PistolHandler";
-    const item: player_save.Inventory = .{
-        .allocation_size = 0x250,
-        .item_class = 0,
-        .name = "I" ** 31,
-        .ground_item = "G" ** 31,
-        .native = native,
-        .no_show = false,
-        .no_drop = false,
-        .wax_resource = "W" ** 255,
-        .instance = .{ .resource = "R" ** 255, .playback = .{}, .native = "B" ** 32 },
-        .success_sound = long_sound,
-        .failure_sound = long_sound,
-        .flags = 0,
-        .count = 0,
-        .maximum = 0,
-        .use_id = 0,
-        .weapon = weapon,
-    };
-
-    const player: player_save.State = .{
-        .character = 'J',
-        .definition = "D" ** 31,
-        .word_1c = 0,
-        .health = 0,
-        .energy = 0,
-        .angles_64 = @splat(0),
-        .words_8c = @splat(0),
-        .flags = 0,
-        .short_9c = 0,
-        .booleans_a4 = @splat(false),
-        .selected = 0,
-        .selected_weapon = 0,
-        .browse_cursor = 0,
-        .browsing = false,
-        .inventory = @splat(item),
-        .name_138 = "M" ** 31,
-    };
-
-    var tasks: player_module.State = .{
-        .star = .{ .due = 0, .parameter = 0 },
-        .cloak = .{ .due = 0, .parameter = 0 },
-    };
-
-    var writer: stream.Writer = .{ .allocator = a };
-    defer writer.deinit();
-
-    try player.write(&writer);
-    try tasks.write(&writer);
-
-    try std.testing.expectEqual(max_bytes, writer.bytes.items.len + 25 * (31 - native.len));
-
-    var slot: Slot = .{};
-    var fixed = stream.Writer.fixed(&slot.bytes);
-
-    try player.write(&fixed);
-
-    var short = stream.Writer.fixed(slot.bytes[0..100]);
-    try std.testing.expectError(error.WriterFull, player.write(&short));
 }
