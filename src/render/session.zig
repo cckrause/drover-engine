@@ -2793,10 +2793,17 @@ pub const Session = struct {
         const object_path = try std.fmt.allocPrint(a, "{s}.obb", .{request.name});
         const inf_path = try std.fmt.allocPrint(a, "{s}.inf", .{request.name});
 
-        self.level = try level_module.Level.parse(
-            a,
-            try preferredGeometryResource(a, geometry, level_path, "lvt"),
-        );
+        {
+            const file = try borrowGeometryResource(a, geometry, level_path, "lvt");
+            defer file.release();
+            const work = self.scratch.borrow();
+            defer work.end();
+
+            self.level = try level_module.Level.parseKept(
+                .{ .work = work.memory(), .kept = self.arena.allocatorFor("geometry") },
+                file.bytes,
+            );
+        }
 
         try world.Workspace.checkLevel(&self.level);
 
@@ -2818,13 +2825,19 @@ pub const Session = struct {
         }
 
         const loads_objects = self.game_type != .joined;
-        self.objects = if (loads_objects)
-            try level_module.Objects.parse(
-                a,
-                try preferredGeometryResource(a, geometry, object_path, "obt"),
-            )
-        else
-            .{ .arena = std.heap.ArenaAllocator.init(a), .name = "", .entries = &.{} };
+        self.objects = .{ .name = "", .entries = &.{} };
+
+        if (loads_objects) {
+            const file = try borrowGeometryResource(a, geometry, object_path, "obt");
+            defer file.release();
+            const work = self.scratch.borrow();
+            defer work.end();
+
+            self.objects = try level_module.Objects.parseKept(
+                .{ .work = work.memory(), .kept = self.arena.allocatorFor("placed objects") },
+                file.bytes,
+            );
+        }
 
         const network = self.game_type.isNetwork();
 
@@ -3350,15 +3363,15 @@ pub const Session = struct {
         return self;
     }
 
-    fn preferredGeometryResource(
+    /// Borrows the binary level or object file, or its text form.
+    fn borrowGeometryResource(
         a: std.mem.Allocator,
         archive: Archive,
         binary: []const u8,
         text_extension: []const u8,
-    ) ![]const u8 {
-        // The level and object parsers keep names that point into these bytes.
-        return archive.keepForLevel(binary, 0) catch |err| switch (err) {
-            error.ResourceNotFound => archive.keepForLevel(
+    ) !ResourceStore.Borrowed {
+        return archive.borrow(binary, 0) catch |err| switch (err) {
+            error.ResourceNotFound => archive.borrow(
                 try std.fmt.allocPrint(a, "{s}.{s}", .{ std.fs.path.stem(binary), text_extension }),
                 0,
             ),
