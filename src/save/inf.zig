@@ -270,6 +270,10 @@ pub fn readTrigger(
     return t;
 }
 
+/// Where `readClasses` reads into: `work` while reading, and `kept` for
+/// what the runtime and animations hold afterwards, each at its exact size.
+pub const ClassMemory = struct { work: std.mem.Allocator, kept: std.mem.Allocator };
+
 pub fn readClasses(
     r: *stream.Reader,
     runtime: *inf.Runtime,
@@ -277,10 +281,13 @@ pub fn readClasses(
     level: *level_module.Level,
     scene: *scene_module.Scene,
     refs: References,
+    memory: ClassMemory,
 ) !void {
     try r.marker(0x42206244, 1, 0);
 
-    const a = runtime.arena.allocator();
+    var arena = std.heap.ArenaAllocator.init(memory.work);
+    defer arena.deinit();
+    const a = arena.allocator();
     var elevators: std.ArrayList(inf.Elevator) = .empty;
     var triggers: std.ArrayList(inf.Trigger) = .empty;
     var classes: std.ArrayList(inf.Class) = .empty;
@@ -355,11 +362,12 @@ pub fn readClasses(
         try links.append(a, link);
     }
 
-    runtime.elevators = try elevators.toOwnedSlice(a);
-    runtime.triggers = try triggers.toOwnedSlice(a);
-    runtime.classes = try classes.toOwnedSlice(a);
-    runtime.restored_links = try links.toOwnedSlice(a);
-    animations.instances = try instances.toOwnedSlice(a);
+    runtime.elevators = elevators.items;
+    runtime.triggers = triggers.items;
+    runtime.classes = classes.items;
+    runtime.restored_links = links.items;
+    try runtime.keepClasses(memory.kept);
+    animations.instances = try memory.kept.dupe(texture.Instance, instances.items);
 
     runtime.pending.clearRetainingCapacity();
     runtime.effects.clearRetainingCapacity();
@@ -958,7 +966,10 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
         const db = try w.finish();
         r = .{ .bytes = db };
 
-        try readClasses(&r, &native, &runtime, &level, &scene, .{});
+        try readClasses(&r, &native, &runtime, &level, &scene, .{}, .{
+            .work = a,
+            .kept = native.arena.?.allocator(),
+        });
         try r.end();
 
         try std.testing.expectEqual(@as(u32, 2), native.triggers[0].object_id);

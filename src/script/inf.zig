@@ -206,6 +206,38 @@ pub const Lists = struct {
     }
 };
 
+fn keepElevator(a: std.mem.Allocator, elevator: *Elevator) !void {
+    const stops = try a.dupe(Stop, elevator.stops.items);
+
+    for (stops) |*stop| {
+        stop.messages = try keptList(Message, a, stop.messages.items);
+        stop.sound = try keptName(a, stop.sound);
+    }
+
+    elevator.stops = .{ .items = stops, .capacity = stops.len };
+    elevator.slaves = try keptList(Slave, a, elevator.slaves.items);
+
+    for (&elevator.sounds) |*name| name.* = try keptName(a, name.*);
+}
+
+fn keepTrigger(a: std.mem.Allocator, trigger: *Trigger) !void {
+    trigger.clients = try keptList(Client, a, trigger.clients.items);
+    trigger.sound = try keptName(a, trigger.sound);
+    trigger.movie = try keptName(a, trigger.movie);
+    trigger.next_level = try keptName(a, trigger.next_level);
+}
+
+/// A list holding a copy of `items` in `a`, with no room to grow.
+fn keptList(comptime T: type, a: std.mem.Allocator, items: []const T) !std.ArrayList(T) {
+    const copy = try a.dupe(T, items);
+
+    return .{ .items = copy, .capacity = copy.len };
+}
+
+fn keptName(a: std.mem.Allocator, name: ?[]const u8) !?[]const u8 {
+    return if (name) |value| try a.dupe(u8, value) else null;
+}
+
 pub const TickContext = struct {
     random: *u32,
     textures: []const texture.Texture = &.{},
@@ -262,7 +294,9 @@ pub const MovieHost = struct {
 };
 
 pub const Runtime = struct {
-    arena: std.heap.ArenaAllocator,
+    /// Memory of a runtime that owns what it holds. None after `keep`, which
+    /// moved everything to memory the caller owns.
+    arena: ?std.heap.ArenaAllocator = null,
     elevators: []Elevator,
     triggers: []Trigger,
     classes: []Class,
@@ -302,7 +336,7 @@ pub const Runtime = struct {
     /// Gives a runtime built by hand its message and effect lists, from its
     /// own arena.
     pub fn reserveLists(self: *Runtime) !void {
-        const lists = try Lists.reserve(self.arena.allocator());
+        const lists = try Lists.reserve(self.arena.?.allocator());
         self.pending = lists.pending;
         self.effects = lists.effects;
     }
@@ -413,17 +447,34 @@ pub const Runtime = struct {
         angles: *const camera.Angles,
         now: u32,
     ) !GeometryClasses {
+        return prepareGeometryKept(allocator, null, level, random, scene, angles, now);
+    }
+
+    /// Like `prepareGeometry`, with the work done in `allocator` and the
+    /// base vertices and message and effect lists taken from `kept` when
+    /// given, so a runtime that calls `keep` leaves nothing behind in
+    /// `allocator`.
+    pub fn prepareGeometryKept(
+        allocator: std.mem.Allocator,
+        kept: ?std.mem.Allocator,
+        level: *level_module.Level,
+        random: *u32,
+        scene: ?*scene_module.Scene,
+        angles: *const camera.Angles,
+        now: u32,
+    ) !GeometryClasses {
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
         const a = arena.allocator();
-        const base_vertices = try a.alloc([]const level_module.Vec2, level.sectors.len);
+        const lasting = kept orelse a;
+        const base_vertices = try lasting.alloc([]const level_module.Vec2, level.sectors.len);
 
-        for (level.sectors, base_vertices) |sector, *original| original.* = try a.dupe(
+        for (level.sectors, base_vertices) |sector, *original| original.* = try lasting.dupe(
             level_module.Vec2,
             sector.vertices,
         );
 
-        var lists = try Lists.reserve(a);
+        var lists = try Lists.reserve(lasting);
         var elevators: std.ArrayList(Elevator) = .empty;
         var triggers: std.ArrayList(Trigger) = .empty;
         var classes: std.ArrayList(Class) = .empty;
@@ -779,8 +830,38 @@ pub const Runtime = struct {
     }
 
     pub fn deinit(self: *Runtime) void {
-        self.arena.deinit();
+        if (self.arena) |*arena| arena.deinit();
         self.* = undefined;
+    }
+
+    /// Copies the classes and what they hold into `a`, each list at its
+    /// exact length. The base vertices and the message and effect lists stay
+    /// where they are: a runtime to keep gets them from
+    /// `prepareGeometryKept`. Returns the memory the runtime used until now,
+    /// which no longer holds anything it reads, for the caller to free or,
+    /// in scratch, to leave for the next rewind.
+    pub fn keep(self: *Runtime, a: std.mem.Allocator) !std.heap.ArenaAllocator {
+        const used = self.arena.?;
+
+        try self.keepClasses(a);
+        self.arena = null;
+
+        return used;
+    }
+
+    /// Copies the classes and what they hold into `a`, each list at its
+    /// exact length; the runtime points at the copies.
+    pub fn keepClasses(self: *Runtime, a: std.mem.Allocator) !void {
+        const elevators = try a.dupe(Elevator, self.elevators);
+        for (elevators) |*elevator| try keepElevator(a, elevator);
+
+        const triggers = try a.dupe(Trigger, self.triggers);
+        for (triggers) |*trigger| try keepTrigger(a, trigger);
+
+        self.elevators = elevators;
+        self.triggers = triggers;
+        self.classes = try a.dupe(Class, self.classes);
+        self.restored_links = try a.dupe(DbLink, self.restored_links);
     }
 
     pub fn checkpoint(self: *const Runtime, a: std.mem.Allocator) !Snapshot {
@@ -2711,7 +2792,7 @@ test "movie trigger blocks before switch and completion mutations" {
 
         runtime.router = &router;
         try triggers[0].clients.append(
-            runtime.arena.allocator(),
+            runtime.arena.?.allocator(),
             .{ .target = .{ .sector = 21 }, .mask = .{ .nudge_front = true, .nudge_back = true } },
         );
 
@@ -3370,7 +3451,7 @@ test "INF reference FIFO drain and shared task wake phases" {
     try runtime.reserveLists();
     defer runtime.deinit();
 
-    const mem = runtime.arena.allocator();
+    const mem = runtime.arena.?.allocator();
     runtime.elevators = try mem.alloc(Elevator, 3);
 
     const stops = [_][]const Stop{
@@ -3571,7 +3652,7 @@ test "INF reference selected item success and failure requests" {
         try runtime.reserveLists();
         defer runtime.deinit();
 
-        const mem = runtime.arena.allocator();
+        const mem = runtime.arena.?.allocator();
         runtime.elevators = try mem.dupe(
             Elevator,
             &.{
@@ -3743,7 +3824,7 @@ test "INF reference scalar stepping and ordered scheduler states" {
             try runtime.reserveLists();
             errdefer runtime.deinit();
 
-            const mem = runtime.arena.allocator();
+            const mem = runtime.arena.?.allocator();
 
             runtime.elevators = try mem.alloc(Elevator, 1);
             runtime.classes = try mem.dupe(Class, &.{.{ .elevator = 0 }});
@@ -3977,7 +4058,7 @@ test "INF reference trigger filtering and one-shot state" {
             0x20,
             0xffffffff,
         }, 0..) |client_mask, i| try trigger.clients.append(
-            runtime.arena.allocator(),
+            runtime.arena.?.allocator(),
             .{ .target = .{ .sector = i }, .mask = bits.from(Events, client_mask) },
         );
 
@@ -4447,7 +4528,7 @@ test "INF reference Train floor and ceiling scrolling" {
         elevator.vector = .{ .x = direction.sin, .z = direction.cos };
         elevator.speed = 1;
 
-        try elevator.slaves.append(runtime.arena.allocator(), .{ .sector = 1 });
+        try elevator.slaves.append(runtime.arena.?.allocator(), .{ .sector = 1 });
         var random: u32 = 0x742389ac;
 
         for (sample_case.samples) |sample| {
@@ -4968,7 +5049,7 @@ test "INF blocked Hideout door matches rollback timeout and queued impulse" {
         };
 
         try elevator.stops.appendSlice(
-            runtime.arena.allocator(),
+            runtime.arena.?.allocator(),
             &.{ .{ .value = 0, .delay = -1 }, .{ .value = 3868, .delay = -1 } },
         );
 

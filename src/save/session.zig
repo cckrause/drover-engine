@@ -154,6 +154,8 @@ fn readModules(session: anytype, scratch: std.mem.Allocator, reader: *stream.Rea
             try inf_save.readDbm(reader);
 
             const ids = try actorIds(session, scratch);
+            const before_classes = session.scratch.mark();
+            defer session.scratch.rewind(before_classes);
 
             try inf_save.readClasses(
                 reader,
@@ -162,6 +164,7 @@ fn readModules(session: anytype, scratch: std.mem.Allocator, reader: *stream.Rea
                 &session.level,
                 &session.scene,
                 try infReferences(session, scratch, ids, audio),
+                .{ .work = scratch, .kept = session.arena.allocatorFor("level script") },
             );
 
             if (@hasField(

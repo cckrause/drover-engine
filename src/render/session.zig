@@ -2909,8 +2909,14 @@ pub const Session = struct {
             self.map_actor_ids[source] = self.allocateActorId();
         };
 
-        const geometry_classes = try inf_module.Runtime.prepareGeometry(
-            a,
+        // The script is read in scratch and only what play uses is kept; the
+        // scratch memory goes when the scratch is given back.
+        const script_work = self.scratch.take();
+        defer self.scratch.give();
+        const script_memory = self.arena.allocatorFor("level script");
+        const geometry_classes = try inf_module.Runtime.prepareGeometryKept(
+            script_work,
+            script_memory,
             &self.level,
             &self.contact_state.random,
             &self.scene,
@@ -3227,6 +3233,7 @@ pub const Session = struct {
 
         if (!restoring and !loads_objects) {
             self.inf = try inf_module.Runtime.fromGeometry(now, geometry_classes);
+            _ = try self.inf.keep(script_memory);
             self.inf.router = self.router;
             self.inf.marks = self.networkMarks();
 
@@ -3247,6 +3254,7 @@ pub const Session = struct {
             );
         } else if (restoring) {
             self.inf = try inf_module.Runtime.fromGeometry(now, geometry_classes);
+            _ = try self.inf.keep(script_memory);
             self.inf.router = self.router;
             self.inf.marks = self.networkMarks();
 
@@ -3279,10 +3287,13 @@ pub const Session = struct {
                 .reshaped = null,
             };
 
+            const script = try geometry.borrow(inf_path, 0x494e4646);
+            defer script.release();
+
             self.inf = try inf_module.Runtime.loadPreparedWithWorld(
                 a,
                 &self.level,
-                try geometry.keepForLevel(inf_path, 0x494e4646),
+                script.bytes,
                 &self.scene,
                 &self.angles,
                 now,
@@ -3296,6 +3307,7 @@ pub const Session = struct {
                     ) & 0x7fffffff == 0) 1 else self.frame_seconds,
                 },
             );
+            _ = try self.inf.keep(script_memory);
 
             self.inf.router = self.router;
             self.inf.marks = self.networkMarks();
