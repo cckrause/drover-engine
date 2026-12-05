@@ -1,7 +1,9 @@
 'use strict';
 // Starts the engine after a click and does the browser's side of its work:
 // the installer screen, the file picker and the storage that keeps the
-// installed game, settings and saves between visits.
+// installed game, settings and saves between visits. Disc images are too big
+// for the engine's memory, so they are copied into the browser's private
+// storage and read from there a piece at a time.
 
 const demoUrl = 'https://archive.org/download/outdemo_v2/outdemo_v2.exe';
 const demoTabMessage = 'Your browser can’t fetch the demo for this page, so it downloads in a new tab. ' +
@@ -13,6 +15,15 @@ const log = document.getElementById('log');
 // What the installer screen reported, for the engine to take one at a time.
 const Event = { demo: 1, file: 2, failed: 3 };
 const events = [];
+// The engine sees stored images under this path; the folders below it are
+// one per drop or choice.
+const imageRoot = '/opfs/';
+const discFolder = 'discs';
+// Drops being copied or not yet taken by the engine; they are never removed.
+const pendingDrops = new Set();
+// Images the engine opened, by id.
+const images = new Map();
+let nextImage = 1;
 let shownState = null;
 let screenLoaded = false;
 let flushing = false;
@@ -30,7 +41,8 @@ window.droverInstallerMessage = (action) => {
     const input = document.createElement('input');
 
     input.type = 'file';
-    input.accept = '.exe';
+    input.multiple = true;
+    input.accept = '.exe,.iso,.bin,.cue,.mdf,.mds';
     input.onchange = () => receive(input.files);
     input.click();
   } else if (action === 'demo') {
@@ -44,20 +56,101 @@ window.droverInstallerDrop = (files) => {
   if (!shownState?.busy) receive(files);
 };
 
-// Puts each file where the engine reads it. Disc images need the in-place
-// reader, which the browser version does not have yet.
+// Puts the files of one drop or choice where the engine reads them and
+// passes their paths on together, so an image and its track list stay a
+// pair. The demo's .exe goes into the engine's file system; disc images and
+// track lists are copied into the browser's storage. Other files are passed
+// on by name only, for the engine to refuse.
 async function receive(files) {
-  for (const file of files) {
-    if (!/\.exe$/i.test(file.name)) {
-      events.push({ kind: Event.failed, text: `${file.name}: the browser version takes the demo’s outdemo_v2.exe for now. Disc images come later.` });
-      continue;
+  const list = [...files];
+
+  if (list.length === 0) return;
+
+  const drop = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  const paths = [];
+
+  pendingDrops.add(drop);
+  try {
+    for (const file of list) {
+      const name = file.name.replace(/[\/\\\r\n]/g, '_');
+
+      if (/\.exe$/i.test(name)) {
+        const path = '/tmp/' + name.replace(/[^A-Za-z0-9._-]/g, '_');
+
+        Module.FS.writeFile(path, new Uint8Array(await file.arrayBuffer()));
+        paths.push(path);
+      } else if (/\.(iso|bin|cue|mdf|mds)$/i.test(name)) {
+        await storeImageFile(drop, name, file);
+        paths.push(`${imageRoot}${discFolder}/${drop}/${name}`);
+      } else {
+        paths.push('/tmp/' + name);
+      }
     }
 
-    const path = '/tmp/' + file.name.replace(/[^A-Za-z0-9._-]/g, '_');
-
-    Module.FS.writeFile(path, new Uint8Array(await file.arrayBuffer()));
-    events.push({ kind: Event.file, text: path });
+    events.push({ kind: Event.file, text: paths.join('\n'), drop });
+  } catch (err) {
+    pendingDrops.delete(drop);
+    removeDrop(drop);
+    events.push({ kind: Event.failed, text: `Copying the files into the browser’s storage failed: ${err.message ?? err}` });
   }
+}
+
+// Copies one file into the drop's folder, showing how far it got.
+async function storeImageFile(drop, name, file) {
+  const root = await navigator.storage.getDirectory();
+  const discs = await root.getDirectoryHandle(discFolder, { create: true });
+  const folder = await discs.getDirectoryHandle(drop, { create: true });
+  const handle = await folder.getFileHandle(name, { create: true });
+
+  if (!handle.createWritable) throw new Error('this browser cannot store files for the page');
+
+  const writable = await handle.createWritable();
+  let copied = 0;
+  let shown = -1;
+  const counter = new TransformStream({
+    transform(chunk, controller) {
+      copied += chunk.byteLength;
+      const percent = Math.floor((copied * 100) / Math.max(file.size, 1));
+
+      if (percent !== shown) {
+        shown = percent;
+        showLocalState(`Copying ${name}… ${percent}%`);
+      }
+      controller.enqueue(chunk);
+    },
+  });
+
+  await file.stream().pipeThrough(counter).pipeTo(writable);
+}
+
+// The screen while the page copies, before the engine takes over again.
+function showLocalState(message) {
+  shownState = { busy: true, demo: shownState?.demo ?? false, message };
+  if (screenLoaded) frame.contentWindow.installerState(shownState);
+}
+
+async function discsFolder() {
+  const root = await navigator.storage.getDirectory();
+
+  return root.getDirectoryHandle(discFolder);
+}
+
+async function removeDrop(drop) {
+  try {
+    await (await discsFolder()).removeEntry(drop, { recursive: true });
+  } catch (err) {
+    if (err.name !== 'NotFoundError') report(`Removing stored files failed: ${err.message}`);
+  }
+}
+
+// Finds a stored file from the path the engine knows it by.
+async function storedFile(path) {
+  const parts = path.slice(imageRoot.length).split('/');
+  let folder = await navigator.storage.getDirectory();
+
+  for (const part of parts.slice(0, -1)) folder = await folder.getDirectoryHandle(part);
+
+  return (await folder.getFileHandle(parts.at(-1))).getFile();
 }
 
 // The screen's own script talks to `window.webkit`, as in the macOS web view.
@@ -90,11 +183,65 @@ const drover = {
   },
 
   installerPoll() {
-    return events.shift() ?? null;
+    const event = events.shift() ?? null;
+
+    // From here the engine's records decide whether the drop stays.
+    if (event?.drop) pendingDrops.delete(event.drop);
+    return event;
   },
 
   installerDownload() {
     events.push({ kind: Event.failed, text: demoTabMessage });
+  },
+
+  // Lets go of every stored drop no record names; drops still on their way
+  // to the engine stay.
+  async imagesKeep(paths) {
+    const kept = new Set(paths.filter((path) => path.startsWith(imageRoot + discFolder + '/'))
+      .map((path) => path.split('/')[3]));
+    let discs;
+
+    try {
+      discs = await discsFolder();
+    } catch {
+      return;
+    }
+
+    for await (const drop of discs.keys()) {
+      if (!kept.has(drop) && !pendingDrops.has(drop)) await removeDrop(drop);
+    }
+  },
+
+  // Resolves to the image's id and size; the id is -1 when the file is
+  // missing and -2 when it cannot be read.
+  async imageOpen(path) {
+    try {
+      const file = await storedFile(path);
+      const id = nextImage++;
+
+      images.set(id, file);
+      return { id, size: file.size };
+    } catch (err) {
+      console.warn(`cannot open ${path}: ${err.message}`);
+      return { id: err.name === 'NotFoundError' ? -1 : -2, size: 0 };
+    }
+  },
+
+  // Resolves to the bytes read, fewer at the file's end, or null.
+  async imageRead(id, offset, length) {
+    const file = images.get(id);
+
+    if (!file) return null;
+    try {
+      return new Uint8Array(await file.slice(offset, offset + length).arrayBuffer());
+    } catch (err) {
+      console.warn(`cannot read a stored image: ${err.message}`);
+      return null;
+    }
+  },
+
+  imageClose(id) {
+    images.delete(id);
   },
 
   // Writes the storage folder back to the browser. Writes that come in while

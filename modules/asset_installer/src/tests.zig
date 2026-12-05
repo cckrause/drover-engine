@@ -95,6 +95,16 @@ test "discs are recorded, not copied, and publish only after both are added" {
     try std.testing.expect(discs.list[0].tracks.?.items().len > 1);
     try std.testing.expect(discs.list[1].tracks == null);
 
+    // The browser keeps exactly the recorded files.
+    const kept = try store.recordedFiles(a);
+    defer a.free(kept);
+    var lines = std.mem.tokenizeScalar(u8, kept, '\n');
+
+    try std.testing.expect(std.mem.endsWith(u8, lines.next().?, "OUTLAWS_CD1.mdf"));
+    try std.testing.expect(std.mem.endsWith(u8, lines.next().?, "OUTLAWS_CD1.mds"));
+    try std.testing.expect(std.mem.endsWith(u8, lines.next().?, "OUTLAWS_CD2.mdf"));
+    try std.testing.expectEqual(null, lines.next());
+
     // Nothing was unpacked.
     try std.testing.expectError(
         error.FileNotFound,
