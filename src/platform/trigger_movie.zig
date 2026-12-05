@@ -59,6 +59,7 @@ pub const Host = struct {
             self.frames,
             self.limit,
             self.input,
+            self.device,
         );
 
         switch (result) {

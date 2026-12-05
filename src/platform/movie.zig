@@ -14,6 +14,7 @@ const presentation = @import("../video/smush_present.zig");
 const Workspace = @import("../video/workspace.zig").Workspace;
 const Scratch = @import("../memory/Scratch.zig");
 const movie_frames = @import("../video/frames.zig");
+const audio_platform = @import("audio.zig");
 const movie_audio = @import("movie_audio.zig");
 const sdl = @import("sdl.zig");
 const c = sdl.c;
@@ -36,6 +37,7 @@ pub fn play(
     palette: *[256]u32,
     frames: *usize,
     limit: ?usize,
+    effects: *audio_platform.Device,
 ) !Result {
     return playWithInput(
         scratch,
@@ -47,6 +49,7 @@ pub fn play(
         frames,
         limit,
         null,
+        effects,
     );
 }
 
@@ -60,6 +63,7 @@ pub fn playWithInput(
     frames: *usize,
     limit: ?usize,
     input: ?*sdl.PlayerInput,
+    effects: *audio_platform.Device,
 ) !Result {
     const work = scratch.borrow();
     defer work.end();
@@ -68,7 +72,7 @@ pub fn playWithInput(
     var file = try MovieFile.open(files, path);
     defer file.close();
     var movie = try san.Movie.init(workspace, try file.input());
-    const sound = try movie_audio.Device.open(allocator, &workspace.sound);
+    const sound = try movie_audio.Device.open(allocator, &workspace.sound, effects);
     defer sound.deinit();
     var clock = try playback.Clock.initAudio(c.SDL_GetTicks(), @intCast(movie.rate));
     var pending: ?san.Frame = null;
@@ -187,6 +191,8 @@ test "movie loop cancels on Escape and releases its audio for restart" {
     var palette: [256]u32 = @splat(0x123456);
     const saved = presentation.screenPalette(palette);
     var frames: usize = 0;
+    const effects = try audio_platform.Device.open(allocator);
+    defer effects.deinit();
     var event = std.mem.zeroes(c.SDL_Event);
 
     event.type = c.SDL_KEYDOWN;
@@ -204,6 +210,7 @@ test "movie loop cancels on Escape and releases its audio for restart" {
             &palette,
             &frames,
             null,
+            effects,
         ),
     );
 
@@ -215,7 +222,7 @@ test "movie loop cancels on Escape and releases its audio for restart" {
 
     try std.testing.expectEqual(
         Result.frame_limit,
-        try play(scratch, &files, path, window, pixels, &palette, &frames, 24),
+        try play(scratch, &files, path, window, pixels, &palette, &frames, 24, effects),
     );
 
     try std.testing.expectEqual(@as(usize, 24), frames);
