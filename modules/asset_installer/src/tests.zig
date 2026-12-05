@@ -59,14 +59,13 @@ test "demo extraction and persistent launch state" {
     try std.testing.expect(try store.installed(.demo));
 }
 
-test "discs publish only after both are installed and survive a failed demo install" {
+test "discs are recorded, not copied, and publish only after both are added" {
     const a = std.testing.allocator;
     const io = std.testing.io;
-    const first = "bin/Outlaws_CD1/OUTLAWS_CD1.mdf";
-    const second = "bin/Outlaws_CD2/OUTLAWS_CD2.mdf";
+    const first = [_][]const u8{ "bin/Outlaws_CD1/OUTLAWS_CD1.mdf", "bin/Outlaws_CD1/OUTLAWS_CD1.mds" };
+    const second = [_][]const u8{"bin/Outlaws_CD2/OUTLAWS_CD2.mdf"};
 
-    std.Io.Dir.cwd().access(io, first, .{}) catch return error.SkipZigTest;
-    std.Io.Dir.cwd().access(io, second, .{}) catch return error.SkipZigTest;
+    for (first ++ second) |file| std.Io.Dir.cwd().access(io, file, .{}) catch return error.SkipZigTest;
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -75,26 +74,40 @@ test "discs publish only after both are installed and survive a failed demo inst
     var store = try Store.init(a, io, path);
     defer store.deinit();
 
-    try std.testing.expectEqual(Store.ImportResult.need_disc_1, try store.importFile(second));
+    try std.testing.expectEqual(Store.ImportResult.need_disc_1, try store.importFiles(&second));
     try std.testing.expect(!try store.installed(.retail));
-    try std.testing.expectError(error.UnsupportedDiscFormat, store.importFile("unsupported.cue"));
-    try std.testing.expectEqual(Store.ImportResult.complete, try store.importFile(first));
+    try std.testing.expectError(error.UnsupportedDiscFormat, store.importFiles(&.{"unsupported.nrg"}));
+    try std.testing.expectError(error.TrackListWithoutImage, store.importFiles(first[1..]));
+    try std.testing.expectEqual(Store.ImportResult.complete, try store.importFiles(&first));
     try std.testing.expect(try store.installed(.retail));
     try std.testing.expect(!try store.installed(.demo));
     try std.testing.expectError(error.DemoIntegrityCheckFailed, store.installDemo("not a demo"));
-    try std.testing.expect(try store.installed(.retail));
 
-    const data = try tmp.dir.readFileAlloc(
-        io,
-        "retail/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB",
-        a,
-        .limited(64 * 1024 * 1024),
+    const discs = (try store.retail()).ready;
+    defer discs.deinit(a);
+
+    // Disc 1 came with its .mds and has CD music; disc 2 came alone.
+    try std.testing.expect(std.mem.endsWith(u8, discs.list[0].image, "bin/Outlaws_CD1/OUTLAWS_CD1.mdf"));
+    try std.testing.expect(std.fs.path.isAbsolute(discs.list[0].image));
+    try std.testing.expect(discs.list[0].tracks.?.items().len > 1);
+    try std.testing.expect(discs.list[1].tracks == null);
+
+    // Nothing was unpacked.
+    try std.testing.expectError(
+        error.FileNotFound,
+        tmp.dir.access(io, "retail/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB", .{}),
     );
 
-    defer a.free(data);
+    // A moved image sends the player back to the installer.
+    const record = try tmp.dir.readFileAlloc(io, "retail/installed.txt", a, .limited(32 * 1024));
+    defer a.free(record);
+    const moved = try std.mem.replaceOwned(u8, a, record, "OUTLAWS_CD2.mdf", "MOVED.mdf");
+    defer a.free(moved);
 
-    try std.testing.expectEqualStrings(
-        "978b5d6ec53fc0b3d83f65cd32d3e5fbac2ed7dd6e45352f61bb67ce89c2dfc0",
-        &media.hash(data),
-    );
+    try tmp.dir.writeFile(io, .{ .sub_path = "retail/installed.txt", .data = moved });
+
+    const lost = try store.retail();
+
+    try std.testing.expectEqual(@as(u8, 2), lost.lost.disc);
+    try std.testing.expectEqual(error.FileNotFound, lost.lost.reason);
 }
