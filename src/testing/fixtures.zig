@@ -10,7 +10,41 @@ const std = @import("std");
 
 const title = @import("../game/title.zig");
 const ResourceStore = @import("../platform/ResourceStore.zig");
+const GameFiles = @import("../platform/GameFiles.zig");
+const image = @import("asset_installer").image;
 const Archive = ResourceStore.Archive;
+
+/// Opens the retail discs' images from `bin/` into `files`, skipping the
+/// test without them. Disc 2 gets its CD music only when `disc_2_music`.
+pub fn openDiscImages(files: *GameFiles, disc_2_music: bool) !void {
+    const images = [_][]const u8{ "bin/Outlaws_CD1/OUTLAWS_CD1", "bin/Outlaws_CD2/OUTLAWS_CD2" };
+    var discs: [images.len]@import("asset_installer").Disc = undefined;
+    var paths: [images.len][std.fs.max_path_bytes]u8 = undefined;
+
+    for (images, &discs, &paths, 0..) |name, *disc, *path, i| {
+        const image_path = try std.fmt.bufPrint(path, "{s}.mdf", .{name});
+        const size = (std.Io.Dir.cwd().statFile(std.testing.io, image_path, .{}) catch |err| switch (err) {
+            error.FileNotFound => return error.SkipZigTest,
+            else => return err,
+        }).size;
+
+        disc.* = .{ .image = image_path, .tracks = null };
+        if (i == 1 and !disc_2_music) continue;
+
+        var mds_path: [std.fs.max_path_bytes]u8 = undefined;
+        const mds = try std.Io.Dir.cwd().readFileAlloc(
+            std.testing.io,
+            try std.fmt.bufPrint(&mds_path, "{s}.mds", .{name}),
+            std.testing.allocator,
+            .limited(image.max_mds_size),
+        );
+
+        defer std.testing.allocator.free(mds);
+        disc.tracks = try image.parseMds(mds, size);
+    }
+
+    try files.openImages(&discs);
+}
 
 /// Where generated reference fixtures are looked up.
 pub const directory = "testdata";
@@ -66,7 +100,7 @@ pub fn archive(path: []const u8) !Archive {
 /// Like `archive`, but in a store of its own, for tests that open two levels
 /// at once. Close it with `closeArchive`.
 pub fn privateArchive(path: []const u8) !Archive {
-    const store = try ResourceStore.create(std.heap.page_allocator, std.testing.io, .{
+    const store = try ResourceStore.create(std.heap.page_allocator, @import("../platform/GameFiles.zig").init(std.testing.io), .{
         .cap_bytes = 256 * 1024 * 1024,
         .records = std.math.maxInt(u16),
         .run_memory = run_memory,
@@ -98,7 +132,7 @@ pub fn bytesArchive(bytes: []const u8, slot: ResourceStore.Slot) !Archive {
     try std.Io.Dir.cwd().createDirPath(std.testing.io, archive_directory);
     try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = bytes });
 
-    const store = try ResourceStore.create(std.heap.page_allocator, std.testing.io, .{
+    const store = try ResourceStore.create(std.heap.page_allocator, @import("../platform/GameFiles.zig").init(std.testing.io), .{
         .cap_bytes = 1024 * 1024,
         .records = 64,
         .run_memory = run_memory,

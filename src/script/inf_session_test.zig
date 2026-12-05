@@ -329,7 +329,7 @@ test "Train starting room door and first moving-ground gap work with audio" {
     defer audio.deinit();
 
     try audio.engine.updateListener(session.audioListener());
-    try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
+    try audio.beginLevel(session.arena.allocator(), &session.level, session.geometry_archive, 0);
     try audio.beginAmbient(&session.level, &session.objects, startup.difficulty);
 
     var controls: input.State = .{ .previous_time = 1000 };
@@ -365,7 +365,7 @@ test "Train starting room door and first moving-ground gap work with audio" {
         try audio.engine.updateListener(session.audioListener());
         _ = try session.render(pixels, now);
 
-        try audio.advanceMusic(std.testing.io, now);
+        try audio.advanceMusic(now);
         try audio.advanceAmbient(now, session.level.sectors[session.player.sector].layer);
     }
 
@@ -428,7 +428,7 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
     defer audio.deinit();
 
     try audio.engine.updateListener(session.audioListener());
-    try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
+    try audio.beginLevel(session.arena.allocator(), &session.level, session.geometry_archive, 0);
     try audio.beginAmbient(&session.level, &session.objects, startup.difficulty);
 
     var controls: input.State = .{ .previous_time = 1000 };
@@ -475,7 +475,7 @@ test "Train lethal ground delivers death text and cleanup on the next frame" {
         try audio.engine.updateListener(session.audioListener());
         _ = try session.render(pixels, now);
 
-        try audio.advanceMusic(std.testing.io, now);
+        try audio.advanceMusic(now);
         try audio.advanceAmbient(now, session.level.sectors[session.player.sector].layer);
 
         if (death_tick == null and session.inventory.health == 0) {

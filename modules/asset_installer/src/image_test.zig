@@ -128,6 +128,23 @@ test "a plain ISO image finds and reads files by path" {
     try testing.expectError(error.MissingImageFile, reader.find("OUTLAWS//OUTLAWS.LAB", &scratch));
 }
 
+test "a folder in the image lists its files and folders" {
+    var v: [volume_sectors * 2048]u8 = undefined;
+    buildVolume(&v);
+
+    var scratch: [2352]u8 = undefined;
+    const reader = try Memory.open(.{ .memory = &v }, null, &scratch);
+    var name: [image.Listing.max_name_len]u8 = undefined;
+    var listing = try reader.folder("outlaws", &scratch);
+    const only = (try listing.next(&scratch, &name)).?;
+
+    try testing.expectEqualStrings("OUTLAWS.LAB", only.name);
+    try testing.expect(!only.directory);
+    try testing.expectEqual(@as(?image.Listing.Item, null), try listing.next(&scratch, &name));
+    try testing.expectError(error.NotAFolder, reader.folder("README.TXT", &scratch));
+    try testing.expectError(error.MissingImageFile, reader.folder("NOPE", &scratch));
+}
+
 test "a raw image reads across sectors with one or several sectors of scratch" {
     var v: [volume_sectors * 2048]u8 = undefined;
     buildVolume(&v);

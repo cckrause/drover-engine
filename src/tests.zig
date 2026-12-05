@@ -116,6 +116,7 @@ test {
     _ = @import("render/model_session_test.zig");
     _ = @import("render/backends/software/model.zig");
     _ = @import("platform/patches.zig");
+    _ = @import("platform/GameFiles.zig");
     _ = @import("assets/lab.zig");
     _ = @import("assets/pcx.zig");
     _ = @import("assets/font.zig");

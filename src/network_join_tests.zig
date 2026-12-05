@@ -270,7 +270,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     defer host.router.close();
 
     const host_driver = &host_opener.session.?;
-    try host.beginHost(a, testing.io, path, system);
+    try host.beginHost(a, path, system);
     const log_level = testing.log_level;
     testing.log_level = .err;
     const host_level_open = Session.open(
@@ -354,7 +354,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
         join_driver.service(1);
         try hostFrame(host_level, now);
 
-        if (try joiner.joinPass(a, testing.io, path, join_system, &keys) == .story) break;
+        if (try joiner.joinPass(a, path, join_system, &keys) == .story) break;
     } else return error.NoGameRecord;
 
     try testing.expectEqualStrings("GETTING INFO", std.mem.sliceTo(&joiner.loading.text, 0));

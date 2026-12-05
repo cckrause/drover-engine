@@ -17,6 +17,7 @@ const movie_frames = @import("../video/frames.zig");
 const movie_audio = @import("movie_audio.zig");
 const sdl = @import("sdl.zig");
 const c = sdl.c;
+const GameFiles = @import("GameFiles.zig");
 
 pub const Result = enum { completed, cancelled, quit, frame_limit };
 
@@ -28,7 +29,7 @@ pub const renderFrames = movie_frames.renderFrames;
 /// goes back when the movie ends.
 pub fn play(
     scratch: *Scratch,
-    io: std.Io,
+    files: *const GameFiles,
     path: []const u8,
     window: sdl.Window,
     pixels: []u8,
@@ -38,7 +39,7 @@ pub fn play(
 ) !Result {
     return playWithInput(
         scratch,
-        io,
+        files,
         path,
         window,
         pixels,
@@ -51,7 +52,7 @@ pub fn play(
 
 pub fn playWithInput(
     scratch: *Scratch,
-    io: std.Io,
+    files: *const GameFiles,
     path: []const u8,
     window: sdl.Window,
     pixels: []u8,
@@ -64,7 +65,7 @@ pub fn playWithInput(
     defer work.end();
     const allocator = work.memory();
     const workspace = try Workspace.create(allocator);
-    var file = try MovieFile.open(io, path);
+    var file = try MovieFile.open(files, path);
     defer file.close();
     var movie = try san.Movie.init(workspace, try file.input());
     const sound = try movie_audio.Device.open(allocator, &workspace.sound);
@@ -166,6 +167,7 @@ pub fn playWithInput(
 }
 
 test "movie loop cancels on Escape and releases its audio for restart" {
+    const files = GameFiles.init(std.testing.io);
     const allocator = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/IN_SHB.SAN";
 
@@ -195,7 +197,7 @@ test "movie loop cancels on Escape and releases its audio for restart" {
         Result.cancelled,
         try play(
             scratch,
-            std.testing.io,
+            &files,
             path,
             window,
             pixels,
@@ -213,7 +215,7 @@ test "movie loop cancels on Escape and releases its audio for restart" {
 
     try std.testing.expectEqual(
         Result.frame_limit,
-        try play(scratch, std.testing.io, path, window, pixels, &palette, &frames, 24),
+        try play(scratch, &files, path, window, pixels, &palette, &frames, 24),
     );
 
     try std.testing.expectEqual(@as(usize, 24), frames);

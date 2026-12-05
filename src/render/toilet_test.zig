@@ -39,7 +39,7 @@ test "Hideout toilet seat jumps cross the dry opening and return with audio and 
         const audio = try audio_runtime.Runtime.open(a, path, system);
         defer audio.deinit();
 
-        try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
+        try audio.beginLevel(session.arena.allocator(), &session.level, session.geometry_archive, 0);
 
         session.player.position = .{ .x = 465.5, .y = -3, .z = 451 };
         session.player.sector = 212;

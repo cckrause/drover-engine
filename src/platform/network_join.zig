@@ -80,7 +80,6 @@ pub fn run(
     a: std.mem.Allocator,
     block: *Block,
     scratch: *Scratch,
-    io: std.Io,
     archive: Archive,
     data_path: []const u8,
     mounts: *mission.Mounts,
@@ -126,7 +125,6 @@ pub fn run(
         a,
         block,
         scratch,
-        io,
         archive,
         data_path,
         mounts,
@@ -147,7 +145,6 @@ fn joinGame(
     a: std.mem.Allocator,
     block: *Block,
     scratch: *Scratch,
-    io: std.Io,
     archive: Archive,
     data_path: []const u8,
     mounts: *mission.Mounts,
@@ -192,7 +189,7 @@ fn joinGame(
         },
     }
 
-    while (try startup.joinPass(a, io, data_path, archive, &host.keys) != .story) c.SDL_Delay(1);
+    while (try startup.joinPass(a, data_path, archive, &host.keys) != .story) c.SDL_Delay(1);
 
     return openLevel(block, scratch, mounts, audio, startup, host, persistent);
 }

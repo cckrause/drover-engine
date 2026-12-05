@@ -5,30 +5,36 @@
 //! extension driver of the asked-for category; its display name is taken
 //! from the same table. The PE string table is read directly instead of
 //! loading the library. With no readable folder nothing is found, which
-//! leaves the controls buttons disabled. The browser version has no driver
-//! files, so it finds none.
+//! leaves the controls buttons disabled. The drivers lie next to the system
+//! archive, in a folder or on the disc image. The browser cannot list a
+//! folder, so there only disc images have drivers.
 
 const builtin = @import("builtin");
 const std = @import("std");
 
+const GameFiles = @import("GameFiles.zig");
+
 pub fn names(
     a: std.mem.Allocator,
-    io: std.Io,
+    files: *const GameFiles,
     directory: []const u8,
     category: []const u8,
 ) ![]const []const u8 {
-    if (builtin.os.tag == .emscripten) return error.NoDriverFilesInBrowser;
+    if (builtin.os.tag == .emscripten and !GameFiles.isImagePath(directory)) return error.NoDriverFilesInBrowser;
 
     var result: std.ArrayList([]const u8) = .empty;
     errdefer free(a, result.items);
-    var dir = try std.Io.Dir.cwd().openDir(io, directory, .{ .iterate = true });
-    defer dir.close(io);
-    var iterator = dir.iterate();
+    var folder = try files.openFolder(directory);
+    defer folder.close();
+    var file_name: [GameFiles.Folder.max_name_len]u8 = undefined;
 
-    while (try iterator.next(io)) |file| {
-        if (file.kind != .file or !std.ascii.endsWithIgnoreCase(file.name, ".DLL")) continue;
+    while (try folder.next(&file_name)) |file| {
+        if (!file.is_file or !std.ascii.endsWithIgnoreCase(file.name, ".DLL")) continue;
 
-        const bytes = try dir.readFileAlloc(io, file.name, a, .limited(64 * 1024 * 1024));
+        var path: [std.fs.max_path_bytes]u8 = undefined;
+        const driver = std.fmt.bufPrint(&path, "{s}/{s}", .{ directory, file.name }) catch
+            return error.NameTooLong;
+        const bytes = try files.readAlloc(a, driver, 64 * 1024 * 1024);
         defer a.free(bytes);
         var signature: [120]u8 = undefined;
         var kind: [120]u8 = undefined;
@@ -184,9 +190,10 @@ fn read(comptime T: type, bytes: []const u8, offset: usize) ?T {
 
 test "the CD's input drivers name themselves Joystick, Keyboard and Mouse" {
     const a = std.testing.allocator;
+    const files = GameFiles.init(std.testing.io);
     const list = names(
         a,
-        std.testing.io,
+        &files,
         "inputs/OUTLAWS_CD1/OUTLAWS",
         "LEC INPUT DRIVER",
     ) catch |err| switch (err) {
