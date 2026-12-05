@@ -41,21 +41,31 @@ pub fn validateLab(p: []const u8) !void {
     }
 }
 
+/// The bytes at a movie's start that `validateMovieStart` reads.
+pub const movie_head_size = 20;
+
 pub fn validateMovie(p: []const u8) !void {
-    if (p.len < 790 or p.len > 512 * 1024 * 1024 or !std.mem.eql(
+    if (p.len < movie_head_size) return error.MalformedMovie;
+
+    return validateMovieStart(p[0..movie_head_size], p.len);
+}
+
+/// Checks a movie of `len` bytes from its first bytes alone.
+pub fn validateMovieStart(head: *const [movie_head_size]u8, len: u64) !void {
+    if (len < 790 or len > 512 * 1024 * 1024 or !std.mem.eql(
         u8,
-        p[0..4],
+        head[0..4],
         "ANIM",
     ) or std.mem.readInt(
         u32,
-        p[4..8],
+        head[4..8],
         .big,
-    ) != p.len - 8 or !std.mem.eql(u8, p[8..12], "AHDR")) return error.MalformedMovie;
+    ) != len - 8 or !std.mem.eql(u8, head[8..12], "AHDR")) return error.MalformedMovie;
 
-    const version = read16(p, 16);
-    const frames = read16(p, 18);
-    const size = std.mem.readInt(u32, p[12..16], .big);
-    if ((version != 1 and version != 2) or frames == 0 or frames > 32767 or size < (if (version == 1) @as(u32, 774) else 776) or size > p.len - 16) return error.UnsupportedMovie;
+    const version = read16(head, 16);
+    const frames = read16(head, 18);
+    const size = std.mem.readInt(u32, head[12..16], .big);
+    if ((version != 1 and version != 2) or frames == 0 or frames > 32767 or size < (if (version == 1) @as(u32, 774) else 776) or size > len - 16) return error.UnsupportedMovie;
 }
 
 pub const demo_url = "https://archive.org/download/outdemo_v2/outdemo_v2.exe";

@@ -3,6 +3,7 @@
 //! the track lists in `.mds` and `.cue` files. Needs no memory of its own:
 //! every read takes its sector buffer from the caller.
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const sector_size = 2048;
 pub const raw_sector_size = 2352;
@@ -48,21 +49,72 @@ pub const Tracks = struct {
 /// A file inside the image: its first sector and its size in bytes.
 pub const Extent = struct { sector: u32, size: u32 };
 
-/// An image file read by position.
-pub const FileSource = struct {
+/// An image file read by position: a file on disk, or in the browser a file
+/// the page keeps in its private storage.
+pub const FileSource = if (builtin.os.tag == .emscripten) BrowserFile else DiskFile;
+
+/// Where the page keeps the image files it was given; their paths start
+/// with this.
+pub const browser_root = "/opfs/";
+
+const DiskFile = struct {
     io: std.Io,
     file: std.Io.File,
     len: u64,
 
-    pub fn open(io: std.Io, dir: std.Io.Dir, path: []const u8) !FileSource {
+    pub fn open(io: std.Io, dir: std.Io.Dir, path: []const u8) !DiskFile {
         const file = try dir.openFile(io, path, .{});
         errdefer file.close(io);
 
         return .{ .io = io, .file = file, .len = try file.length(io) };
     }
 
-    pub fn close(self: *const FileSource) void {
+    pub fn close(self: *const DiskFile) void {
         self.file.close(self.io);
+    }
+
+    fn readAt(self: *const DiskFile, offset: u64, dest: []u8) !usize {
+        return self.file.readPositionalAll(self.io, dest, offset);
+    }
+};
+
+/// A file in the page's storage. The page reads it for the engine, which
+/// waits for the answer without stopping the browser.
+const BrowserFile = struct {
+    id: u32,
+    len: u64,
+
+    /// The file's id, or -1 when it is missing and -2 when the page cannot
+    /// read it; its size goes to `len`.
+    extern fn drover_image_open(path: [*]const u8, path_len: usize, len: *u64) i32;
+    /// The bytes read into `dest`, or -1 when the page cannot read them.
+    extern fn drover_image_read(id: u32, offset: u64, dest: [*]u8, dest_len: usize) i32;
+    extern fn drover_image_close(id: u32) void;
+
+    pub fn open(_: std.Io, _: std.Io.Dir, path: []const u8) !BrowserFile {
+        if (!std.mem.startsWith(u8, path, browser_root)) return error.FileNotFound;
+
+        var len: u64 = 0;
+        const id = drover_image_open(path.ptr, path.len, &len);
+
+        if (id == -1) return error.FileNotFound;
+        if (id < 0) return error.ImageUnreadable;
+
+        return .{ .id = @intCast(id), .len = len };
+    }
+
+    pub fn close(self: *const BrowserFile) void {
+        drover_image_close(self.id);
+    }
+
+    fn readAt(self: *const BrowserFile, offset: u64, dest: []u8) !usize {
+        std.debug.assert(dest.len <= std.math.maxInt(i32));
+
+        const count = drover_image_read(self.id, offset, dest.ptr, dest.len);
+        if (count < 0) return error.ImageUnreadable;
+
+        std.debug.assert(count <= dest.len);
+        return @intCast(count);
     }
 };
 
@@ -82,7 +134,7 @@ pub const Source = union(enum) {
     /// Fills all of `dest` from `offset`, or fails.
     pub fn readAt(self: *const Source, offset: u64, dest: []u8) !void {
         switch (self.*) {
-            .file => |f| if (try f.file.readPositionalAll(f.io, dest, offset) != dest.len) return error.TruncatedImage,
+            .file => |f| if (try f.readAt(offset, dest) != dest.len) return error.TruncatedImage,
             .memory => |bytes| {
                 if (offset > bytes.len or dest.len > bytes.len - offset) return error.TruncatedImage;
 

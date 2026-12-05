@@ -132,16 +132,30 @@ fn findPartner(paths: []const []const u8, path: []const u8) !?[]const u8 {
 }
 
 /// The whole file at `path` inside the disc; the caller frees it.
-fn readImageFile(a: A, disc: *const image.Image, path: []const u8, scratch: []u8) ![]u8 {
+fn findImageFile(disc: *const image.Image, path: []const u8, scratch: []u8) !image.Extent {
     const extent = try disc.find(path, scratch);
     if (extent.size == 0 or extent.size > 512 * 1024 * 1024) return error.InvalidAssetSize;
 
-    const data = try a.alloc(u8, extent.size);
-    errdefer a.free(data);
+    return extent;
+}
 
-    try disc.read(extent, 0, data, scratch);
+/// The file's hash, as `media.hash` gives it, read a `chunk` at a time.
+fn hashImageFile(disc: *const image.Image, extent: image.Extent, chunk: []u8, scratch: []u8) ![64]u8 {
+    std.debug.assert(chunk.len > 0);
 
-    return data;
+    var sha = std.crypto.hash.sha2.Sha256.init(.{});
+    var offset: u32 = 0;
+
+    while (offset < extent.size) {
+        const piece = chunk[0..@min(chunk.len, extent.size - offset)];
+
+        try disc.read(extent, offset, piece, scratch);
+        sha.update(piece);
+        offset += @intCast(piece.len);
+    }
+
+    std.debug.assert(offset == extent.size);
+    return std.fmt.bytesToHex(sha.finalResult(), .lower);
 }
 
 /// `OUTLAWS/<name>`, the place of a game file inside a disc.
@@ -159,6 +173,31 @@ fn requiredNames(number: u8) [2][]const []const u8 {
 /// A record line: what it is, its disc, its size, then its path.
 const Item = struct { size: u64, path: []const u8 };
 
+/// One record line: `image|tracks <disc> <size> <path>`.
+const Line = struct {
+    tracks: bool,
+    number: u8,
+    item: Item,
+
+    fn parse(line: []const u8) ?Line {
+        var words = std.mem.splitScalar(u8, line, ' ');
+        const what = words.next().?;
+        const tracks = if (std.mem.eql(u8, what, "image"))
+            false
+        else if (std.mem.eql(u8, what, "tracks"))
+            true
+        else
+            return null;
+
+        const number = std.fmt.parseInt(u8, words.next() orelse return null, 10) catch return null;
+        const size = std.fmt.parseInt(u64, words.next() orelse return null, 10) catch return null;
+        const path = words.rest();
+        if (number < 1 or number > 2 or path.len == 0) return null;
+
+        return .{ .tracks = tracks, .number = number, .item = .{ .size = size, .path = path } };
+    }
+};
+
 /// An install record read back; paths point into its text.
 const Record = struct {
     discs: [2]struct { image: ?Item = null, tracks: ?Item = null } = .{ .{}, .{} },
@@ -170,35 +209,14 @@ const Record = struct {
 
         var record: Record = .{};
 
-        while (lines.next()) |line| {
-            var words = std.mem.splitScalar(u8, line, ' ');
-            const what = words.next().?;
-            const number = std.fmt.parseInt(
-                u8,
-                words.next() orelse return null,
-                10,
-            ) catch return null;
-
-            const size = std.fmt.parseInt(
-                u64,
-                words.next() orelse return null,
-                10,
-            ) catch return null;
-
-            const path = words.rest();
-            if (number < 1 or number > 2 or path.len == 0) return null;
-
-            const disc = &record.discs[number - 1];
-            const slot = if (std.mem.eql(u8, what, "image"))
-                &disc.image
-            else if (std.mem.eql(u8, what, "tracks"))
-                &disc.tracks
-            else
-                return null;
+        while (lines.next()) |text_line| {
+            const line = Line.parse(text_line) orelse return null;
+            const disc = &record.discs[line.number - 1];
+            const slot = if (line.tracks) &disc.tracks else &disc.image;
 
             if (slot.* != null) return null;
 
-            slot.* = .{ .size = size, .path = path };
+            slot.* = line.item;
         }
 
         for (record.discs) |disc| if (disc.image == null) return null;
@@ -360,7 +378,7 @@ pub const Store = struct {
             .cue => image.max_cue_size,
             .demo, .iso, .bin, .mdf => return error.UnsupportedDiscFormat,
         };
-        const bytes = try Dir.cwd().readFileAlloc(self.io, path, self.a, .limited(limit));
+        const bytes = try self.readTrackList(path, limit);
         defer self.a.free(bytes);
         const tracks = if (kind == .mds)
             try image.parseMds(bytes, image_size)
@@ -368,6 +386,57 @@ pub const Store = struct {
             try image.parseCue(bytes, std.fs.path.basename(image_path), image_size);
 
         return .{ .tracks = tracks, .size = bytes.len };
+    }
+
+    /// Reads a whole track list through the image reader's file source, as
+    /// in the browser it lies in the page's storage next to its image.
+    fn readTrackList(self: *const Store, path: []const u8, limit: usize) ![]u8 {
+        const source = try image.FileSource.open(self.io, Dir.cwd(), path);
+        defer source.close();
+        if (source.len > limit) return error.TrackListTooLarge;
+
+        const bytes = try self.a.alloc(u8, @intCast(source.len));
+        errdefer self.a.free(bytes);
+        const whole: image.Source = .{ .file = source };
+
+        try whole.readAt(0, bytes);
+
+        return bytes;
+    }
+
+    /// The image and track list paths that the retail records name, one a
+    /// line: the finished install's and those of discs added toward a new
+    /// one. The browser keeps these files and lets go of every other image
+    /// it was given. The caller owns the text.
+    pub fn recordedFiles(self: *const Store, a: A) ![]u8 {
+        var out = std.Io.Writer.Allocating.init(a);
+        errdefer out.deinit();
+        const records = [_][]const u8{
+            "retail/installed.txt",
+            "retail-pending/disc1.txt",
+            "retail-pending/disc2.txt",
+        };
+
+        for (records) |name| {
+            const text = self.root.readFileAlloc(
+                self.io,
+                name,
+                a,
+                .limited(32 * 1024),
+            ) catch |err| switch (err) {
+                error.FileNotFound => continue,
+                else => return err,
+            };
+
+            defer a.free(text);
+            var lines = std.mem.tokenizeScalar(u8, text, '\n');
+
+            while (lines.next()) |text_line| if (Line.parse(text_line)) |line| {
+                try out.writer.print("{s}\n", .{line.item.path});
+            };
+        }
+
+        return out.toOwnedSlice();
     }
 
     fn demoInstalledAt(self: *const Store, directory: []const u8) !bool {
@@ -629,7 +698,8 @@ pub const Store = struct {
     }
 
     /// The archives must be the supported retail revision; the movies must
-    /// be movies the game can play.
+    /// be movies the game can play. Each is read a piece at a time, as the
+    /// largest is bigger than the installer's memory.
     fn checkContents(
         self: *const Store,
         disc: *const image.Image,
@@ -637,24 +707,28 @@ pub const Store = struct {
         scratch: []u8,
     ) !void {
         var buffer: [64]u8 = undefined;
+        const chunk = try self.a.alloc(u8, scratch_sectors * image.sector_size);
+        defer self.a.free(chunk);
 
+        // The hash names the exact supported file, so it also has the layout
+        // `media.validateLab` checks for the demo.
         for (archives, 0..) |name, i| {
-            const data = try readImageFile(self.a, disc, try discFilePath(&buffer, name), scratch);
-            defer self.a.free(data);
+            const extent = try findImageFile(disc, try discFilePath(&buffer, name), scratch);
 
-            try media.validateLab(data);
             if (!std.mem.eql(
                 u8,
-                &media.hash(data),
+                &try hashImageFile(disc, extent, chunk, scratch),
                 retailHash(i, number),
             )) return error.UnsupportedRetailAssetRevision;
         }
 
         for (movies[number - 1]) |name| {
-            const data = try readImageFile(self.a, disc, try discFilePath(&buffer, name), scratch);
-            defer self.a.free(data);
+            const extent = try findImageFile(disc, try discFilePath(&buffer, name), scratch);
+            var head: [media.movie_head_size]u8 = undefined;
+            if (extent.size < head.len) return error.MalformedMovie;
 
-            try media.validateMovie(data);
+            try disc.read(extent, 0, &head, scratch);
+            try media.validateMovieStart(&head, extent.size);
         }
     }
 
@@ -741,4 +815,36 @@ test "an install record needs an image for both discs and one line of each kind"
     try std.testing.expectEqual(@as(?Record, null), Record.parse(good ++ "image 2 1 /c\n"));
     try std.testing.expectEqual(@as(?Record, null), Record.parse(good ++ "image 3 1 /c\n"));
     try std.testing.expectEqual(@as(?Record, null), Record.parse(good ++ "movie 2 1 /c\n"));
+}
+
+test "the recorded files are the install's and the added discs', without the header" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const path = try tmp.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(path);
+    var store = try Store.init(a, io, path);
+    defer store.deinit();
+
+    const none = try store.recordedFiles(a);
+    defer a.free(none);
+
+    try std.testing.expectEqualStrings("", none);
+
+    try tmp.dir.createDirPath(io, "retail");
+    try tmp.dir.createDirPath(io, "retail-pending");
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "retail/installed.txt",
+        .data = images_header ++ "\nimage 1 10 /opfs/discs/1/A B.mdf\ntracks 1 5 /opfs/discs/1/A B.mds\nimage 2 10 /c.iso\n",
+    });
+    try tmp.dir.writeFile(io, .{ .sub_path = "retail-pending/disc2.txt", .data = "image 2 10 /opfs/discs/2/d.bin\n" });
+
+    const kept = try store.recordedFiles(a);
+    defer a.free(kept);
+
+    try std.testing.expectEqualStrings(
+        "/opfs/discs/1/A B.mdf\n/opfs/discs/1/A B.mds\n/c.iso\n/opfs/discs/2/d.bin\n",
+        kept,
+    );
 }
