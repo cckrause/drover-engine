@@ -10,13 +10,13 @@ const std = @import("std");
 
 const level = @import("../../../assets/level.zig");
 const texture = @import("../../../assets/texture.zig");
+const bits = @import("../../../util/bits.zig");
 const scene = @import("../../scene.zig");
 const camera = @import("camera.zig");
 const math = @import("math.zig");
 const kernels = @import("plane_raster.zig");
 const raster = @import("raster.zig");
 const walls = @import("walls.zig");
-const bits = @import("../../../util/bits.zig");
 
 pub const Side = enum { ceiling, floor };
 
@@ -407,11 +407,13 @@ fn drawSlope(
     const local_x = math.add(math.mul(sine, world_z), math.mul(cosine, world_x));
     const local_y = math.sub(slope.origin.y, view.y);
     const local_z = math.sub(math.mul(world_z, cosine), math.mul(sine, world_x));
+    // Sums keep the original's grouping: with truncating arithmetic a
+    // different grouping can change the last bit.
     const u_offset = math.mul(
         math.add(
             math.add(
-                math.add(math.mul(slope.u_axis.y, local_y), math.mul(u_axis, local_x)),
-                math.mul(local_z, u_forward),
+                math.add(math.mul(local_z, u_forward), math.mul(u_axis, local_x)),
+                math.mul(slope.u_axis.y, local_y),
             ),
             plane.offset.x,
         ),
@@ -421,8 +423,8 @@ fn drawSlope(
     const v_offset = math.mul(
         math.add(
             math.add(
-                math.add(math.mul(slope.v_axis.y, local_y), math.mul(v_axis, local_x)),
-                math.mul(v_forward, local_z),
+                math.add(math.mul(v_forward, local_z), math.mul(v_axis, local_x)),
+                math.mul(slope.v_axis.y, local_y),
             ),
             plane.offset.z,
         ),
@@ -456,13 +458,13 @@ fn drawSlope(
             );
 
             const u = math.add(
-                math.add(math.mul(slope.u_axis.y, row), math.mul(view.focal, u_forward)),
-                math.mul(u_axis, x),
+                math.add(math.mul(u_axis, x), math.mul(view.focal, u_forward)),
+                math.mul(slope.u_axis.y, row),
             );
 
             const v = math.add(
-                math.add(math.mul(x, v_axis), math.mul(row, slope.v_axis.y)),
-                math.mul(view.focal, v_forward),
+                math.add(math.mul(view.focal, v_forward), math.mul(row, slope.v_axis.y)),
+                math.mul(x, v_axis),
             );
 
             try kernels.perspective(try destination(
@@ -562,7 +564,13 @@ test "flat, sloped and sky planes match isolated reference frames" {
     for (&texels, 0..) |*value, i| value.* = @intCast((i % 64) * 3 + i / 64);
 
     const textures = [_]texture.Texture{
-        .{ .width = 64, .height = 64, .pixels = &texels, .height_shift = 6, .flags = .{ .width_power_of_two = true, .height_power_of_two = true } },
+        .{
+            .width = 64,
+            .height = 64,
+            .pixels = &texels,
+            .height_shift = 6,
+            .flags = .{ .width_power_of_two = true, .height_power_of_two = true },
+        },
     };
 
     var sector: level.Sector = undefined;
@@ -609,7 +617,10 @@ test "flat, sloped and sky planes match isolated reference frames" {
         bottom_clip[x] = @intCast(47 - x % 5);
     }
 
-    const edges = [_]walls.Edge{walls.Edge.init(16, 23.875, 0.125, 32, 24.125, -0.125, 0, 64, false)};
+    const edges = [_]walls.Edge{
+        walls.Edge.init(16, 23.875, 0.125, 32, 24.125, -0.125, 0, 64, false),
+    };
+
     var pixels: [64 * 48]u8 = undefined;
     const ctx = Context{
         .pixels = &pixels,

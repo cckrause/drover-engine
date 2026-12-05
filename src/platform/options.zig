@@ -111,7 +111,7 @@ pub fn run(
 
         if (frame_limit) |limit| if (frames.* >= limit) return .frame_limit;
 
-        c.SDL_Delay(16);
+        sdl.waitForNextFrame();
     }
 
     open = false;
@@ -122,7 +122,7 @@ pub fn run(
     while (mouseState().buttons.any()) {
         var event: c.SDL_Event = undefined;
         while (c.SDL_PollEvent(&event) != 0) if (event.type == c.SDL_QUIT) return .quit;
-        c.SDL_Delay(16);
+        sdl.waitForNextFrame();
     }
 
     return .done;
