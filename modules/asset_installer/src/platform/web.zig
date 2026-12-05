@@ -14,6 +14,8 @@ pub const Host = struct {
     /// Handles the game window's events and lets the browser run; false when
     /// the page closes.
     pump: *const fn (*anyopaque) bool,
+    /// Shown when the screen opens, such as why the game cannot start.
+    notice: []const u8 = "",
 };
 
 /// What the page reports, one at a time.
@@ -63,7 +65,7 @@ pub fn run(a: std.mem.Allocator, store: *Store, host: Host) !?Kind {
     drover_installer_show(html, html.len);
     defer drover_installer_hide();
 
-    try screen.state(false, "");
+    try screen.state(false, host.notice);
 
     var text: [path_limit]u8 = undefined;
 
@@ -98,7 +100,7 @@ fn install(screen: *Screen, store: *Store, path: []const u8) !?Kind {
 
     try screen.state(true, "Installing…");
 
-    const result = store.importFile(path);
+    const result = store.importFiles(&.{path});
 
     std.Io.Dir.cwd().deleteFile(store.io, path) catch |err| {
         std.log.warn("installer: cannot remove {s}: {s}", .{ path, @errorName(err) });
@@ -124,8 +126,8 @@ fn install(screen: *Screen, store: *Store, path: []const u8) !?Kind {
     if (imported == .demo) screen.demo = true;
 
     try screen.state(false, switch (imported) {
-        .need_disc_1 => "Disc 2 installed. Add disc 1 to finish.",
-        .need_disc_2 => "Disc 1 installed. Add disc 2 to finish.",
+        .need_disc_1 => "Disc 2 added. Add disc 1 to finish.",
+        .need_disc_2 => "Disc 1 added. Add disc 2 to finish.",
         .demo => "Demo installed. Choose Play Demo when you’re ready.",
         .complete => unreachable,
     });

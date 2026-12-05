@@ -347,10 +347,16 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                     &startup_window.?,
                 )) orelse return;
 
-                if (selected.path.len > chosen.len) return error.NameTooLong;
+                const path = switch (selected) {
+                    .demo => |path| path,
+                    // The game reads from images once game_files.zig opens them.
+                    .retail => return error.GameCannotReadDiscImagesYet,
+                };
 
-                @memcpy(chosen[0..selected.path.len], selected.path);
-                break :chosen selected.path.len;
+                if (path.len > chosen.len) return error.NameTooLong;
+
+                @memcpy(chosen[0..path.len], path);
+                break :chosen path.len;
             };
 
             owned_data_path = try run_step.allocatorFor("data path").dupe(u8, chosen[0..chosen_len]);
