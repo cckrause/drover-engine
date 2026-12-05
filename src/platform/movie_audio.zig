@@ -1,50 +1,46 @@
-//! The host side of movie sound: hands the decoded stream to SDL, which
-//! converts the 22050 Hz stereo samples to whatever the hardware wants.
+//! The host side of movie sound: hands the decoded stream to the game's one
+//! sound device, which steps through the 22050 Hz stereo samples at its own
+//! rate and mixes them with the effects and music.
 //!
 //! Buffer thresholds and the stream clock live in video/audio_stream.zig.
 //! PCM is published once per decoded frame, before the display deadline is
 //! checked, and the campaign keeps its effects device open across movies.
 
 const std = @import("std");
+const effects_audio = @import("audio.zig");
 const c = @import("sdl.zig").c;
-const audio = @import("../video/audio.zig");
 const streaming = @import("../video/audio_stream.zig");
 
 pub const Device = struct {
     allocator: std.mem.Allocator,
-    id: c.SDL_AudioDeviceID = 0,
+    /// The game's sound device, which the movie's sound plays through.
+    effects: *effects_audio.Device,
     /// Borrowed from the movie storage made at startup.
     stream: *streaming.Stream,
 
-    pub fn open(allocator: std.mem.Allocator, stream: *streaming.Stream) !*Device {
-        if (c.SDL_InitSubSystem(c.SDL_INIT_AUDIO) != 0) return failure();
-
-        errdefer c.SDL_QuitSubSystem(c.SDL_INIT_AUDIO);
+    pub fn open(
+        allocator: std.mem.Allocator,
+        stream: *streaming.Stream,
+        effects: *effects_audio.Device,
+    ) !*Device {
         const self = try allocator.create(Device);
-        errdefer allocator.destroy(self);
 
         stream.* = .init(c.SDL_GetTicks());
-        self.* = .{ .allocator = allocator, .stream = stream };
+        self.* = .{ .allocator = allocator, .effects = effects, .stream = stream };
 
-        var desired = std.mem.zeroes(c.SDL_AudioSpec);
+        c.SDL_LockAudioDevice(effects.id);
+        defer c.SDL_UnlockAudioDevice(effects.id);
 
-        desired.freq = audio.sample_rate;
-        desired.format = c.AUDIO_S16LSB;
-        desired.channels = audio.channels;
-        desired.samples = 256;
-        desired.callback = callback;
-        desired.userdata = self;
-        self.id = c.SDL_OpenAudioDevice(null, 0, &desired, null, 0);
-        if (self.id == 0) return failure();
-
-        c.SDL_PauseAudioDevice(self.id, 0);
+        effects.movie_phase = 0;
+        effects.movie = stream;
 
         return self;
     }
 
     pub fn deinit(self: *Device) void {
-        c.SDL_CloseAudioDevice(self.id);
-        c.SDL_QuitSubSystem(c.SDL_INIT_AUDIO);
+        c.SDL_LockAudioDevice(self.effects.id);
+        self.effects.movie = null;
+        c.SDL_UnlockAudioDevice(self.effects.id);
         self.allocator.destroy(self);
     }
 
@@ -57,44 +53,24 @@ pub const Device = struct {
         rate: u16,
         now: u32,
     ) !void {
-        c.SDL_LockAudioDevice(self.id);
-        defer c.SDL_UnlockAudioDevice(self.id);
+        c.SDL_LockAudioDevice(self.effects.id);
+        defer c.SDL_UnlockAudioDevice(self.effects.id);
         try self.stream.append(pcm);
         self.stream.padTail(frame, last_audio, count, rate);
         self.stream.process(now);
     }
 
     pub fn time(self: *Device, now: u32) u32 {
-        c.SDL_LockAudioDevice(self.id);
-        defer c.SDL_UnlockAudioDevice(self.id);
+        c.SDL_LockAudioDevice(self.effects.id);
+        defer c.SDL_UnlockAudioDevice(self.effects.id);
 
         return self.stream.time(now);
     }
 
     pub fn setPaused(self: *Device, paused: bool, now: u32) void {
-        c.SDL_LockAudioDevice(self.id);
-        defer c.SDL_UnlockAudioDevice(self.id);
+        c.SDL_LockAudioDevice(self.effects.id);
+        defer c.SDL_UnlockAudioDevice(self.effects.id);
         if (paused) self.stream.pause() else self.stream.unpause(now);
-    }
-
-    fn callback(userdata: ?*anyopaque, output: [*c]u8, length: c_int) callconv(.c) void {
-        const self: *Device = @ptrCast(@alignCast(userdata.?));
-        const bytes = output[0..@intCast(length)];
-
-        @memset(bytes, 0);
-        if (!self.stream.playing) return;
-
-        var offset: usize = 0;
-
-        while (offset < bytes.len) {
-            const position = self.stream.play_cursor;
-            const count = @min(bytes.len - offset, streaming.device_bytes - position);
-
-            @memcpy(bytes[offset..][0..count], self.stream.device[position..][0..count]);
-
-            self.stream.play_cursor = @intCast((position + count) % streaming.device_bytes);
-            offset += count;
-        }
     }
 };
 
@@ -104,7 +80,7 @@ fn failure() error{SdlMovieAudioFailure} {
     return error.SdlMovieAudioFailure;
 }
 
-test "SAN PCM reaches SDL unchanged and pause preserves its cursor" {
+test "SAN PCM reaches the effects device and pause preserves its cursor" {
     const allocator = std.testing.allocator;
     const data = std.Io.Dir.cwd().readFileAlloc(
         std.testing.io,
@@ -124,85 +100,77 @@ test "SAN PCM reaches SDL unchanged and pause preserves its cursor" {
     c.SDL_SetMainReady();
     if (c.SDL_setenv("SDL_AUDIODRIVER", "dummy", 1) != 0) return failure();
 
-    const effects = try @import("audio.zig").Device.open(allocator);
+    const effects = try effects_audio.Device.open(allocator);
     defer effects.deinit();
-    var expected: std.ArrayList(u8) = .empty;
-    defer expected.deinit(allocator);
 
-    {
-        const device = try Device.open(allocator, &workspace.sound);
+    // The device runs on its own thread, so hold it still while the test
+    // drives the mixing.
+    c.SDL_PauseAudioDevice(effects.id, 1);
+
+    // A second movie reuses the device after the first let go of it.
+    for (0..2) |_| {
+        const device = try Device.open(allocator, &workspace.sound, effects);
         defer device.deinit();
 
-        c.SDL_PauseAudioDevice(device.id, 1);
-
-        while (!device.stream.playing) {
-            const frame = (try movie.next()) orelse return error.MissingMovieAudio;
-
-            try expected.appendSlice(allocator, frame.pcm);
-            try device.submit(
-                frame.pcm,
-                frame.number,
-                movie.last_audio_frame,
-                movie.frame_count,
-                movie.rate,
-                1000,
-            );
-        }
-
-        const available: usize = device.stream.device_write;
-
-        try std.testing.expect(available > streaming.bytes_per_second);
-        try std.testing.expect(available <= expected.items.len);
-
-        const first_count = available / 8 * 4;
-        const output = try allocator.alloc(u8, available);
-        defer allocator.free(output);
-
-        Device.callback(device, output.ptr, @intCast(first_count));
-        try std.testing.expectEqualSlices(
-            u8,
-            expected.items[0..first_count],
-            output[0..first_count],
-        );
-
-        const before_pause = device.time(1000);
-
-        try std.testing.expect(before_pause > 0);
-        try std.testing.expect(device.stream.playing);
-
-        const cursor = device.stream.play_cursor;
-        device.setPaused(true, 1000);
-        var paused_output: [1024]u8 = @splat(0xa5);
-        Device.callback(device, &paused_output, paused_output.len);
-
-        try std.testing.expectEqualSlices(u8, &@as([paused_output.len]u8, @splat(0)), &paused_output);
-        try std.testing.expectEqual(cursor, device.stream.play_cursor);
-        try std.testing.expectEqual(before_pause, device.time(9000));
-
-        device.setPaused(false, 9000);
-        try std.testing.expectEqual(cursor, device.stream.play_cursor);
-        Device.callback(device, output[first_count..].ptr, @intCast(available - first_count));
-
-        try std.testing.expectEqualSlices(u8, expected.items[0..available], output);
-        try std.testing.expect(device.time(9001) >= before_pause);
-
-        var nonzero = false;
-
-        for (output) |byte| nonzero = nonzero or byte != 0;
-
-        try std.testing.expect(nonzero);
+        try std.testing.expect(effects.movie == &workspace.sound);
+        try playUntilBuffered(device, &movie);
+        try expectMixedAndPaused(device);
     }
 
-    try std.testing.expect(c.SDL_GetAudioDeviceStatus(effects.id) == c.SDL_AUDIO_PLAYING);
+    try std.testing.expect(effects.movie == null);
+}
 
-    const reopened = try Device.open(allocator, &workspace.sound);
-    defer reopened.deinit();
+fn playUntilBuffered(device: *Device, movie: *@import("../video/san.zig").Movie) !void {
+    while (!device.stream.playing) {
+        const frame = (try movie.next()) orelse return error.MissingMovieAudio;
 
-    c.SDL_PauseAudioDevice(reopened.id, 1);
-    var silence: [1024]u8 = @splat(0xa5);
-    Device.callback(reopened, &silence, silence.len);
+        try device.submit(
+            frame.pcm,
+            frame.number,
+            movie.last_audio_frame,
+            movie.frame_count,
+            movie.rate,
+            1000,
+        );
+    }
+}
 
-    try std.testing.expectEqualSlices(u8, &@as([silence.len]u8, @splat(0)), &silence);
-    try std.testing.expectEqual(@as(u32, 0), reopened.stream.play_cursor);
-    try std.testing.expectEqual(@as(u32, 0), reopened.stream.source_write);
+fn expectMixedAndPaused(device: *Device) !void {
+    const effects = device.effects;
+
+    // The cursor keeps pace with the sample rate and the sound is audible.
+    var output: [2048]f32 = @splat(0);
+    const start = device.stream.play_cursor;
+
+    effects.mixMovie(device.stream, &output);
+
+    const used = (device.stream.play_cursor + streaming.device_bytes - start) %
+        streaming.device_bytes;
+    const expected = @as(u64, output.len / 2) * 22050 / @as(u64, @intCast(effects.frequency));
+
+    try std.testing.expect(used / 4 + 1 >= expected and used / 4 <= expected + 1);
+
+    var nonzero = false;
+
+    for (output) |value| nonzero = nonzero or value != 0;
+
+    try std.testing.expect(nonzero);
+
+    const before_pause = device.time(1000);
+
+    try std.testing.expect(before_pause > 0);
+
+    // Paused, nothing is added and the cursor stays.
+    const cursor = device.stream.play_cursor;
+
+    device.setPaused(true, 1000);
+    output = @splat(0);
+    effects.mixMovie(device.stream, &output);
+
+    try std.testing.expectEqualSlices(f32, &@as([output.len]f32, @splat(0)), &output);
+    try std.testing.expectEqual(cursor, device.stream.play_cursor);
+    try std.testing.expectEqual(before_pause, device.time(9000));
+
+    device.setPaused(false, 9000);
+    try std.testing.expectEqual(cursor, device.stream.play_cursor);
 }

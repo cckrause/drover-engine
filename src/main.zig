@@ -292,6 +292,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
             const window = try platform.Window.init(pixels, menu.width, menu.height);
             defer window.deinit();
             var frames: usize = 0;
+            const sound = try audio_platform.Device.open(run_step.allocatorFor("audio device"));
+            defer sound.deinit();
 
             _ = try movie_platform.play(
                 scratch,
@@ -302,6 +304,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 &palette,
                 &frames,
                 frame_limit,
+                sound,
             );
         }
 
@@ -1615,6 +1618,7 @@ fn playCampaignMovies(
             palette,
             frames,
             limit,
+            device,
         );
 
         if (result == .quit or result == .frame_limit) return result;
