@@ -1,5 +1,5 @@
 'use strict';
-// Starts the engine after a click and does the browser's side of its work:
+// Starts the engine and does the browser's side of its work:
 // the installer screen, the file picker and the storage that keeps the
 // installed game, settings and saves between visits. Disc images are too big
 // for the engine's memory, so they are copied into the browser's private
@@ -65,6 +65,9 @@ async function receive(files) {
   const list = [...files];
 
   if (list.length === 0) return;
+
+  // Ask the browser to keep the stored game even when space runs low.
+  if (navigator.storage?.persist) navigator.storage.persist();
 
   const drop = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
   const paths = [];
@@ -285,16 +288,13 @@ var Module = {
   preRun: [mountStorage],
   print: (text) => console.log(text),
   printErr: (text) => console.warn(text),
+  onRuntimeInitialized: () => report(''),
   onAbort: (what) => report('The game stopped: ' + what),
 };
 
-document.querySelector('#start button').onclick = async () => {
-  document.getElementById('start').hidden = true;
-  // Ask the browser to keep the installed game even when space runs low.
-  if (navigator.storage?.persist) await navigator.storage.persist();
+report('Loading…');
 
-  const script = document.createElement('script');
+const script = document.createElement('script');
 
-  script.src = 'drover.js';
-  document.body.append(script);
-};
+script.src = 'drover.js';
+document.body.append(script);
