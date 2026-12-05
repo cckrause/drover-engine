@@ -318,6 +318,9 @@ pub const Store = struct {
         tracks_item: ?Item,
         scratch: []u8,
     ) !Disc {
+        std.debug.assert(number == 1 or number == 2);
+        std.debug.assert(scratch.len >= image.raw_sector_size);
+
         const source = try image.FileSource.open(self.io, Dir.cwd(), item.path);
         defer source.close();
         if (source.len != item.size) return error.ImageChanged;
@@ -352,14 +355,17 @@ pub const Store = struct {
         image_size: u64,
     ) !struct { tracks: image.Tracks, size: u64 } {
         const kind = try fileKind(path);
-        const limit: usize = if (kind == .mds) image.max_mds_size else image.max_cue_size;
+        const limit: usize = switch (kind) {
+            .mds => image.max_mds_size,
+            .cue => image.max_cue_size,
+            .demo, .iso, .bin, .mdf => return error.UnsupportedDiscFormat,
+        };
         const bytes = try Dir.cwd().readFileAlloc(self.io, path, self.a, .limited(limit));
         defer self.a.free(bytes);
-        const tracks = switch (kind) {
-            .mds => try image.parseMds(bytes, image_size),
-            .cue => try image.parseCue(bytes, std.fs.path.basename(image_path), image_size),
-            else => return error.UnsupportedDiscFormat,
-        };
+        const tracks = if (kind == .mds)
+            try image.parseMds(bytes, image_size)
+        else
+            try image.parseCue(bytes, std.fs.path.basename(image_path), image_size);
 
         return .{ .tracks = tracks, .size = bytes.len };
     }
@@ -530,6 +536,8 @@ pub const Store = struct {
 
         if (images > 0) result = try self.importDiscs(paths);
 
+        // Every file was a demo, an image, or a track list with its image.
+        std.debug.assert(result != null);
         return result.?;
     }
 
@@ -547,6 +555,8 @@ pub const Store = struct {
     }
 
     fn importDiscs(self: *const Store, paths: []const []const u8) !ImportResult {
+        std.debug.assert(paths.len > 0 and paths.len <= max_import_files);
+
         const guard = try self.lock();
         defer guard.close(self.io);
 
