@@ -351,6 +351,8 @@ fn recordAt(data: []const u8, at: usize) !?Record {
     if (name_len == 0 or 33 + name_len > n or !plain) return error.UnsupportedIsoRecord;
 
     const raw_name = r[33..][0..name_len];
+    // Every record moves the walk on by at least its fixed part.
+    std.debug.assert(n >= 34 and at + n <= data.len);
 
     return .{
         .entry = .{ .extent = .{ .sector = read32(r, 2), .size = read32(r, 10) }, .directory = r[25] & 2 != 0 },
@@ -395,6 +397,7 @@ pub const Listing = struct {
             self.at = 0;
         }
 
+        std.debug.assert(self.sector_index == count and self.at == 0);
         return null;
     }
 };

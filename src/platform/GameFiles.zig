@@ -195,6 +195,7 @@ fn findDisc(
         if (!std.ascii.eqlIgnoreCase(parts[0], name)) continue;
         if (self.discs[number] == null) return error.DiscImageNotOpen;
 
+        std.debug.assert(number < max_discs and count <= parts.len);
         return .{ .number = number, .count = count };
     }
 
@@ -223,6 +224,7 @@ fn splitParts(path: []const u8, parts: *[max_parts][]const u8) !usize {
         count += 1;
     }
 
+    std.debug.assert(count <= parts.len);
     return count;
 }
 
@@ -283,33 +285,31 @@ pub const File = struct {
     pub fn read(self: File, offset: u64, dest: []u8, sectors: []u8) !usize {
         std.debug.assert(self.place != .file or sectors.len >= min_read_buffer);
 
-        if (self.place == .folder) return self.place.folder.readPositionalAll(
-            self.files.io,
-            dest,
-            offset,
-        );
-
-        const len = try self.length();
-        if (offset >= len) return 0;
-
-        const count: usize = @intCast(@min(dest.len, len - offset));
-        const disc = &self.files.discs[self.discNumber()].?;
-
         switch (self.place) {
-            .folder => unreachable,
-            .file => |inside| try disc.read(inside.extent, offset, dest[0..count], sectors),
-            .track => |cd| try disc.readAudio(cd.track, offset, dest[0..count]),
-        }
+            .folder => |file| return file.readPositionalAll(self.files.io, dest, offset),
+            .file => |inside| {
+                const count = readable(inside.extent.size, offset, dest.len);
+                if (count > 0) try self.files.discs[inside.disc].?.read(inside.extent, offset, dest[0..count], sectors);
 
-        return count;
+                return count;
+            },
+            .track => |cd| {
+                const count = readable(@as(u64, cd.track.sectors) * image.raw_sector_size, offset, dest.len);
+                if (count > 0) try self.files.discs[cd.disc].?.readAudio(cd.track, offset, dest[0..count]);
+
+                return count;
+            },
+        }
     }
 
-    fn discNumber(self: File) usize {
-        return switch (self.place) {
-            .folder => unreachable,
-            .file => |inside| inside.disc,
-            .track => |cd| cd.disc,
-        };
+    /// How much of `wanted` bytes from `offset` lies inside `len` bytes.
+    fn readable(len: u64, offset: u64, wanted: usize) usize {
+        if (offset >= len) return 0;
+
+        const count: usize = @intCast(@min(wanted, len - offset));
+        std.debug.assert(count <= wanted and offset + count <= len);
+
+        return count;
     }
 };
 
