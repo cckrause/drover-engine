@@ -6,6 +6,7 @@
 //! dimensions, and the radius fallback compares against that.
 
 const std = @import("std");
+const item_files = @import("item_files.zig");
 const GameType = @import("../game_type.zig").GameType;
 const Difficulty = @import("../difficulty.zig").Difficulty;
 
@@ -104,19 +105,17 @@ pub fn init(
                     .{std.fs.path.stem(projectile_name)},
                 );
 
-                var projectile = try Item.parse(allocator, try resource(archives, projectile_path));
-                defer projectile.deinit();
+                const projectile = try item_files.get(archives, projectile_path, 0);
                 const dead_name = (try projectile.stringValue(
                     "DEAD_ITEM",
                 )) orelse return error.UnsupportedMovingModelProjectile;
 
-                var dead_item = try Item.parse(allocator, try resource(archives, dead_name));
-                defer dead_item.deinit();
+                const dead_item = try item_files.get(archives, dead_name, 0);
 
                 result.actor.collision_radius = projectile.floatValue("COLLIDE_RADIUS") orelse 0;
 
                 if (try projectile.stringValue("EXPLOSION")) |name| {
-                    _ = try resource(archives, name);
+                    if (!try exists(archives, name)) return error.ResourceNotFound;
                     result.actor.projectile_explodes = true;
                 }
 
@@ -126,7 +125,7 @@ pub fn init(
                 result.pickup = try inventory.Pickup.parse(
                     allocator,
                     archives,
-                    &dead_item,
+                    dead_item,
                     difficulty,
                     game_type,
                 );
@@ -163,15 +162,10 @@ pub fn tick(session: anytype, source: usize) !void {
     session.syncActor(source);
 }
 
-fn resource(archives: []const Archive, name: []const u8) ![]const u8 {
-    for (archives) |archive| {
-        return archive.keepForLevel(name, 0) catch |err| switch (err) {
-            error.ResourceNotFound => continue,
-            else => return err,
-        };
-    }
+fn exists(archives: []const Archive, name: []const u8) !bool {
+    for (archives) |archive| if (try archive.contains(name, 0)) return true;
 
-    return error.ResourceNotFound;
+    return false;
 }
 
 test "3DO constructors match GDYNAM GKNIFE and bare actor factories" {

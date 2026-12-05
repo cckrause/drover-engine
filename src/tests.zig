@@ -116,6 +116,7 @@ test {
     _ = @import("render/model_session_test.zig");
     _ = @import("render/backends/software/model.zig");
     _ = @import("platform/patches.zig");
+    _ = @import("platform/GameFiles.zig");
     _ = @import("assets/lab.zig");
     _ = @import("assets/pcx.zig");
     _ = @import("assets/font.zig");
@@ -257,7 +258,7 @@ test "CD1 story startup preserves the launch record and all nineteen campaign ev
         var startup = try campaign.Startup.prepare(std.testing.allocator, archive, difficulty);
         defer startup.deinit(std.testing.allocator);
 
-        try std.testing.expectEqual(mask, @intFromEnum(startup.difficulty));
+        try std.testing.expectEqual(mask, @backingInt(startup.difficulty));
 
         try std.testing.expectEqual(@as(usize, 44), @sizeOf(campaign.StartRequest));
         try std.testing.expectEqual(@as(usize, 20), @offsetOf(campaign.StartRequest, "filename"));
@@ -267,7 +268,7 @@ test "CD1 story startup preserves the launch record and all nineteen campaign ev
         try std.testing.expectEqual(@as(u32, 0), startup.request.mode);
         try std.testing.expectEqual(@as(u32, 0), startup.request.parameter);
         try std.testing.expectEqualStrings("OUTLAWS.rcs", startup.request.path());
-        try std.testing.expectEqualSlices(u8, &([_]u8{0} ** 13), startup.request.filename[11..]);
+        try std.testing.expectEqualSlices(u8, &@as([13]u8, @splat(0)), startup.request.filename[11..]);
         try std.testing.expectEqualSlices(
             u8,
             std.mem.asBytes(&startup.request),

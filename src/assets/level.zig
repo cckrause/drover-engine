@@ -175,8 +175,15 @@ pub const Sector = struct {
     walls: []Wall,
 };
 
+/// Where a parser works and what it keeps: the tokens of a text file go in
+/// `work`, and everything the result holds, names included, in `kept`, so
+/// neither the file nor the work is needed once it returns.
+pub const Memory = struct { work: std.mem.Allocator, kept: std.mem.Allocator };
+
 pub const Level = struct {
-    arena: std.heap.ArenaAllocator,
+    /// Memory of a level that owns what it holds; none when parsed with
+    /// `parseKept`, whose caller owns it.
+    arena: ?std.heap.ArenaAllocator = null,
     name: []const u8,
     version: [2]u32,
     token_checksum: u32,
@@ -192,8 +199,16 @@ pub const Level = struct {
     pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Level {
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
-        const a = arena.allocator();
-        var reader = try Tokens.init(a, bytes, ".LVT");
+        var level = try parseKept(.{ .work = arena.allocator(), .kept = arena.allocator() }, bytes);
+
+        level.arena = arena;
+
+        return level;
+    }
+
+    pub fn parseKept(memory: Memory, bytes: []const u8) !Level {
+        const a = memory.kept;
+        var reader = try Tokens.init(memory.work, bytes, ".LVT");
 
         try reader.token(0, 2);
         if (try reader.u32Value() != 1 or try reader.u32Value() != 1)
@@ -202,7 +217,7 @@ pub const Level = struct {
         try reader.token(1, 1);
 
         const full_name = try reader.string();
-        const name = full_name[0..@min(full_name.len, 32)];
+        const name = try a.dupe(u8, full_name[0..@min(full_name.len, 32)]);
         var version: [2]u32 = .{ 0, 0 };
 
         if (try reader.optional(2, 2)) version = .{ try reader.u32Value(), try reader.u32Value() };
@@ -225,7 +240,7 @@ pub const Level = struct {
 
         if (try reader.optional(7, 1)) {
             const full_music = try reader.string();
-            music = full_music[0..@min(full_music.len, 32)];
+            music = try a.dupe(u8, full_music[0..@min(full_music.len, 32)]);
         }
 
         try reader.token(8, 2);
@@ -278,7 +293,6 @@ pub const Level = struct {
         if (reader.cursor != reader.bytes.len) return error.TrailingLevelData;
 
         const result: Level = .{
-            .arena = arena,
             .name = name,
             .version = version,
             .token_checksum = reader.checksum,
@@ -298,7 +312,7 @@ pub const Level = struct {
     }
 
     pub fn deinit(self: *Level) void {
-        self.arena.deinit();
+        if (self.arena) |*arena| arena.deinit();
         self.* = undefined;
     }
 
@@ -423,14 +437,24 @@ pub const Spawn = struct {
 };
 
 pub const Objects = struct {
-    arena: std.heap.ArenaAllocator,
+    /// As `Level.arena`.
+    arena: ?std.heap.ArenaAllocator = null,
     name: []const u8,
     entries: []Object,
 
     pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Objects {
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
-        var reader = try Tokens.init(arena.allocator(), bytes, ".OBT");
+        var objects = try parseKept(.{ .work = arena.allocator(), .kept = arena.allocator() }, bytes);
+
+        objects.arena = arena;
+
+        return objects;
+    }
+
+    pub fn parseKept(memory: Memory, bytes: []const u8) !Objects {
+        const a = memory.kept;
+        var reader = try Tokens.init(memory.work, bytes, ".OBT");
 
         try reader.token(0, 2);
         if (try reader.u32Value() != 1 or try reader.u32Value() != 0)
@@ -438,15 +462,15 @@ pub const Objects = struct {
 
         var name: []const u8 = "";
 
-        if (try reader.optional(1, 1)) name = try reader.string();
+        if (try reader.optional(1, 1)) name = try a.dupe(u8, try reader.string());
 
         try reader.token(2, 1);
-        const entries = try arena.allocator().alloc(Object, try reader.count());
+        const entries = try a.alloc(Object, try reader.count());
 
         for (entries) |*entry| {
             try reader.token(3, 11);
 
-            const object_name = try reader.string();
+            const object_name = try a.dupe(u8, try reader.string());
             const id = try reader.u32Value();
             const sector_id = try reader.u32Value();
             const position = try reader.vec3();
@@ -470,11 +494,11 @@ pub const Objects = struct {
 
         if (reader.cursor != reader.bytes.len) return error.TrailingObjectsData;
 
-        return .{ .arena = arena, .name = name, .entries = entries };
+        return .{ .name = name, .entries = entries };
     }
 
     pub fn deinit(self: *Objects) void {
-        self.arena.deinit();
+        if (self.arena) |*arena| arena.deinit();
         self.* = undefined;
     }
 
@@ -711,7 +735,11 @@ fn readNames(
     for (names) |*name| {
         try reader.token(id, 1);
         const raw = try reader.string();
-        name.* = if (pcx_name) try std.fmt.allocPrint(a, "{s}.pcx", .{basename(raw)}) else raw;
+        name.* = if (pcx_name) try std.fmt.allocPrint(
+            a,
+            "{s}.pcx",
+            .{basename(raw)},
+        ) else try a.dupe(u8, raw);
         if (pcx_name and name.len > 32) return error.UnsupportedLevelResourceName;
     }
 
@@ -738,7 +766,7 @@ fn readSector(a: std.mem.Allocator, reader: *Tokens) !Sector {
     if (try reader.peek() == 16) {
         const count = try reader.header(16);
         if (count > 1) return error.InvalidLevelTokenArguments;
-        if (count == 1) name = try reader.string();
+        if (count == 1) name = try a.dupe(u8, try reader.string());
     }
 
     try reader.token(17, 1);
@@ -755,7 +783,10 @@ fn readSector(a: std.mem.Allocator, reader: *Tokens) !Sector {
     )) try reader.vec3() else .{ .x = 0, .y = 0, .z = 0 };
 
     const vadjoin: i32 = if (try reader.optional(24, 1)) try reader.i32Value() else -1;
-    const floor_sound: []const u8 = if (try reader.optional(25, 1)) try reader.string() else "";
+    const floor_sound: []const u8 = if (try reader.optional(25, 1)) try a.dupe(
+        u8,
+        try reader.string(),
+    ) else "";
 
     try reader.token(26, 5);
     var floor = try readPlane(reader);

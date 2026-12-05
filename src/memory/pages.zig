@@ -2,6 +2,9 @@
 //! On macOS and Linux the system hands out real memory page by page where
 //! the game writes, so a large range for the growing setting costs nothing
 //! until it is used. Windows commits the whole range up front.
+//! In the browser, emscripten owns the page's memory: its allocator hands out
+//! ranges from the fixed memory the page starts with. Zig's own wasm page
+//! allocator would grow that memory behind emscripten's back.
 //! TODO: Reserve without committing on Windows when the growing setting is
 //! built there, and decommit in `release`.
 
@@ -10,18 +13,25 @@ const std = @import("std");
 
 const page_alignment: std.mem.Alignment = .fromByteUnits(std.heap.page_size_min);
 
+/// Where whole pages come from: the system's pages, or emscripten's allocator
+/// in the browser.
+pub const system: std.mem.Allocator = if (builtin.os.tag == .emscripten)
+    std.heap.c_allocator
+else
+    std.heap.page_allocator;
+
 /// Takes `bytes` of addresses, a whole number of pages.
 pub fn take(bytes: usize) error{OutOfMemory}![]align(std.heap.page_size_min) u8 {
     std.debug.assert(bytes > 0);
     std.debug.assert(bytes % std.heap.pageSize() == 0);
 
-    return std.heap.page_allocator.alignedAlloc(u8, page_alignment, bytes);
+    return system.alignedAlloc(u8, page_alignment, bytes);
 }
 
 pub fn giveBack(range: []align(std.heap.page_size_min) u8) void {
     std.debug.assert(range.len > 0);
 
-    std.heap.page_allocator.free(range);
+    system.free(range);
 }
 
 /// Hands the whole pages inside `memory` back to the system; the addresses

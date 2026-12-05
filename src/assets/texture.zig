@@ -143,8 +143,12 @@ pub fn loadInitial(allocator: std.mem.Allocator, archive: Archive, name: []const
 
     if (!std.ascii.endsWithIgnoreCase(name, ".atx")) return error.UnsupportedTextureFormat;
 
-    // The animation keeps the frame names it was parsed from.
-    const animation = try atx.Animation.parse(allocator, try archive.keepForLevel(name, 0));
+    const animation = blk: {
+        const file = try archive.borrow(name, 0);
+        defer file.release();
+
+        break :blk try atx.Animation.parse(allocator, file.bytes);
+    };
     errdefer animation.deinit(allocator);
     const initial_name = animation.initialTexture() orelse return error.AtXHasNoTexture;
     if (!std.ascii.endsWithIgnoreCase(initial_name, ".pcx")) return error.UnsupportedTextureFormat;
@@ -261,7 +265,7 @@ test "Train missing texture entries use the reference DEFAULT PCX" {
 }
 
 test "TXTM rotation, bottom trim, and transparency flags match crop" {
-    var data = [_]u8{0} ** (128 + 16 + 769);
+    var data: [128 + 16 + 769]u8 = @splat(0);
     @memcpy(data[0..4], &[_]u8{ 10, 5, 1, 8 });
 
     std.mem.writeInt(u16, data[8..10], 3, .little);
@@ -282,7 +286,7 @@ test "TXTM rotation, bottom trim, and transparency flags match crop" {
 }
 
 test "TXTM crop preserves final-row exclusion and width comparison quirks" {
-    var data = [_]u8{0} ** (128 + 8 + 769);
+    var data: [128 + 8 + 769]u8 = @splat(0);
     @memcpy(data[0..4], &[_]u8{ 10, 5, 1, 8 });
 
     std.mem.writeInt(u16, data[8..10], 3, .little);

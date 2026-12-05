@@ -84,11 +84,11 @@ pub fn FixedList(comptime T: type, comptime Full: type) type {
 fn fullError(comptime Full: type) Full {
     const errors = @typeInfo(
         Full,
-    ).error_set orelse @compileError("FixedList needs a named error set");
+    ).error_set.error_names orelse @compileError("FixedList needs a named error set");
 
     if (errors.len != 1) @compileError("FixedList needs an error set with exactly one error");
 
-    return @field(Full, errors[0].name);
+    return @field(Full, errors[0]);
 }
 
 const TestFull = error{TestListFull};

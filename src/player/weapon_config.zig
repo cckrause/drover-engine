@@ -143,8 +143,8 @@ pub const Config = struct {
             i32,
         ) or kick_angle > std.math.maxInt(i32)) return error.InvalidWeaponKick;
 
-        for (result.modes) |mode| inline for (std.meta.fields(Mode)) |member| {
-            if (!std.math.isFinite(@field(mode, member.name))) return error.InvalidWeaponFloat;
+        for (result.modes) |mode| inline for (@typeInfo(Mode).@"struct".field_names) |name| {
+            if (!std.math.isFinite(@field(mode, name))) return error.InvalidWeaponFloat;
         };
 
         return result;
@@ -183,16 +183,7 @@ test "weapon metadata rejects invalid floating point conversions" {
             "../assets/item.zig",
         ).Field{.{ .name = name, .value = .{ .float = std.math.nan(f32) } }};
 
-        var item: Item = .{
-            .arena = std.heap.ArenaAllocator.init(std.testing.allocator),
-            .name = "",
-            .function = "",
-            .animation = "",
-            .fields = &entries,
-            .ignored_directives = &.{},
-        };
-
-        defer item.arena.deinit();
+        const item: Item = .{ .fields = &entries };
 
         try std.testing.expectError(
             error.InvalidWeaponFloat,

@@ -83,9 +83,9 @@ pub const Weapon = struct {
         try sound.write(writer, self.reload_sound);
         try sound.write(writer, self.extra_sound);
 
-        for (self.modes) |mode| inline for (std.meta.fields(
+        for (self.modes) |mode| inline for (@typeInfo(
             Mode,
-        )) |field| try writer.float(@field(mode, field.name));
+        ).@"struct".field_names) |name| try writer.float(@field(mode, name));
 
         try writer.integer(i32, self.flash);
         try writer.float(self.kick);
@@ -146,9 +146,9 @@ pub const Weapon = struct {
         result.extra_sound = try sound.read(reader, a);
 
         for (&result.modes) |*mode| {
-            inline for (std.meta.fields(
+            inline for (@typeInfo(
                 Mode,
-            )) |field| @field(mode, field.name) = try reader.float();
+            ).@"struct".field_names) |name| @field(mode, name) = try reader.float();
         }
 
         result.flash = try reader.integer(i32);
@@ -552,14 +552,13 @@ pub fn apply(session: anytype, audio: anytype, value: State) !void {
         if (try archive.contains(value.definition, 0)) break archive;
     } else return error.MissingSavedPlayerDefinition;
 
-    var cid = try cid_archive.parsed(value.definition, 0, @import("../assets/item.zig").Item.parse, .{a});
-    defer cid.deinit();
+    const cid = (try cid_archive.item(value.definition, 0)).?;
 
-    try @import("../audio/registration.zig").player(session, &cid, session.animation_time);
+    try @import("../audio/registration.zig").player(session, cid, session.animation_time);
     inventory.clock = session.animation_time;
 
-    try inventory.startItems(a, &archives, &cid);
-    try session.applyPlayerBindFlags(&cid);
+    try inventory.startItems(a, &archives, cid);
+    try session.applyPlayerBindFlags(cid);
     try @import("../audio/registration.zig").playerBlips(session, session.animation_time);
     try inventory.releaseAllSounds();
 

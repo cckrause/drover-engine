@@ -36,13 +36,16 @@ pub fn build(b: *std.Build) void {
 
     options.addOption(?[]const u8, "mission", if (mission) |selected| @tagName(selected) else null);
     engine.addOptions("build_options", options);
-    addMemoryChecks(b, target, optimize, options);
 
+    // The installer, whose disc image reader the game also reads from.
     const asset_installer = b.createModule(.{
         .root_source_file = b.path("modules/asset_installer/src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
+
+    addMemoryChecks(b, target, optimize, options, asset_installer);
+    addWeb(b, optimize, options, memory_profile);
 
     engine.addImport("asset_installer", asset_installer);
 
@@ -61,7 +64,7 @@ pub fn build(b: *std.Build) void {
 
     run.step.dependOn(b.getInstallStep());
 
-    if (b.args) |args| run.addArgs(args);
+    run.addPassthruArgs();
 
     b.step("run", "Run the game").dependOn(&run.step);
 
@@ -83,6 +86,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run the engine tests");
 
     tests.root_module.addOptions("build_options", options);
+    tests.root_module.addImport("asset_installer", asset_installer);
     test_step.dependOn(&b.addRunArtifact(tests).step);
 
     const installer_tests = b.addTest(.{ .root_module = asset_installer });
@@ -133,6 +137,7 @@ pub fn build(b: *std.Build) void {
 
     addSdl(b, audio_tests.root_module, sdl_prefix);
     audio_tests.root_module.addOptions("build_options", options);
+    audio_tests.root_module.addImport("asset_installer", asset_installer);
     b.step(
         "test-audio",
         "Play game audio through SDL's dummy device",
@@ -152,6 +157,7 @@ pub fn build(b: *std.Build) void {
 
     addEnet(b, network_tests.root_module);
     network_tests.root_module.addOptions("build_options", options);
+    network_tests.root_module.addImport("asset_installer", asset_installer);
     network_step.dependOn(&b.addRunArtifact(network_tests).step);
 
     // A host and a joining game in one process; the engine tests its root
@@ -167,6 +173,7 @@ pub fn build(b: *std.Build) void {
 
     addEnet(b, join_tests.root_module);
     join_tests.root_module.addOptions("build_options", options);
+    join_tests.root_module.addImport("asset_installer", asset_installer);
     network_step.dependOn(&b.addRunArtifact(join_tests).step);
 }
 
@@ -175,6 +182,7 @@ fn addMemoryChecks(
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     options: *std.Build.Step.Options,
+    asset_installer: *std.Build.Module,
 ) void {
     const check = b.addObject(.{ .name = "memory-check", .root_module = b.createModule(.{
         .root_source_file = b.path("src/memory_check.zig"),
@@ -183,6 +191,7 @@ fn addMemoryChecks(
     }) });
 
     check.root_module.addOptions("build_options", options);
+    check.root_module.addImport("asset_installer", asset_installer);
     b.step(
         "check-memory",
         "Check the target's memory layout and that its deepest stack fits, without SDL or execution",
@@ -195,6 +204,7 @@ fn addMemoryChecks(
     }) });
 
     report.root_module.addOptions("build_options", options);
+    report.root_module.addImport("asset_installer", asset_installer);
 
     b.step(
         "memory-report",
@@ -202,8 +212,129 @@ fn addMemoryChecks(
     ).dependOn(&b.addRunArtifact(report).step);
 }
 
+/// Links SDL2 and gives `module` its translated headers as `sdl_c`.
+/// Builds the engine for the browser: Zig compiles it to a library for
+/// wasm32-emscripten, and emcc links it with emscripten's SDL2 into
+/// `zig-out/web/drover.{js,wasm}`. There is no network driver in the browser.
+fn addWeb(
+    b: *std.Build,
+    optimize: std.builtin.OptimizeMode,
+    options: *std.Build.Step.Options,
+    memory_profile: memory_profiles.Profile,
+) void {
+    const web_step = b.step("web", "Build the browser version (needs emscripten; see -Demscripten)");
+    const emscripten = b.option(
+        []const u8,
+        "emscripten",
+        "emscripten folder holding emcc and cache/sysroot (default: $EMSDK/upstream/emscripten)",
+    ) orelse if (b.graph.environ_map.get("EMSDK")) |emsdk|
+        b.pathJoin(&.{ emsdk, "upstream", "emscripten" })
+    else {
+        web_step.dependOn(&b.addFail("web needs emscripten: set EMSDK or pass -Demscripten=<folder with emcc>").step);
+        return;
+    };
+    const limits = memory_profiles.get(memory_profile);
+
+    if (limits.setting != .fixed) {
+        web_step.dependOn(&b.addFail("web needs a fixed memory profile; the browser page does not grow").step);
+        return;
+    }
+
+    const target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .emscripten });
+    const sysroot = b.pathJoin(&.{ emscripten, "cache", "sysroot", "include" });
+    const engine = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+
+    engine.addOptions("build_options", options);
+    engine.addImport("asset_installer", b.createModule(.{
+        .root_source_file = b.path("modules/asset_installer/src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    }));
+
+    const headers = b.addTranslateC(.{
+        .root_source_file = b.path("src/platform/sdl.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+
+    headers.addSystemIncludePath(.{ .cwd_relative = sysroot });
+    headers.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ sysroot, "SDL2" }) });
+    engine.addImport("sdl_c", headers.createModule());
+
+    const library = b.addLibrary(.{ .linkage = .static, .name = "drover", .root_module = engine });
+
+    // The engine's 80-bit float math needs Zig's soft-float routines, which
+    // emscripten's runtime does not have.
+    library.bundle_compiler_rt = true;
+    const link = b.addSystemCommand(&.{b.pathJoin(&.{ emscripten, "emcc" })});
+
+    link.addArtifactArg(library);
+    link.addArg("--js-library");
+    link.addFileArg(b.path("web/js/drover_lib.js"));
+    link.addArgs(&.{
+        "-sUSE_SDL=2",
+        "-sASYNCIFY",
+        "-sFORCE_FILESYSTEM",
+        "-lidbfs.js",
+        // The page mounts the storage folder and puts chosen files in place.
+        "-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,addRunDependency,removeRunDependency",
+        b.fmt("-sSTACK_SIZE={d}", .{web_stack_bytes}),
+        b.fmt("-sASYNCIFY_STACK_SIZE={d}", .{web_asyncify_stack_bytes}),
+        b.fmt("-sINITIAL_MEMORY={d}", .{webMemoryBytes(limits.heap_bytes)}),
+        if (optimize == .debug) "-O0" else "-O2",
+        // Function names in the browser's stack traces.
+        "--profiling-funcs",
+        "-o",
+    });
+
+    const script = link.addOutputFileArg("drover.js");
+
+    web_step.dependOn(&b.addInstallDirectory(.{
+        .source_dir = script.dirname(),
+        .install_dir = .prefix,
+        .install_subdir = "web",
+    }).step);
+    web_step.dependOn(&b.addInstallFile(b.path("web/index.html"), "web/index.html").step);
+    web_step.dependOn(&b.addInstallFile(b.path("web/js/page.js"), "web/js/page.js").step);
+}
+
+/// The browser's stack for the game's main loop, the same as a macOS main
+/// thread gets.
+const web_stack_bytes = 8 << 20;
+
+/// Where Asyncify keeps the paused call chain while the browser runs. The
+/// engine's waits sit deep inside menus, movies and level frames.
+const web_asyncify_stack_bytes = 1 << 20;
+
+/// emscripten's own memory beyond the stack and the game's heap: program
+/// data, its allocator's bookkeeping and Asyncify's saved call chain.
+const web_room_bytes = 16 << 20;
+
+/// The page's whole memory, fixed for its lifetime: the game's heap (block
+/// and small heap) plus the stack and emscripten's room, in whole 64 KiB
+/// wasm pages.
+fn webMemoryBytes(heap_bytes: u64) u64 {
+    const wasm_page = 64 << 10;
+
+    return std.mem.alignForward(u64, heap_bytes + web_stack_bytes + web_room_bytes, wasm_page);
+}
+
 fn addSdl(b: *std.Build, module: *std.Build.Module, prefix: []const u8) void {
-    module.addIncludePath(.{ .cwd_relative = b.fmt("{s}/include/SDL2", .{prefix}) });
+    const include: std.Build.LazyPath = .{ .cwd_relative = b.fmt("{s}/include/SDL2", .{prefix}) };
+    const headers = b.addTranslateC(.{
+        .root_source_file = b.path("src/platform/sdl.h"),
+        .target = module.resolved_target.?,
+        .optimize = module.optimize.?,
+    });
+
+    headers.addIncludePath(include);
+    module.addImport("sdl_c", headers.createModule());
+    module.addIncludePath(include);
     module.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
     module.addRPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
     module.linkSystemLibrary("SDL2", .{ .use_pkg_config = .no });
@@ -212,6 +343,13 @@ fn addSdl(b: *std.Build, module: *std.Build.Module, prefix: []const u8) void {
 /// ENet is compiled into the program rather than linked as a library, so the
 /// network driver has no runtime dependency to install.
 fn addEnet(b: *std.Build, module: *std.Build.Module) void {
+    const headers = b.addTranslateC(.{
+        .root_source_file = b.path("vendor/enet/enet.h"),
+        .target = module.resolved_target.?,
+        .optimize = module.optimize.?,
+    });
+
+    module.addImport("enet_c", headers.createModule());
     module.addIncludePath(b.path("vendor/enet"));
     module.addCSourceFile(.{ .file = b.path("vendor/enet/enet.c") });
 
@@ -255,5 +393,8 @@ fn macosBundle(b: *std.Build, exe: *std.Build.Step.Compile) *std.Build.Step.Run 
 
     b.getInstallStep().dependOn(&b.addInstallFile(plist, contents ++ "/Info.plist").step);
 
-    return b.addSystemCommand(&.{b.getInstallPath(.{ .custom = contents ++ "/MacOS" }, "drover")});
+    return b.addRunFile(.{ .relative = .{
+        .base = .install_prefix,
+        .sub_path = contents ++ "/MacOS/drover",
+    } });
 }

@@ -49,8 +49,7 @@ pub fn preload(session: anytype, allocator: std.mem.Allocator) !void {
         const name = try std.fmt.allocPrint(a, "{s}.ITM", .{std.fs.path.stem(object.name)});
         if (!try session.object_archive.contains(name, 0)) continue;
 
-        var item = try session.object_archive.parsed(name, 0, Item.parse, .{a});
-        defer item.deinit();
+        const item = (try session.object_archive.item(name, 0)).?;
 
         if (!std.mem.eql(u8, item.function, "Node_New")) continue;
 

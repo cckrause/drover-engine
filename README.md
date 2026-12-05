@@ -127,7 +127,7 @@ archive names, its disc layout) lives in
 A ready-to-run Mac download isn't available yet; it's on the
 [roadmap](#-roadmap). Until then, build it yourself.
 
-Needs [Zig](https://ziglang.org) 0.16 and SDL2. ENet is built in from
+Needs [Zig](https://ziglang.org) 0.17.1 and SDL2. ENet is built in from
 [`vendor/`](vendor/), so there is nothing else to install.
 
 ```sh

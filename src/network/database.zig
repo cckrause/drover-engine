@@ -126,12 +126,12 @@ pub const Packed = struct {
 
     pub fn object(self: Packed) ?Object {
         // Only `pack` writes `head`, so its top bits always name a tag.
-        std.debug.assert(self.head >> index_bits <= @intFromEnum(Tag.leaked));
+        std.debug.assert(self.head >> index_bits <= @backingInt(Tag.leaked));
 
         const packed_index = self.head & index_mask;
         const index: usize = if (packed_index == index_mask) std.math.maxInt(usize) else packed_index;
 
-        return switch (@as(Tag, @enumFromInt(self.head >> index_bits))) {
+        return switch (@as(Tag, @fromBackingInt(@intCast(self.head >> index_bits)))) {
             .none => null,
             .wall => .{ .wall = .{ .sector = index, .wall = self.second } },
             .sector => .{ .sector = index },
@@ -159,7 +159,7 @@ pub const Packed = struct {
         const packed_index: u32 = if (local_player) index_mask else @intCast(first);
 
         return .{
-            .head = @as(u32, @intFromEnum(tag)) << index_bits | packed_index,
+            .head = @as(u32, @backingInt(tag)) << index_bits | packed_index,
             .second = @intCast(second),
         };
     }
@@ -173,7 +173,7 @@ pub const Database = struct {
     allocator: std.mem.Allocator,
     /// Every table the game can hold, made when it opens.
     pool: []Table,
-    pool_used: std.StaticBitSet(Kind.network.tables()) = .initEmpty(),
+    pool_used: std.StaticBitSet(Kind.network.tables()) = .empty,
     record: message.GameRecord = .{},
     tables: [router_module.client_slots]?*Table = @splat(null),
     last: [router_module.client_slots]u32 = @splat(0),
@@ -984,7 +984,7 @@ pub const Database = struct {
                 const code = self.strip(bytes);
                 const sender = self.senderActor(bytes);
 
-                const game_code: MessageCode = @enumFromInt(code);
+                const game_code: MessageCode = @fromBackingInt(@intCast(code));
 
                 if (game_code.reachesGenerators() or game_code.movesWallFrame()) return self.hold(
                     bytes,
@@ -1029,7 +1029,7 @@ pub const Database = struct {
                     .{message.client(sender)},
                 );
 
-                if (@as(MessageCode, @enumFromInt(code)).reachesGenerators()) {
+                if (@as(MessageCode, @fromBackingInt(@intCast(code))).reachesGenerators()) {
                     if (bytes.len < message.words_size) return error.MalformedNetworkMessage;
 
                     return self.hold(
@@ -1465,7 +1465,7 @@ test "asking the server for an item takes no game memory" {
     try requestServerCreate(&router, place);
 
     var too_long = place;
-    too_long.name = "x" ** 0x100;
+    too_long.name = &@as([0x100]u8, @splat('x'));
 
     try std.testing.expectError(
         error.MalformedNetworkMessage,

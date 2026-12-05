@@ -1,15 +1,36 @@
 //! Music: the cue list and the ordered command records that drive it.
 //!
-//! Strings point into the loaded file; the arrays are owned. A malformed
-//! file is rejected here, because the layers above take the arrays at face
-//! value.
+//! The script owns its arrays and keeps no pointer into the file, so the
+//! file can go once it is parsed. A malformed file is rejected here, because
+//! the layers above take the arrays at face value.
 
 const std = @import("std");
 const fixtures = @import("../testing/fixtures.zig");
 
 pub const default_volume: u7 = 28;
 
-pub const Track = struct { disc: []const u8, number: u8 };
+pub const Track = struct {
+    /// The file gives a disc name of at most 16 characters.
+    disc_name: [16]u8,
+    disc_len: u8,
+    number: u8,
+
+    pub fn init(disc_text: []const u8, number: u8) Track {
+        std.debug.assert(disc_text.len <= 16);
+
+        var track: Track = .{ .disc_name = @splat(0), .disc_len = @intCast(disc_text.len), .number = number };
+        @memcpy(track.disc_name[0..disc_text.len], disc_text);
+
+        return track;
+    }
+
+    pub fn disc(self: *const Track) []const u8 {
+        return self.disc_name[0..self.disc_len];
+    }
+};
+
+/// Commands one cue block may hold. The shipped scripts use at most two.
+const max_cue_commands = 64;
 
 pub const Command = union(enum) { track: Track, goto: u8 };
 
@@ -56,8 +77,8 @@ pub const Script = struct {
             const index: usize = @intCast(number - 1);
             if (!prefix(try lines.required(), "BEGIN")) return error.MissingMusicCueBegin;
 
-            var commands: std.ArrayList(Command) = .empty;
-            defer commands.deinit(allocator);
+            var buffer: [max_cue_commands]Command = undefined;
+            var commands: std.ArrayList(Command) = .initBuffer(&buffer);
 
             while (true) {
                 const command_line = try lines.required();
@@ -72,23 +93,22 @@ pub const Script = struct {
                     const track: u8 = @truncate(@as(u32, @bitCast(atoi(track_text))));
                     if (track == 0 or track > 99) return error.InvalidMusicTrack;
 
-                    try commands.append(
-                        allocator,
-                        .{ .track = .{ .disc = disc, .number = track } },
-                    );
+                    commands.appendBounded(.{ .track = .init(disc, track) }) catch return error.TooManyMusicCueCommands;
                 } else if (scan.literal("GOTO_CUE")) {
                     const target_text = scan.word16() orelse return error.InvalidMusicCue;
                     const target: u8 = @truncate(@as(u32, @bitCast(atoi(target_text) -% 1)));
                     if (target >= cues.len) return error.InvalidMusicCue;
-                    try commands.append(allocator, .{ .goto = target });
+                    commands.appendBounded(.{ .goto = target }) catch return error.TooManyMusicCueCommands;
                 } else return error.UnsupportedMusicCommand;
             }
 
-            try commands.appendSlice(allocator, cues[index]);
-            allocator.free(cues[index]);
+            // A cue given again puts its new commands before the old ones.
+            const merged = try allocator.alloc(Command, commands.items.len + cues[index].len);
 
-            cues[index] = &.{};
-            cues[index] = try commands.toOwnedSlice(allocator);
+            @memcpy(merged[0..commands.items.len], commands.items);
+            @memcpy(merged[commands.items.len..], cues[index]);
+            allocator.free(cues[index]);
+            cues[index] = merged;
         }
 
         for (cues) |cue| if (cue.len == 0) return error.EmptyMusicCue;
@@ -335,7 +355,7 @@ test "Hideout MSC plays CD1 tracks2 4 3 and jumps back to cue1" {
     var track = (try player.start()).?;
 
     for ([_]u8{ 2, 4, 3, 2, 4, 3, 2 }) |number| {
-        try std.testing.expect(std.ascii.eqlIgnoreCase("OUTLAWS_1", track.disc));
+        try std.testing.expect(std.ascii.eqlIgnoreCase("OUTLAWS_1", track.disc()));
         try std.testing.expectEqual(number, track.number);
         track = (try player.finished()).?;
     }
@@ -439,7 +459,7 @@ test "all six CD1 MSC loaders and playback sequences match the reference" {
             for (wanted, found) |command, actual| switch (actual) {
                 .track => |track| {
                     try std.testing.expectEqual(@as(u32, 1), command.kind);
-                    try std.testing.expectEqualStrings(command.disc, track.disc);
+                    try std.testing.expectEqualStrings(command.disc, track.disc());
                     try std.testing.expectEqual(command.number, track.number);
                 },
                 .goto => |target| {
@@ -457,7 +477,7 @@ test "all six CD1 MSC loaders and playback sequences match the reference" {
             if (track) |actual| {
                 const wanted = expected.plays[played];
 
-                try std.testing.expectEqualStrings(wanted.disc, actual.disc);
+                try std.testing.expectEqualStrings(wanted.disc, actual.disc());
                 try std.testing.expectEqual(wanted.track, actual.number);
                 try std.testing.expectEqual(@as(u32, 0), wanted.flags);
                 try std.testing.expectEqual(@as(u32, 0), wanted.kind);
@@ -519,7 +539,7 @@ test "restored music restarts the saved cue head" {
 
             try std.testing.expectEqual(case.actual_cue, player.cue);
             try std.testing.expectEqual(case.plays[0].track, track.number);
-            try std.testing.expectEqualStrings(case.plays[0].disc, track.disc);
+            try std.testing.expectEqualStrings(case.plays[0].disc, track.disc());
             try std.testing.expect(player.active);
             try std.testing.expectEqual(@as(usize, 0), player.command);
         }

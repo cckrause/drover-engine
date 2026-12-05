@@ -13,10 +13,11 @@ const campaign = @import("../campaign.zig");
 const input = @import("../player/input.zig");
 const Session = @import("session.zig").Session;
 const fixtures = @import("../testing/fixtures.zig");
+const GameFiles = @import("../platform/GameFiles.zig");
 
 fn press(packet: *input.Packet, slot: input.Slot, frame: usize, period: usize, offset: usize) void {
     const phase = (frame + period - offset) % period;
-    packet.entries[@intFromEnum(slot)] = if (phase == 0)
+    packet.entries[@backingInt(slot)] = if (phase == 0)
         .{ .value = 1, .flags = .{ .absolute = true, .pressed = true } }
     else if (phase == 1) .{ .flags = .{ .released = true } } else .{};
 }
@@ -60,25 +61,25 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
         var packet: input.Packet = .{};
 
         packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.forward,
             )
         ] = .{ .value = if (frame % 700 < 500) 2560 else -2560, .flags = .{ .absolute = true } };
 
         packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.turn,
             )
         ] = .{ .value = if (frame % 300 < 40) 3000 else 0 };
 
-        packet.entries[@intFromEnum(input.Slot.speed)] = .{ .value = 100, .flags = .{ .unscaled = true } };
+        packet.entries[@backingInt(input.Slot.speed)] = .{ .value = 100, .flags = .{ .unscaled = true } };
 
         press(&packet, .fire, frame, 20, 0);
         press(&packet, .use, frame, 90, 0);
         press(&packet, .nudge, frame, 90, 45);
 
         if (frame % 1500 == 750) packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.weapon,
             )
         ] = .{ .value = @intCast(2 + (frame / 1500) % 5), .flags = .{ .absolute = true, .pressed = true } };
@@ -101,15 +102,46 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
     try std.testing.expect(session.actors.len > actors);
 }
 
-test "memory budget: every campaign level opens and plays in the original's resource store" {
+test "memory budget: every campaign level opens and plays in the original's resource store, keeping no file for the level but its sound samples" {
+    const files = GameFiles.init(std.testing.io);
+    const peak = playEveryLevel(files, "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB") catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+
+    try std.testing.expect(peak > 0);
+}
+
+test "memory budget: every campaign level read from the disc images takes the same resource store as from a folder" {
+    var images = GameFiles.init(std.testing.io);
+    defer images.close();
+
+    try fixtures.openDiscImages(&images, true);
+
+    var buffer: [64]u8 = undefined;
+    // Patches come from a folder either way.
+    const from_images = playEveryLevel(images, try GameFiles.imageDataPath(&buffer)) catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+    const from_folder = playEveryLevel(GameFiles.init(std.testing.io), "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB") catch |err| switch (err) {
+        error.FileNotFound => return error.SkipZigTest,
+        else => return err,
+    };
+
+    try std.testing.expectEqual(from_folder, from_images);
+}
+
+/// Opens and plays every campaign level from `data_path`; returns the most
+/// the resource store held.
+fn playEveryLevel(files: GameFiles, data_path: []const u8) !usize {
     const a = std.testing.allocator;
     const ResourceStore = @import("../platform/ResourceStore.zig");
     const limits = @import("../memory/limits.zig").current;
     const mission = @import("../platform/mission.zig");
-    const data_path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
     var run_memory = std.heap.ArenaAllocator.init(a);
     defer run_memory.deinit();
-    const store = try ResourceStore.create(a, std.testing.io, .{
+    const store = try ResourceStore.create(a, files, .{
         .cap_bytes = @intCast(limits.resource_bytes),
         .records = limits.resource_handles,
         .run_memory = run_memory.allocator(),
@@ -118,16 +150,9 @@ test "memory budget: every campaign level opens and plays in the original's reso
 
     defer store.destroy(a);
 
-    store.mount(.system_1, data_path) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
-
+    try store.mount(.system_1, data_path);
     // The game starts with every patch by default.
-    @import("../platform/patches.zig").mount(store, .latest) catch |err| switch (err) {
-        error.FileNotFound => return error.SkipZigTest,
-        else => return err,
-    };
+    try @import("../platform/patches.zig").mount(store, .latest);
 
     const system = store.archive(.system_1);
     var mounts = mission.Mounts.init(data_path, system);
@@ -144,6 +169,7 @@ test "memory budget: every campaign level opens and plays in the original's reso
         try mission.select(&startup, entry.name);
         const event = try startup.levelForDiagnostics();
 
+        // A copy of the game with only its first disc stops there.
         mounts.selectDisc(event.disc) catch |err| switch (err) {
             error.FileNotFound => break,
             else => return err,
@@ -156,6 +182,7 @@ test "memory budget: every campaign level opens and plays in the original's reso
 
     try std.testing.expect(levels > 0);
     try std.testing.expect(store.peak_bytes <= store.cap);
+    return store.peak_bytes;
 }
 
 fn nthLevel(startup: *const campaign.Startup, wanted: usize) ?@import("../assets/rcp.zig").Entry {
@@ -183,8 +210,11 @@ fn playLevel(
     );
     defer session.deinit();
 
+    // Every file is read once and let go; the level keeps only what was
+    // parsed from it.
+    try expectNoFileKept(session);
     try session.bindAudio(audio);
-    try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
+    try audio.beginLevel(session.arena.allocator(), &session.level, session.geometry_archive, 0);
     defer audio.endLevel();
 
     var frame: usize = 0;
@@ -192,12 +222,14 @@ fn playLevel(
     while (frame < 600) : (frame += 1) {
         var packet: input.Packet = .{};
 
-        packet.entries[@intFromEnum(input.Slot.forward)] = .{ .value = 2560, .flags = .{ .absolute = true } };
-        packet.entries[@intFromEnum(input.Slot.turn)] = .{ .value = if (frame % 300 < 40) 3000 else 0 };
+        packet.entries[@backingInt(input.Slot.forward)] = .{ .value = 2560, .flags = .{ .absolute = true } };
+        packet.entries[@backingInt(input.Slot.turn)] = .{ .value = if (frame % 300 < 40) 3000 else 0 };
         press(&packet, .fire, frame, 20, 0);
         press(&packet, .use, frame, 90, 0);
         try session.advanceWithAudio(&packet, 16, audio);
     }
+
+    try expectNoFileKept(session);
 }
 
 test "memory budget: Hideout hands blood's actor slots out again instead of taking new ones" {
@@ -299,10 +331,25 @@ test "memory budget: leaving a level for a story movie and coming back keeps the
             carry = try session.campaignState(try startup.carrySlot(), a);
         }
 
-        _ = try @import("../video/frames.zig").renderFrames(&scratch, std.testing.io, movie_path, 60, pixels);
+        const files = @import("../platform/GameFiles.zig").init(std.testing.io);
+        _ = try @import("../video/frames.zig").renderFrames(&scratch, &files, movie_path, 60, pixels);
         peak.* = block.peak;
     }
 
     try std.testing.expectEqual(peaks[0], peaks[1]);
     try std.testing.expectEqual(peaks[1], peaks[2]);
+}
+
+/// Files kept for the level are only sound samples, whose sound data play
+/// uses as it is; every other file was let go once parsed.
+fn expectNoFileKept(session: *const Session) !void {
+    var buffer: [256]@import("../assets/lab.zig").Entry = undefined;
+    const entries = try session.geometry_archive.store.levelEntries(&buffer);
+
+    for (entries) |entry| {
+        if (entry.resource_type != @import("../audio/asset.zig").resource_type) {
+            std.debug.print("kept for the level: {s}\n", .{entry.name});
+            return error.LevelKeptFile;
+        }
+    }
 }

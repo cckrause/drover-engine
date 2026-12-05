@@ -14,6 +14,8 @@ const Runtime = audio_runtime.Runtime;
 const fixtures = @import("../testing/fixtures.zig");
 const mix = @import("audio_mix.zig");
 const c = @import("sdl.zig").c;
+const movie_sound = @import("../video/audio.zig");
+const streaming = @import("../video/audio_stream.zig");
 
 /// About a second of music at up to 48 kHz. The game tops it up every frame,
 /// so only a longer stall of the game loop leaves a gap.
@@ -39,6 +41,10 @@ pub const Device = struct {
     /// The runtime that may call `stopVoices`, so it can be told when the
     /// device goes.
     runtime: ?*Runtime = null,
+    /// The sound of the movie that is playing, mixed in with the rest.
+    movie: ?*streaming.Stream = null,
+    /// How far between two movie samples the output is, in 1/65536ths.
+    movie_phase: u32 = 0,
 
     const Voice = struct {
         generation: u64 = 0,
@@ -246,7 +252,49 @@ pub const Device = struct {
         for (&self.voices) |*voice| voice.sound.mix(output);
 
         self.music.mix(output);
+        if (self.movie) |source| self.mixMovie(source, output);
         mix.finish(output);
+    }
+
+    /// Adds the movie's 22050 Hz stereo sound to `output`, stepping through
+    /// it at the device's rate. The movie's play cursor advances with the
+    /// samples used. `output` holds whole stereo frames.
+    pub fn mixMovie(self: *Device, stream: *streaming.Stream, output: []f32) void {
+        std.debug.assert(self.frequency > 0);
+        std.debug.assert(output.len % 2 == 0);
+
+        if (!stream.playing) return;
+
+        const step: u32 = @intCast(
+            (@as(u64, movie_sound.sample_rate) << 16) / @as(u64, @intCast(self.frequency)),
+        );
+        var frame: usize = 0;
+
+        while (frame + 2 <= output.len) : (frame += 2) {
+            const here = stream.play_cursor;
+            const next = (here + 4) % streaming.device_bytes;
+            const weight = @as(f32, @floatFromInt(self.movie_phase)) / 65536;
+
+            inline for (0..2) |side| {
+                const a = movieSample(stream, here + @as(u32, side) * 2);
+                const b = movieSample(stream, next + @as(u32, side) * 2);
+
+                output[frame + side] += (a + (b - a) * weight) / 32768;
+            }
+
+            self.movie_phase += step;
+            const used = self.movie_phase >> 16;
+
+            std.debug.assert(used <= 1);
+            self.movie_phase &= 0xffff;
+            stream.play_cursor = @intCast((here + used * 4) % streaming.device_bytes);
+        }
+    }
+
+    fn movieSample(stream: *const streaming.Stream, position: u32) f32 {
+        const bytes = stream.device[position..][0..2];
+
+        return @floatFromInt(std.mem.readInt(i16, bytes, .little));
     }
 };
 
@@ -326,7 +374,7 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     var level_memory = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer level_memory.deinit();
 
-    try runtime.beginLevel(std.testing.io, level_memory.allocator(), &level, geometry, 100);
+    try runtime.beginLevel(level_memory.allocator(), &level, geometry, 100);
     try std.testing.expectEqual(@as(?u32, 200982), runtime.music_deadline);
     try device.sync(runtime);
 
@@ -379,7 +427,7 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     try std.testing.expectEqual(music_cursor, device.music.consumed);
     try std.testing.expect(device.voices[voice_slot].sound.position != effect_cursor);
 
-    try runtime.advanceMusic(std.testing.io, music_deadline +% 10000);
+    try runtime.advanceMusic(music_deadline +% 10000);
     try std.testing.expectEqual(@as(u64, 1), runtime.music_generation);
     runtime.resumeMusic(music_deadline +% 10000);
     const resumed_deadline = music_deadline +% 16000;
@@ -389,9 +437,9 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     Device.callback(device, @ptrCast(&output), @sizeOf(@TypeOf(output)));
 
     try std.testing.expect(device.music.consumed > music_cursor);
-    try runtime.advanceMusic(std.testing.io, resumed_deadline);
+    try runtime.advanceMusic(resumed_deadline);
     try std.testing.expectEqual(@as(u64, 1), runtime.music_generation);
-    try runtime.advanceMusic(std.testing.io, resumed_deadline +% 1);
+    try runtime.advanceMusic(resumed_deadline +% 1);
 
     try std.testing.expectEqual(@as(u64, 2), runtime.music_generation);
     try std.testing.expectEqual(@as(usize, 1), runtime.player.?.cue);
@@ -409,6 +457,6 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     var next_level_memory = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer next_level_memory.deinit();
 
-    try runtime.beginLevel(std.testing.io, next_level_memory.allocator(), &level, geometry, 100);
+    try runtime.beginLevel(next_level_memory.allocator(), &level, geometry, 100);
     try std.testing.expectEqual(@as(?u32, 200982), runtime.music_deadline);
 }

@@ -164,7 +164,7 @@ test "enemy damage messages and queued death selection match the reference" {
             a,
             &.{archive},
             &definition,
-            @as(Difficulty, @enumFromInt(case.difficulty)),
+            @as(Difficulty, @fromBackingInt(@intCast(case.difficulty))),
         )).?;
 
         try std.testing.expectEqual(case.aggressiveness, target.aggressiveness);
@@ -338,7 +338,7 @@ test "Hideout pistol routes ray hit through queued enemy damage" {
     try std.testing.expectEqual(@as(usize, 1), shots.items.len);
     const shot = shots.items[0];
 
-    try std.testing.expectEqual(expected.shot[0], @intFromEnum(shot.kind));
+    try std.testing.expectEqual(expected.shot[0], @backingInt(shot.kind));
     try std.testing.expectEqual(
         expected.shot[2..9].*,
         [7]u32{

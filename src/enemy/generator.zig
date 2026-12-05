@@ -142,7 +142,7 @@ pub const Record = struct {
             result.maximum_distance,
         ) or !std.math.isFinite(result.volume)) return error.InvalidGeneratorNumber;
 
-        if (@intFromEnum(
+        if (@backingInt(
             result.kind,
         ) >= 2) result.sound_resource = .{ .name = result.generatee, .created_at = now };
 
@@ -218,7 +218,7 @@ pub const State = struct {
     /// How many children a saved game lists for the generator at `index`.
     pub fn childCount(self: *const State, index: usize) u32 {
         const record = self.records.items[index];
-        if (@intFromEnum(record.kind) >= 2) return record.sound_children;
+        if (@backingInt(record.kind) >= 2) return record.sound_children;
 
         var count: u32 = 0;
 
@@ -770,7 +770,7 @@ test "all shipped generator constructors match the reference" {
         };
 
         try std.testing.expectEqual(case.constructor.id, result.id);
-        try std.testing.expectEqual(case.constructor.kind, @intFromEnum(result.kind));
+        try std.testing.expectEqual(case.constructor.kind, @backingInt(result.kind));
         try std.testing.expectEqualStrings(case.constructor.generatee, result.generatee);
         try std.testing.expectEqual(case.constructor.yaw, result.yaw);
         try std.testing.expectEqualSlices(u32, case.constructor.fields[0..13], &fields);

@@ -138,7 +138,7 @@ pub const Hud = struct {
     digits: [3]*Node,
     weapon: ?*Node = null,
     loaded_group: ?*Node = null,
-    cartridges: [12]?*Node = [_]?*Node{null} ** 12,
+    cartridges: [12]?*Node = @splat(null),
     cartridge_unit: i32 = 1,
     selected_group: ?*Node = null,
     selected_icon: ?*Node = null,
@@ -184,7 +184,7 @@ pub const Hud = struct {
         result.browser = .{};
         result.weapon = null;
         result.loaded_group = null;
-        result.cartridges = [_]?*Node{null} ** 12;
+        result.cartridges = @as([12]?*Node, @splat(null));
         result.cartridge_unit = 1;
         result.selected_group = null;
         result.selected_icon = null;
@@ -663,7 +663,7 @@ pub const Hud = struct {
         if (self.loaded_group) |node| self.destroy(node);
 
         self.loaded_group = null;
-        self.cartridges = [_]?*Node{null} ** 12;
+        self.cartridges = @as([12]?*Node, @splat(null));
 
         const item = owned orelse return;
         const costume = try self.resource(item.definition.costume);
@@ -986,10 +986,19 @@ pub fn blitMapped(
 
     var v = fixedMultiply((top -% rect.y) *% 0x10000, dv);
     var y = top;
+    var row_buffer: [nwx.Cell.max_row]u8 = undefined;
+    var row: []const u8 = &.{};
+    var unpacked_row: i32 = -1;
 
     while (y < bottom) : (y += 1) {
         const sy = v >> 16;
         if (sy < 0 or sy >= source_height) return error.HudSourceBounds;
+
+        // Scaled up, several screen rows show the same row of the cell.
+        if (sy != unpacked_row) {
+            row = try cell.row(@intCast(sy), &row_buffer);
+            unpacked_row = sy;
+        }
 
         var u = initial_u;
         var x = left;
@@ -998,7 +1007,7 @@ pub fn blitMapped(
             const sx = u >> 16;
             if (sx < 0 or sx >= source_width) return error.HudSourceBounds;
 
-            const color = cell.pixels[@intCast(sx * source_height + source_height - 1 - sy)];
+            const color = row[@intCast(sx)];
             const target = &pixels[@intCast(y * width + x)];
 
             if (blend != null and cell.flags.translucent) {

@@ -40,7 +40,9 @@ pub const ModelFlags = packed struct(u32) {
 };
 
 pub const Model = struct {
-    arena: std.heap.ArenaAllocator,
+    /// Memory of a model that owns what it holds; none when parsed with
+    /// `parseKept`, whose caller owns it.
+    arena: ?std.heap.ArenaAllocator = null,
     vertices: []Vec3,
     polygons: []Polygon,
     face_normals: []Vec3,
@@ -51,7 +53,7 @@ pub const Model = struct {
     sort_mode: u32 = 0,
 
     pub fn deinit(self: *Model) void {
-        self.arena.deinit();
+        if (self.arena) |*arena| arena.deinit();
         self.* = undefined;
     }
 
@@ -62,7 +64,16 @@ pub const Model = struct {
     ) !Model {
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
-        const a = arena.allocator();
+        var model = try parseKept(arena.allocator(), bytes, archives);
+
+        model.arena = arena;
+
+        return model;
+    }
+
+    /// A model held in `a`, each list at its exact size; `bytes` can go
+    /// once it returns.
+    pub fn parseKept(a: std.mem.Allocator, bytes: []const u8, archives: []const Archive) !Model {
         var lines = Lines{ .bytes = bytes };
         var header = words(try lines.required());
 
@@ -238,7 +249,6 @@ pub const Model = struct {
         );
 
         return .{
-            .arena = arena,
             .vertices = vertices,
             .polygons = polygons,
             .face_normals = normals,

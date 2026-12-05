@@ -221,7 +221,7 @@ fn checkColumn(pixels: []u8, c: Column) !void {
 }
 
 test "columns run bottom to top, wrap fixed point and translate zero" {
-    var pixels = [_]u8{99} ** 24;
+    var pixels: [24]u8 = @splat(99);
     var translation: [256]u8 = undefined;
 
     for (&translation, 0..) |*value, i| value.* = @intCast(255 - i);

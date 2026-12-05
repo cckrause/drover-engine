@@ -16,7 +16,9 @@ const cmm = @import("../script/cmm.zig");
 const FixedList = @import("../util/fixed_list.zig").FixedList;
 const PlayerFlags = @import("flags.zig").PlayerFlags;
 const fixtures = @import("../testing/fixtures.zig");
-const Archive = @import("../platform/ResourceStore.zig").Archive;
+const ResourceStore = @import("../platform/ResourceStore.zig");
+const Archive = ResourceStore.Archive;
+const item_files = @import("../render/item_files.zig");
 
 /// Messages and sounds one pass may collect before they are handed on: a
 /// sound for every shot a pass may hold, and 16 more. The test suite never
@@ -58,15 +60,12 @@ pub const Definition = struct {
 
     pub fn load(a: std.mem.Allocator, archives: []const Archive, name: []const u8) !Definition {
         var path: [128]u8 = undefined;
-        var item = try Item.parse(
-            a,
-            try resource(
-                archives,
-                try std.fmt.bufPrint(&path, "{s}.ITM", .{name}),
-            ) orelse return error.MissingInventoryItem,
-        );
+        const item = try item_files.find(
+            archives,
+            try std.fmt.bufPrint(&path, "{s}.ITM", .{name}),
+            0,
+        ) orelse return error.MissingInventoryItem;
 
-        defer item.deinit();
         if (try item.stringValue(
             "P_MSG_TO",
         ) != null) return error.UnsupportedInventoryPickupMessage;
@@ -82,8 +81,7 @@ pub const Definition = struct {
 
         if (requested_slot) |slot| if (slot < 1 or slot >= 26) return error.InvalidInventorySlot;
 
-        var variant: ?Item = null;
-        defer if (variant) |*value| value.deinit();
+        var variant: ?*const Item = null;
 
         if (weapon) {
             if (name.len == 0) return error.InvalidInventoryName;
@@ -94,10 +92,10 @@ pub const Definition = struct {
                 .{ name[0], name[1..] },
             );
 
-            if (try resource(archives, variant_name)) |data| variant = try Item.parse(a, data);
+            variant = try item_files.find(archives, variant_name, 0);
         }
 
-        const fields = if (variant) |*value| value else &item;
+        const fields = variant orelse item;
         const stem = try costumeBasename(fields.animation);
         var costume_name = try a.dupe(u8, try std.fmt.bufPrint(&path, "{s}.NWX", .{stem}));
         errdefer a.free(costume_name);
@@ -111,7 +109,7 @@ pub const Definition = struct {
                 .{ stem[0], stem[1..] },
             );
 
-            if (try resource(archives, character_name) != null) {
+            if (try exists(archives, character_name)) {
                 const replacement = try a.dupe(u8, character_name);
                 a.free(costume_name);
                 costume_name = replacement;
@@ -122,9 +120,10 @@ pub const Definition = struct {
         var wax_available = false;
 
         if (!weapon) {
-            if (try resource(archives, costume_name)) |bytes| {
+            if (try borrow(archives, costume_name)) |raw| {
+                defer raw.release();
                 wax_available = true;
-                var costume = try nwx.Costume.parse(a, bytes);
+                var costume = try nwx.Costume.parse(a, raw.bytes);
                 costume.deinit();
             } else no_show = true;
 
@@ -354,7 +353,7 @@ pub const LevelRules = packed struct(u32) {
 };
 
 pub const Inventory = struct {
-    slots: [26]?OwnedItem = [_]?OwnedItem{null} ** 26,
+    slots: [26]?OwnedItem = @splat(null),
     sound_host: ?SoundHost = null,
     health: f32 = 10,
     player_flags: PlayerFlags = .{},
@@ -413,15 +412,11 @@ pub const Inventory = struct {
         level_item: ?*const Item,
     ) !void {
         if (self.default_sound == null) {
-            var config = try Item.parse(
-                a,
-                try resource(
-                    archives,
-                    "OUTLAWS.ITM",
-                ) orelse return error.MissingInventoryConfiguration,
-            );
-
-            defer config.deinit();
+            const config = try item_files.find(
+                archives,
+                "OUTLAWS.ITM",
+                0,
+            ) orelse return error.MissingInventoryConfiguration;
 
             if (try config.stringValue(
                 "DEFSND_PICKUP",
@@ -440,15 +435,11 @@ pub const Inventory = struct {
         cid: *const Item,
     ) !void {
         if (self.slots[1] == null) {
-            var config = try Item.parse(
-                a,
-                try resource(
-                    archives,
-                    "OUTLAWS.ITM",
-                ) orelse return error.MissingInventoryConfiguration,
-            );
-
-            defer config.deinit();
+            const config = try item_files.find(
+                archives,
+                "OUTLAWS.ITM",
+                0,
+            ) orelse return error.MissingInventoryConfiguration;
             const fist = try Definition.load(
                 a,
                 archives,
@@ -904,12 +895,11 @@ pub const Inventory = struct {
     }
 
     fn restoreFist(self: *Inventory, a: std.mem.Allocator, archives: []const Archive) !void {
-        var config = try Item.parse(
-            a,
-            try resource(archives, "OUTLAWS.ITM") orelse return error.MissingInventoryConfiguration,
-        );
-
-        defer config.deinit();
+        const config = try item_files.find(
+            archives,
+            "OUTLAWS.ITM",
+            0,
+        ) orelse return error.MissingInventoryConfiguration;
 
         _ = try self.acquire(
             try Definition.load(
@@ -929,7 +919,7 @@ pub const Inventory = struct {
         if (!pickup.enabled) return false;
 
         var accepted = false;
-        var reload_slots = [_]bool{false} ** 10;
+        var reload_slots: [10]bool = @splat(false);
 
         for (pickup.entries) |entry| {
             var index = self.find(entry.name);
@@ -1090,11 +1080,25 @@ fn fieldName(buffer: []u8, stem: []const u8, index: usize) ![]const u8 {
     return if (index == 0) stem else std.fmt.bufPrint(buffer, "{s}{d}", .{ stem, index });
 }
 
+/// Tests only: the bytes of `name` from the first archive that has it.
 fn resource(archives: []const Archive, name: []const u8) !?[]const u8 {
-    for (archives) |archive| return archive.keepForLevel(name, 0) catch |err| switch (err) {
+    for (archives) |archive| return archive.find(name, 0) catch |err| switch (err) {
         error.ResourceNotFound => continue,
         else => return err,
     };
+
+    return null;
+}
+
+fn exists(archives: []const Archive, name: []const u8) !bool {
+    for (archives) |archive| if (try archive.contains(name, 0)) return true;
+
+    return false;
+}
+
+/// Borrows `name` from the first archive that has it, until it is parsed.
+fn borrow(archives: []const Archive, name: []const u8) !?ResourceStore.Borrowed {
+    for (archives) |archive| if (try archive.contains(name, 0)) return try archive.borrow(name, 0);
 
     return null;
 }

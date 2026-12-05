@@ -198,7 +198,7 @@ test "malformed Train sound retains the unresolved malloc tail boundary" {
 
     const Runtime = @import("../audio/runtime.zig").Runtime;
     const name = "TRAINDR2.WAV.WAV";
-    var data = [_]u8{0} ** 49;
+    var data: [49]u8 = @splat(0);
 
     @memcpy(data[0..4], "LABN");
 

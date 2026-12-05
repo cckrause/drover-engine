@@ -118,7 +118,7 @@ fn check(session: *Session, a: std.mem.Allocator, expected: Case) !void {
     var elevator = [_]inf.Elevator{
         .{
             .sector = sector,
-            .kind = if (config.moving) |kind| @enumFromInt(kind) else .floor,
+            .kind = if (config.moving) |kind| @fromBackingInt(@intCast(kind)) else .floor,
             .value = 0,
             .speed = 2,
             .runtime_flags = .{ .moving = true },
@@ -521,7 +521,7 @@ test "weapon pellets interleave actual impact RNG and actor creation" {
             var packet: input.Packet = .{};
 
             packet.entries[
-                @intFromEnum(
+                @backingInt(
                     input.Slot.reload,
                 )
             ] = .{ .flags = .{ .absolute = true, .pressed = true }, .value = 1 };
@@ -536,7 +536,7 @@ test "weapon pellets interleave actual impact RNG and actor creation" {
         for (case.shots, packets.items) |expected, shot| try std.testing.expectEqualDeep(
             expected,
             [11]u32{
-                @intFromEnum(shot.kind),
+                @backingInt(shot.kind),
                 @intFromBool(shot.impact_effect),
                 @bitCast(shot.damage),
                 @bitCast(shot.mass),

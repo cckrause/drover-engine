@@ -5,6 +5,7 @@
 //! database, and keeps their ids.
 
 const std = @import("std");
+const item_files = @import("../render/item_files.zig");
 const bits = @import("../util/bits.zig");
 const Difficulty = @import("../difficulty.zig").Difficulty;
 
@@ -110,7 +111,7 @@ pub fn writeGenWithAudio(
 
     for (state.records.items, 0..) |record, record_index| {
         try writer.integer(u32, record.id);
-        try writer.integer(u32, @intFromEnum(record.kind));
+        try writer.integer(u32, @backingInt(record.kind));
         try writer.string(record.generatee);
         try writer.float(record.position.x);
         try writer.float(record.position.y);
@@ -133,7 +134,7 @@ pub fn writeGenWithAudio(
         try writer.boolean(record.los);
         try writer.integer(u32, state.childCount(record_index));
 
-        if (@intFromEnum(record.kind) >= 2) {
+        if (@backingInt(record.kind) >= 2) {
             for (0..record.sound_children) |_| try writer.integer(u32, 1);
         } else for (state.actorChildren()) |child| if (child.record == record_index) {
             if (child.source >= actor_ids.len) return error.InvalidSavedGeneratorActor;
@@ -568,12 +569,11 @@ fn readFrame(
     var buffer: [255]u8 = undefined;
     const name = try r.string(&buffer);
     const filename = try std.fmt.allocPrint(a, "{s}.ITM", .{name});
-    var definition = try Item.parse(a, try itemBytes(archives, filename));
-    defer definition.deinit();
+    const definition = try item_files.get(archives, filename, 0);
     var target = try Target.load(
         a,
         archives,
-        &definition,
+        definition,
         difficulty,
     ) orelse return error.InvalidSavedEnemyTemplate;
 
@@ -581,7 +581,7 @@ fn readFrame(
         ledger,
         a,
         archives,
-        &definition,
+        definition,
         refs.now,
     );
 
@@ -662,15 +662,6 @@ fn readFrame(
     target.ai = ai;
 
     return .{ .owner_id = owner, .target = target };
-}
-
-fn itemBytes(archives: []const Archive, filename: []const u8) ![]const u8 {
-    for (archives) |archive| return archive.keepForLevel(filename, 0) catch |err| switch (err) {
-        error.ResourceNotFound => continue,
-        else => return err,
-    };
-
-    return error.ResourceNotFound;
 }
 
 fn optional(w: *stream.Writer, value: ?u32) !void {

@@ -117,7 +117,7 @@ fn read(comptime T: type, bytes: []const u8, offset: usize) T {
 }
 
 fn fixture() [48]u8 {
-    var bytes = [_]u8{0} ** 48;
+    var bytes: [48]u8 = @splat(0);
     @memcpy(bytes[0..4], "RIFF");
     std.mem.writeInt(u32, bytes[4..8], 40, .little);
     @memcpy(bytes[8..16], "WAVEfmt ");

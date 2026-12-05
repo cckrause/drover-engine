@@ -9,6 +9,7 @@ const std = @import("std");
 const Events = @import("inf_flags.zig").Events;
 
 const level_module = @import("../assets/level.zig");
+const nwx = @import("../assets/nwx.zig");
 const texture = @import("../assets/texture.zig");
 const collision = @import("../player/collision.zig");
 const movement = @import("../player/movement.zig");
@@ -302,10 +303,7 @@ pub fn actorMaskHit(
 
         if (x < 0 or x >= cell.width) continue;
 
-        if (cell.height > 1024 or cell.pixels.len != @as(
-            usize,
-            cell.width,
-        ) * cell.height) return error.InvalidInfActorHitCell;
+        if (cell.height > nwx.Cell.max_column) return error.InvalidInfActorHitCell;
 
         const y = nearestPixel(pixel_y);
 
@@ -318,11 +316,11 @@ pub fn actorMaskHit(
         );
 
         const row: usize = @intCast(@as(i32, @intCast(cell.height)) - y - 1);
-        const bytes = if (cell.flags.columns) cell.pixels else cell.encoded;
-        const offset = column * cell.height + row;
-        if (offset >= bytes.len) return error.InvalidInfActorHitPixel;
+        var buffer: [nwx.Cell.max_column]u8 = undefined;
+        const texels = try cell.column(column, &buffer);
+        if (row >= texels.len) return error.InvalidInfActorHitPixel;
 
-        if (bytes[offset] != 0) hit = true;
+        if (texels[row] != 0) hit = true;
     }
 
     return hit;
@@ -471,16 +469,19 @@ test "INF actor transparency matches WAX hit testing" {
         .{ .ignore_unknown_fields = true },
     );
 
-    const nwx = @import("../assets/nwx.zig");
-
     for (reference.value.fixtures) |fixture| {
+        // The reference gives compressed cells unpacked; pack them again.
         var cells = [_]nwx.Cell{
             .{
                 .width = fixture.width,
                 .height = fixture.height,
                 .flags = .{ .columns = fixture.compressed },
-                .pixels = fixture.pixels,
-                .encoded = fixture.pixels,
+                .data = if (fixture.compressed) try nwx.packColumns(
+                    a,
+                    fixture.pixels,
+                    fixture.width,
+                    fixture.height,
+                ) else fixture.pixels,
             },
         };
 

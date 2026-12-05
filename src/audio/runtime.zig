@@ -22,6 +22,7 @@ const level = @import("../assets/level.zig");
 const campaign = @import("../campaign.zig");
 const title = @import("../game/title.zig");
 const ResourceStore = @import("../platform/ResourceStore.zig");
+const GameFiles = @import("../platform/GameFiles.zig");
 const camera = @import("../render/backends/software/camera.zig");
 const scene = @import("../render/scene.zig");
 const fixtures = @import("../testing/fixtures.zig");
@@ -134,6 +135,8 @@ pub const Runtime = struct {
     music_deadline: ?u32 = null,
     music_pause_depth: u32 = 0,
     music_pause_remaining: ?u32 = null,
+    /// Said once that the disc images were added without their track lists.
+    told_no_music: bool = false,
     ambient: ?ambient_module.Scheduler = null,
     ambient_resources: []u32 = &.{},
     mixer: ?Mixer = null,
@@ -466,7 +469,6 @@ pub const Runtime = struct {
     /// which must outlive `endLevel`.
     pub fn beginLevel(
         self: *Runtime,
-        io: std.Io,
         level_memory: std.mem.Allocator,
         geometry: *const level.Level,
         resources: Archive,
@@ -481,22 +483,24 @@ pub const Runtime = struct {
         self.music_name = geometry.music;
         if (geometry.music.len == 0) return;
 
-        const bytes = try self.musicScript(resources, geometry.music) orelse return;
+        const file = try self.musicScript(resources, geometry.music) orelse return;
+        defer file.release();
 
-        self.script = try music.Script.parse(level_memory, bytes);
+        self.script = try music.Script.parse(level_memory, file.bytes);
         self.player = .{ .script = &self.script.? };
 
-        try self.selectMusic(io, try self.player.?.start(), now);
+        try self.selectMusic(try self.player.?.start(), now);
     }
 
-    pub fn restoreMusic(self: *Runtime, io: std.Io, name: []const u8, cue: i32, now: u32) !void {
+    pub fn restoreMusic(self: *Runtime, name: []const u8, cue: i32, now: u32) !void {
         const resources = self.music_resources orelse return error.MusicLevelNotLoaded;
         const memory = self.level_memory orelse return error.MusicLevelNotLoaded;
-        const bytes = try self.musicScript(resources, name) orelse return error.ResourceNotFound;
+        const file = try self.musicScript(resources, name) orelse return error.ResourceNotFound;
+        defer file.release();
 
         self.script = null;
         self.player = null;
-        self.script = try music.Script.parse(memory, bytes);
+        self.script = try music.Script.parse(memory, file.bytes);
         if (name.len > self.music_name_buffer.len) return error.NameTooLong;
 
         @memcpy(self.music_name_buffer[0..name.len], name);
@@ -504,16 +508,13 @@ pub const Runtime = struct {
         self.music_name = self.music_name_buffer[0..name.len];
         self.player = .{ .script = &self.script.? };
 
-        try self.selectMusic(io, try self.player.?.restore(cue), now);
+        try self.selectMusic(try self.player.?.restore(cue), now);
     }
 
-    /// The script keeps track names that point into its bytes, so the bytes
-    /// stay with the level.
-    fn musicScript(self: *const Runtime, resources: Archive, name: []const u8) !?[]const u8 {
-        const lifetime = levelLifetime(resources);
-
+    /// Borrows the music script until it is parsed.
+    fn musicScript(self: *const Runtime, resources: Archive, name: []const u8) !?ResourceStore.Borrowed {
         for ([_]Archive{ resources, self.archives[0] }) |archive| {
-            return archive.keep(name, 0x4d534342, lifetime) catch |err| switch (err) {
+            return archive.borrow(name, 0x4d534342) catch |err| switch (err) {
                 error.ResourceNotFound => continue,
                 else => return err,
             };
@@ -584,10 +585,10 @@ pub const Runtime = struct {
         return self.music_pause_remaining != null;
     }
 
-    pub fn advanceMusic(self: *Runtime, io: std.Io, now: u32) !void {
+    pub fn advanceMusic(self: *Runtime, now: u32) !void {
         if (self.musicPaused()) return;
         if (self.music_deadline) |deadline| if (music.due(deadline, now)) {
-            try self.selectMusic(io, try self.player.?.finished(), now);
+            try self.selectMusic(try self.player.?.finished(), now);
         };
     }
 
@@ -820,35 +821,14 @@ pub const Runtime = struct {
         return false;
     }
 
-    fn selectMusic(self: *Runtime, io: std.Io, track: ?music.Track, now: u32) !void {
+    fn selectMusic(self: *Runtime, track: ?music.Track, now: u32) !void {
         var opened: ?MusicTrack = null;
         var deadline: ?u32 = null;
 
         if (track) |selected| {
-            const disc: []const u8 = if (std.ascii.eqlIgnoreCase(selected.disc, "OUTLAWS_1"))
-                "../AUDIO"
-            else if (std.ascii.eqlIgnoreCase(selected.disc, "OUTLAWS_2"))
-                "../../OUTLAWS_CD2/AUDIO"
-            else
-                return error.UnsupportedMusicDisc;
+            opened = try self.openMusic(selected);
 
-            var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
-            const path = std.fmt.bufPrint(
-                &path_buffer,
-                "{s}/{s}/TRACK{d:0>2}.WAV",
-                .{ self.music_directory, disc, selected.number },
-            ) catch return error.NameTooLong;
-
-            opened = MusicTrack.open(io, path) catch |err| {
-                std.log.err(
-                    "cannot load music track {s}: {s}; the ripped audio tracks belong next to the game data",
-                    .{ path, @errorName(err) },
-                );
-
-                return err;
-            };
-
-            deadline = now +% music.completionDelay(@intCast(opened.?.sectors()));
+            if (opened) |picked| deadline = now +% music.completionDelay(@intCast(picked.sectors()));
         }
 
         if (self.music_track) |old| old.close();
@@ -858,30 +838,71 @@ pub const Runtime = struct {
         self.music_deadline = deadline;
         self.music_pause_remaining = null;
     }
+
+    /// The CD track `selected` names, or null when the game runs from disc
+    /// images that came without their track lists and so has no music.
+    fn openMusic(self: *Runtime, selected: music.Track) !?MusicTrack {
+        const disc: []const u8 = if (std.ascii.eqlIgnoreCase(selected.disc(), "OUTLAWS_1"))
+            "../AUDIO"
+        else if (std.ascii.eqlIgnoreCase(selected.disc(), "OUTLAWS_2"))
+            "../../OUTLAWS_CD2/AUDIO"
+        else
+            return error.UnsupportedMusicDisc;
+
+        var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
+        const path = std.fmt.bufPrint(
+            &path_buffer,
+            "{s}/{s}/TRACK{d:0>2}.WAV",
+            .{ self.music_directory, disc, selected.number },
+        ) catch return error.NameTooLong;
+
+        return MusicTrack.open(&self.archives[0].store.files, path) catch |err| switch (err) {
+            error.DiscImageHasNoMusic => {
+                if (!self.told_no_music) std.log.warn(
+                    "no CD music: the disc images were added without their .mds or .cue files",
+                    .{},
+                );
+
+                self.told_no_music = true;
+                return null;
+            },
+            else => {
+                std.log.err(
+                    "cannot load music track {s}: {s}; the ripped audio tracks belong next to the game data",
+                    .{ path, @errorName(err) },
+                );
+
+                return err;
+            },
+        };
+    }
 };
 
 /// A ripped CD track: only its header is read when it is picked; the output
 /// device reads the samples a piece at a time while it plays.
 pub const MusicTrack = struct {
-    file: std.Io.File,
-    io: std.Io,
+    file: GameFiles.File,
     /// Where the samples start in the file, and how many bytes they take.
     start: u64,
     len: u64,
 
     pub const sector_bytes = 2352;
 
-    pub fn open(io: std.Io, path: []const u8) !MusicTrack {
-        const file = try std.Io.Dir.cwd().openFile(io, path, .{});
-        errdefer file.close(io);
+    /// A ripped `.WAV` track in a folder, or a track of a disc image, which
+    /// is raw samples with no header.
+    pub fn open(files: *const GameFiles, path: []const u8) !MusicTrack {
+        const file = try files.open(path);
+        errdefer file.close();
+
+        if (file.isRawAudio()) return .{ .file = file, .start = 0, .len = try file.length() };
 
         var header: [12]u8 = undefined;
-        if (try file.readPositionalAll(io, &header, 0) != header.len) return error.TruncatedWave;
+        if (try readFolder(file, 0, &header) != header.len) return error.TruncatedWave;
         if (!std.mem.eql(u8, header[0..4], "RIFF") or !std.mem.eql(u8, header[8..12], "WAVE"))
             return error.UnsupportedAudioFormat;
 
         const end = @as(u64, std.mem.readInt(u32, header[4..8], .little)) + 8;
-        if (end > try file.length(io)) return error.TruncatedWave;
+        if (end > try file.length()) return error.TruncatedWave;
 
         var format: ?asset.Wave = null;
         var cursor: u64 = header.len;
@@ -889,7 +910,7 @@ pub const MusicTrack = struct {
         // A plain walk over the chunks: the tracks are ripped files, not game data.
         while (cursor + 8 <= end) {
             var chunk: [8]u8 = undefined;
-            if (try file.readPositionalAll(io, &chunk, cursor) != chunk.len) return error.TruncatedWave;
+            if (try readFolder(file, cursor, &chunk) != chunk.len) return error.TruncatedWave;
 
             const size: u64 = std.mem.readInt(u32, chunk[4..8], .little);
             const start = cursor + chunk.len;
@@ -898,7 +919,7 @@ pub const MusicTrack = struct {
             if (std.mem.eql(u8, chunk[0..4], "fmt ")) {
                 var payload: [16]u8 = undefined;
                 if (size < payload.len) return error.InvalidWaveFormat;
-                if (try file.readPositionalAll(io, &payload, start) != payload.len) return error.TruncatedWave;
+                if (try readFolder(file, start, &payload) != payload.len) return error.TruncatedWave;
 
                 format = try asset.parseFormat(&payload);
             } else if (std.mem.eql(u8, chunk[0..4], "data")) {
@@ -907,7 +928,7 @@ pub const MusicTrack = struct {
                 if (wave.channels != 2 or wave.sample_rate != 44100 or wave.bits_per_sample != 16 or
                     size % sector_bytes != 0) return error.InvalidCdAudioTrack;
 
-                return .{ .file = file, .io = io, .start = start, .len = size };
+                return .{ .file = file, .start = start, .len = size };
             }
 
             cursor = start + size + (size & 1);
@@ -916,8 +937,15 @@ pub const MusicTrack = struct {
         return error.MissingWaveData;
     }
 
+    /// A read from a `.WAV` in a folder, which needs no sector buffer.
+    fn readFolder(file: GameFiles.File, offset: u64, dest: []u8) !usize {
+        std.debug.assert(file.place == .folder);
+
+        return file.read(offset, dest, &.{});
+    }
+
     pub fn close(self: MusicTrack) void {
-        self.file.close(self.io);
+        self.file.close();
     }
 
     pub fn sectors(self: MusicTrack) u64 {
@@ -925,12 +953,12 @@ pub const MusicTrack = struct {
     }
 
     /// Reads samples from `offset` bytes into the track; fewer than asked
-    /// only at its end.
+    /// only at its end. Runs on the audio device's thread.
     pub fn read(self: MusicTrack, offset: u64, buffer: []u8) !usize {
         if (offset >= self.len) return 0;
 
         const count: usize = @intCast(@min(buffer.len, self.len - offset));
-        if (try self.file.readPositionalAll(self.io, buffer[0..count], self.start + offset) != count)
+        if (try self.file.read(self.start + offset, buffer[0..count], &.{}) != count)
             return error.TruncatedWave;
 
         return count;
@@ -1061,7 +1089,7 @@ test "sound ownership frees only an unreferenced registration without instances"
 test "default pickup replacement preserves unresolved name comparisons" {
     const a = std.testing.allocator;
     const name = "TRAINDR2.WAV.WAV";
-    var data = [_]u8{0} ** 49;
+    var data: [49]u8 = @splat(0);
 
     @memcpy(data[0..4], "LABN");
 
@@ -1132,7 +1160,7 @@ test "mission popup music pause preserves the reference CD deadline and nested c
     try std.testing.expect(runtime.engine.find(effect).?.playing);
 
     runtime.pauseMusic(7000);
-    try runtime.advanceMusic(std.testing.io, 300000);
+    try runtime.advanceMusic(300000);
 
     try std.testing.expectEqual(@as(u64, 0), runtime.music_generation);
     runtime.resumeMusic(299999);
@@ -1378,7 +1406,7 @@ test "retired sound entries are handed out again once nothing plays them" {
     var level_memory = std.heap.ArenaAllocator.init(a);
     defer level_memory.deinit();
 
-    try system.store.beginLevel(level_memory.allocator());
+    try system.store.beginLevel(.{ .entries = level_memory.allocator(), .items = level_memory.allocator() });
     defer system.store.endLevel();
 
     const rifle = try runtime.declare("RIFLOUT.WAV", asset.resource_type, 64, 0);

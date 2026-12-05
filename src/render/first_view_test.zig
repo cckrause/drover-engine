@@ -337,7 +337,7 @@ test "Hideout wall texture messages execute independent ATX instances" {
         if (sample.action.message) |code| try session.inf.pending.append(.{ .message = .{
             .value = .{
                 .target = .{ .sector = instance.target.sector, .wall = instance.target.wall },
-                .code = @enumFromInt(code),
+                .code = @fromBackingInt(@intCast(code)),
                 .event_mask = .{ .script = true },
                 .arg1 = sample.action.arg1,
             },

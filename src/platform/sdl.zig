@@ -16,11 +16,7 @@ const display_palette = @import("../render/display_palette.zig");
 
 const window_caption = title.current.name ++ "";
 
-pub const c = @cImport({
-    @cDefine("SDL_MAIN_HANDLED", "1");
-    @cDefine("SDL_DISABLE_ARM_NEON_H", "1");
-    @cInclude("SDL.h");
-});
+pub const c = @import("sdl_c");
 
 pub const Window = struct {
     handle: *c.SDL_Window,
@@ -89,6 +85,10 @@ pub const Window = struct {
         const destination = c.SDL_GetWindowSurface(self.handle) orelse return fail();
         if (c.SDL_BlitSurface(self.surface, null, destination, null) != 0) return fail();
         if (c.SDL_UpdateWindowSurface(self.handle) != 0) return fail();
+
+        // In the browser a shown frame also lets the page run, so no loop
+        // that shows pictures holds the tab.
+        if (builtin.os.tag == .emscripten) c.SDL_Delay(0);
     }
 };
 

@@ -620,7 +620,7 @@ pub const Setup = struct {
         switch (id) {
             dialog.cancel_id => {
                 d.running = false;
-                d.result = @intFromEnum(Choice.cancel);
+                d.result = @backingInt(Choice.cancel);
             },
             7 => return error.NetworkDriverConfigurationNotPorted,
             10, 11 => {
@@ -636,7 +636,7 @@ pub const Setup = struct {
                 try self.store.write(null, null, "Network Driver", network_driver.settings_name);
 
                 d.running = false;
-                d.result = if (id == 10) @intFromEnum(Choice.host) else @intFromEnum(Choice.join);
+                d.result = if (id == 10) @backingInt(Choice.host) else @backingInt(Choice.join);
             },
             else => {},
         }

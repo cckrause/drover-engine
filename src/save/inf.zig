@@ -69,8 +69,13 @@ pub fn writeClasses(
     try w.integer(u32, 0xffffffff);
 }
 
-pub fn writeElevator(w: *stream.Writer, e: inf.Elevator, refs: References) !void {
-    try w.integer(u32, @intFromEnum(e.kind));
+pub fn writeElevator(
+    w: *stream.Writer,
+    e: inf.Elevator,
+    sound_names: []const []const u8,
+    refs: References,
+) !void {
+    try w.integer(u32, @backingInt(e.kind));
     try w.integer(i32, e.mode);
     try w.integer(u32, @intCast(e.sector));
     try w.integer(u32, e.object_id);
@@ -87,7 +92,7 @@ pub fn writeElevator(w: *stream.Writer, e: inf.Elevator, refs: References) !void
 
         for (stop.messages.items) |message| try writeClient(w, message, refs);
 
-        try writeSound(w, refs, stop.sound);
+        try writeSound(w, refs, sound_names, stop.sound);
     }
 
     try w.integer(u32, @intCast(e.slaves.items.len));
@@ -108,7 +113,7 @@ pub fn writeElevator(w: *stream.Writer, e: inf.Elevator, refs: References) !void
     try w.float(e.vector.z);
     try w.integer(u32, bits.word(e.flags));
 
-    for (e.sounds) |name| try writeSound(w, refs, name);
+    for (e.sounds) |number| try writeSound(w, refs, sound_names, number);
 
     try w.boolean(e.runtime_flags.moving);
     try w.boolean(e.runtime_flags.enabled);
@@ -118,13 +123,14 @@ pub fn writeElevator(w: *stream.Writer, e: inf.Elevator, refs: References) !void
 pub fn readElevator(
     r: *stream.Reader,
     a: std.mem.Allocator,
+    sound_names: *inf.SoundNames,
     level: *const level_module.Level,
     refs: References,
 ) !inf.Elevator {
     const raw = try r.integer(u32);
     if (raw > 16 or (raw > 9 and raw < 14)) return error.InvalidSavedElevatorKind;
 
-    const kind: inf.Kind = @enumFromInt(raw);
+    const kind: inf.Kind = @fromBackingInt(@intCast(raw));
     const mode = try r.integer(i32);
     const sector = try r.integer(u32);
     if (sector >= level.sectors.len) return error.InvalidSavedSector;
@@ -150,7 +156,7 @@ pub fn readElevator(
 
         for (0..messages) |_| try stop.messages.append(a, try readClient(r, level, refs));
 
-        stop.sound = try readSound(r, a, refs);
+        stop.sound = try readSound(r, a, sound_names, refs);
         try e.stops.append(a, stop);
     }
 
@@ -181,7 +187,7 @@ pub fn readElevator(
     e.vector = .{ .x = try r.float(), .z = try r.float() };
     e.flags = bits.from(inf.ElevatorFlags, try r.integer(u32));
 
-    for (&e.sounds) |*name| name.* = try readSound(r, a, refs);
+    for (&e.sounds) |*number| number.* = try readSound(r, a, sound_names, refs);
 
     e.runtime_flags = .{
         .moving = try r.boolean(),
@@ -192,7 +198,12 @@ pub fn readElevator(
     return e;
 }
 
-pub fn writeTrigger(w: *stream.Writer, t: inf.Trigger, refs: References) !void {
+pub fn writeTrigger(
+    w: *stream.Writer,
+    t: inf.Trigger,
+    sound_names: []const []const u8,
+    refs: References,
+) !void {
     try w.integer(u32, bits.word(t.flags));
     try w.integer(u32, @intCast(t.clients.items.len));
 
@@ -208,7 +219,7 @@ pub fn writeTrigger(w: *stream.Writer, t: inf.Trigger, refs: References) !void {
         refs,
     );
 
-    try w.integer(u32, @intFromEnum(t.message.code));
+    try w.integer(u32, @backingInt(t.message.code));
     try w.integer(u32, bits.word(t.message.event_mask));
     try w.integer(i32, t.message.arg1);
     try w.integer(i32, t.message.arg2);
@@ -216,7 +227,7 @@ pub fn writeTrigger(w: *stream.Writer, t: inf.Trigger, refs: References) !void {
     try w.integer(u32, t.time24);
     try w.integer(u32, t.object_id);
     try w.integer(u32, t.excluded_object);
-    try writeSound(w, refs, t.sound);
+    try writeSound(w, refs, sound_names, t.sound);
     try nullableString(w, t.movie);
     try nullableString(w, t.next_level);
     try writeTarget(w, t.spawn orelse .{}, refs);
@@ -225,12 +236,13 @@ pub fn writeTrigger(w: *stream.Writer, t: inf.Trigger, refs: References) !void {
 pub fn readTrigger(
     r: *stream.Reader,
     a: std.mem.Allocator,
+    sound_names: *inf.SoundNames,
     target: inf.Target,
     level: *const level_module.Level,
     refs: References,
 ) !inf.Trigger {
     var t: inf.Trigger = .{ .target = target, .flags = bits.from(inf.TriggerFlags, try r.integer(u32)) };
-    if (@intFromEnum(t.flags.kind) < @intFromEnum(inf.TriggerKind.wall)) return error.InvalidSavedTriggerKind;
+    if (@backingInt(t.flags.kind) < @backingInt(inf.TriggerKind.wall)) return error.InvalidSavedTriggerKind;
 
     const clients = try count(r);
 
@@ -249,7 +261,7 @@ pub fn readTrigger(
     }
 
     t.message = .{
-        .code = @enumFromInt(try r.integer(u32)),
+        .code = @fromBackingInt(@intCast(try r.integer(u32))),
         .event_mask = bits.from(inf.Events, try r.integer(u32)),
         .arg1 = try r.integer(i32),
         .arg2 = try r.integer(i32),
@@ -259,7 +271,7 @@ pub fn readTrigger(
     t.time24 = try r.integer(u32);
     t.object_id = try r.integer(u32);
     t.excluded_object = try r.integer(u32);
-    t.sound = try readSound(r, a, refs);
+    t.sound = try readSound(r, a, sound_names, refs);
     t.movie = try readNullableString(r, a);
     t.next_level = try readNullableString(r, a);
 
@@ -270,6 +282,10 @@ pub fn readTrigger(
     return t;
 }
 
+/// Where `readClasses` reads into: `work` while reading, and `kept` for
+/// what the runtime and animations hold afterwards, each at its exact size.
+pub const ClassMemory = struct { work: std.mem.Allocator, kept: std.mem.Allocator };
+
 pub fn readClasses(
     r: *stream.Reader,
     runtime: *inf.Runtime,
@@ -277,15 +293,19 @@ pub fn readClasses(
     level: *level_module.Level,
     scene: *scene_module.Scene,
     refs: References,
+    memory: ClassMemory,
 ) !void {
     try r.marker(0x42206244, 1, 0);
 
-    const a = runtime.arena.allocator();
+    var arena = std.heap.ArenaAllocator.init(memory.work);
+    defer arena.deinit();
+    const a = arena.allocator();
     var elevators: std.ArrayList(inf.Elevator) = .empty;
     var triggers: std.ArrayList(inf.Trigger) = .empty;
     var classes: std.ArrayList(inf.Class) = .empty;
     var instances: std.ArrayList(texture.Instance) = .empty;
     var links: std.ArrayList(inf.DbLink) = .empty;
+    var sound_names: inf.SoundNames = .{};
 
     while (true) {
         const owner_code = try r.integer(u32);
@@ -314,16 +334,16 @@ pub fn readClasses(
             1 => {
                 link.kind = .trigger;
                 link.index = triggers.items.len;
-                try triggers.append(a, try readTrigger(r, a, target, level, refs));
+                try triggers.append(a, try readTrigger(r, a, &sound_names, target, level, refs));
                 try classes.append(a, .{ .trigger = link.index });
             },
             2 => {
                 link.kind = .elevator;
                 link.index = elevators.items.len;
 
-                try elevators.append(a, try readElevator(r, a, level, refs));
+                try elevators.append(a, try readElevator(r, a, &sound_names, level, refs));
 
-                if (@intFromEnum(
+                if (@backingInt(
                     elevators.items[link.index].kind,
                 ) >= 14) scene.sectors[elevators.items[link.index].sector].velocity_present = true;
 
@@ -355,11 +375,13 @@ pub fn readClasses(
         try links.append(a, link);
     }
 
-    runtime.elevators = try elevators.toOwnedSlice(a);
-    runtime.triggers = try triggers.toOwnedSlice(a);
-    runtime.classes = try classes.toOwnedSlice(a);
-    runtime.restored_links = try links.toOwnedSlice(a);
-    animations.instances = try instances.toOwnedSlice(a);
+    runtime.elevators = elevators.items;
+    runtime.triggers = triggers.items;
+    runtime.classes = classes.items;
+    runtime.restored_links = links.items;
+    runtime.sound_names = sound_names.names.items;
+    try runtime.keepClasses(memory.kept);
+    animations.instances = try memory.kept.dupe(texture.Instance, instances.items);
 
     runtime.pending.clearRetainingCapacity();
     runtime.effects.clearRetainingCapacity();
@@ -485,11 +507,11 @@ fn writeLink(
     switch (link.kind) {
         .elevator => {
             try w.integer(u32, 2);
-            try writeElevator(w, runtime.elevators[link.index], refs);
+            try writeElevator(w, runtime.elevators[link.index], runtime.sound_names, refs);
         },
         .trigger => {
             try w.integer(u32, 1);
-            try writeTrigger(w, runtime.triggers[link.index], refs);
+            try writeTrigger(w, runtime.triggers[link.index], runtime.sound_names, refs);
         },
         .atx => {
             try w.integer(u32, 8);
@@ -579,7 +601,7 @@ fn readAtx(
 
 fn writeClient(w: *stream.Writer, m: inf.Message, refs: References) !void {
     try writeTarget(w, m.target, refs);
-    try w.integer(u32, @intFromEnum(m.code));
+    try w.integer(u32, @backingInt(m.code));
     try w.integer(u32, bits.word(m.event_mask));
     try w.integer(i32, m.arg1);
     try w.integer(i32, m.arg2);
@@ -588,7 +610,7 @@ fn writeClient(w: *stream.Writer, m: inf.Message, refs: References) !void {
 fn readClient(r: *stream.Reader, level: *const level_module.Level, refs: References) !inf.Message {
     return .{
         .target = try readTarget(r, level, refs),
-        .code = @enumFromInt(try r.integer(u32)),
+        .code = @fromBackingInt(@intCast(try r.integer(u32))),
         .event_mask = bits.from(inf.Events, try r.integer(u32)),
         .arg1 = try r.integer(i32),
         .arg2 = try r.integer(i32),
@@ -657,7 +679,14 @@ fn readTarget(r: *stream.Reader, level: *const level_module.Level, refs: Referen
     }
 }
 
-fn writeSound(w: *stream.Writer, refs: References, name: ?[]const u8) !void {
+fn writeSound(
+    w: *stream.Writer,
+    refs: References,
+    sound_names: []const []const u8,
+    number: ?inf.Sound,
+) !void {
+    const name: ?[]const u8 = if (number) |index| sound_names[index] else null;
+
     try sound.write(
         w,
         if (refs.audio) |audio| try sound.capture(
@@ -667,13 +696,19 @@ fn writeSound(w: *stream.Writer, refs: References, name: ?[]const u8) !void {
     );
 }
 
-fn readSound(r: *stream.Reader, a: std.mem.Allocator, refs: References) !?[]const u8 {
+fn readSound(
+    r: *stream.Reader,
+    a: std.mem.Allocator,
+    sound_names: *inf.SoundNames,
+    refs: References,
+) !?inf.Sound {
     const value = try sound.read(r, a);
-
-    return if (refs.audio) |audio| try sound.restore(
+    const name = if (refs.audio) |audio| try sound.restore(
         audio,
         value,
     ) else if (value == null) null else return error.MissingSaveAudio;
+
+    return if (name) |found| try sound_names.number(a, found) else null;
 }
 
 fn nullableString(w: *stream.Writer, value: ?[]const u8) !void {
@@ -743,12 +778,13 @@ test "trigger movie filename preserves save bytes" {
 
         try trigger.clients.append(a, .{ .target = .{ .sector = 21 }, .mask = .{ .nudge_front = true, .nudge_back = true } });
         var writer = stream.Writer{ .allocator = a };
-        try writeTrigger(&writer, trigger, .{});
+        try writeTrigger(&writer, trigger, &.{}, .{});
         const saved = try writer.finish();
         try expectHex(a, case.object.get("bytes").?.string, saved);
 
         var reader = stream.Reader{ .bytes = saved };
-        const restored = try readTrigger(&reader, a, trigger.target, &level, .{});
+        var sound_names: inf.SoundNames = .{};
+        const restored = try readTrigger(&reader, a, &sound_names, trigger.target, &level, .{});
 
         try reader.end();
 
@@ -803,7 +839,7 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
         errdefer std.debug.print("reference saved elevator kind{d}\n", .{case.kind});
         const b = case.words;
         var e: inf.Elevator = .{
-            .kind = @enumFromInt(case.kind),
+            .kind = @fromBackingInt(@intCast(case.kind)),
             .sector = case.sector,
             .mode = @bitCast(b[2]),
             .object_id = b[4],
@@ -825,12 +861,13 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
         try e.stops.append(a, .{ .value = 12.25, .delay = -1 });
 
         var w = stream.Writer{ .allocator = a };
-        try writeElevator(&w, e, .{});
+        try writeElevator(&w, e, &.{}, .{});
         const bytes = try w.finish();
         try expectHex(a, case.bytes, bytes);
 
         var r = stream.Reader{ .bytes = bytes };
-        const restored = try readElevator(&r, a, &level, .{});
+        var sound_names: inf.SoundNames = .{};
+        const restored = try readElevator(&r, a, &sound_names, &level, .{});
 
         try r.end();
 
@@ -839,7 +876,7 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
 
         w = .{ .allocator = a };
 
-        try writeElevator(&w, restored, .{});
+        try writeElevator(&w, restored, &.{}, .{});
         try expectHex(a, case.bytes, try w.finish());
     }
 
@@ -849,7 +886,7 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
             .target = .{ .sector = 20 },
             .flags = bits.from(inf.TriggerFlags, b[1]),
             .message = .{
-                .code = @enumFromInt(b[4]),
+                .code = @fromBackingInt(@intCast(b[4])),
                 .event_mask = bits.from(inf.Events, b[5]),
                 .arg1 = @bitCast(b[6]),
                 .arg2 = @bitCast(b[7]),
@@ -862,17 +899,18 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
 
         try t.clients.append(a, .{ .target = .{ .sector = 21 }, .mask = .{ .nudge_front = true, .nudge_back = true } });
         var w = stream.Writer{ .allocator = a };
-        try writeTrigger(&w, t, .{});
+        try writeTrigger(&w, t, &.{}, .{});
         const bytes = try w.finish();
         try expectHex(a, case.bytes, bytes);
 
         var r = stream.Reader{ .bytes = bytes };
-        const restored = try readTrigger(&r, a, t.target, &level, .{});
+        var sound_names: inf.SoundNames = .{};
+        const restored = try readTrigger(&r, a, &sound_names, t.target, &level, .{});
 
         try r.end();
         w = .{ .allocator = a };
 
-        try writeTrigger(&w, restored, .{});
+        try writeTrigger(&w, restored, &.{}, .{});
         try expectHex(a, case.bytes, try w.finish());
     }
 
@@ -958,7 +996,10 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
         const db = try w.finish();
         r = .{ .bytes = db };
 
-        try readClasses(&r, &native, &runtime, &level, &scene, .{});
+        try readClasses(&r, &native, &runtime, &level, &scene, .{}, .{
+            .work = a,
+            .kept = native.arena.?.allocator(),
+        });
         try r.end();
 
         try std.testing.expectEqual(@as(u32, 2), native.triggers[0].object_id);
@@ -966,8 +1007,9 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
         try std.testing.expectEqual(@as(usize, 1), runtime.instances.len);
 
         if (!case.wall) {
-            native.triggers[0].sound = "second.wav";
-            native.triggers[1].sound = "first.wav";
+            native.sound_names = &.{ "first.wav", "second.wav" };
+            native.triggers[0].sound = 1;
+            native.triggers[1].sound = 0;
 
             try native.event(&level, .{ .sector = 410, .mask = .{}, .now_ms = 20 });
             try native.flushQueued(&level, &scene, 20, &.{}, .{ .good = true });

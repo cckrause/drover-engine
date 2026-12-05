@@ -12,12 +12,13 @@ const audio_platform = @import("audio.zig");
 const mission = @import("mission.zig");
 const movie = @import("movie.zig");
 const sdl = @import("sdl.zig");
+const GameFiles = @import("GameFiles.zig");
 const Scratch = @import("../memory/Scratch.zig");
 
 pub const Host = struct {
     /// The movie plays in the scratch step, on the other end from the level.
     scratch: *Scratch,
-    io: std.Io,
+    files: *const GameFiles,
     initial_data_path: []const u8,
     disc: u8,
     window: sdl.Window,
@@ -50,7 +51,7 @@ pub const Host = struct {
 
         const result = try movie.playWithInput(
             self.scratch,
-            self.io,
+            self.files,
             path,
             self.window,
             self.pixels,
@@ -58,6 +59,7 @@ pub const Host = struct {
             self.frames,
             self.limit,
             self.input,
+            self.device,
         );
 
         switch (result) {

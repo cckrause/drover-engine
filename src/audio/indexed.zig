@@ -14,6 +14,8 @@ pub const Entry = struct { basename: []const u8 = "", priority: u8 = 1 };
 
 pub const Table = struct {
     entries: []Entry,
+    /// Every name, copied out of the list so its bytes can go once parsed.
+    names: []u8 = &.{},
 
     pub fn parse(allocator: std.mem.Allocator, bytes: []const u8) !Table {
         if (std.mem.indexOfScalar(u8, bytes, 0) != null) return error.InvalidIndexedSounds;
@@ -77,11 +79,34 @@ pub const Table = struct {
 
         for (values) |entry| if (entry.basename.len == 0) return error.MissingIndexedSound;
 
-        return .{ .entries = values };
+        return .{ .entries = values, .names = try copyNames(allocator, values) };
     }
 
     pub fn deinit(self: Table, allocator: std.mem.Allocator) void {
+        allocator.free(self.names);
         allocator.free(self.entries);
+    }
+
+    /// Points every entry at its own copy of its name, all in one piece.
+    fn copyNames(allocator: std.mem.Allocator, entries: []Entry) ![]u8 {
+        var total: usize = 0;
+
+        for (entries) |entry| total += entry.basename.len;
+
+        const names = try allocator.alloc(u8, total);
+        var used: usize = 0;
+
+        for (entries) |*entry| {
+            const copy = names[used..][0..entry.basename.len];
+
+            @memcpy(copy, entry.basename);
+            entry.basename = copy;
+            used += copy.len;
+        }
+
+        std.debug.assert(used == names.len);
+
+        return names;
     }
 
     pub fn request(self: Table, index: u32, sector: usize, position: level.Vec3) !Request {

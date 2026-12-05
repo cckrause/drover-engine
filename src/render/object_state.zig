@@ -287,7 +287,7 @@ test "Hideout visible object constructors match the reference factory execution"
 
         if (std.ascii.eqlIgnoreCase(object.name, "BGY4D")) {
             try std.testing.expectEqual(@as(usize, 8), pointer.?.fields.len);
-            try std.testing.expectEqual(@as(usize, 2), pointer.?.ignored_directives.len);
+            try std.testing.expectEqual(@as(u32, 2), pointer.?.ignored_lines);
             try std.testing.expectEqual(@as(?item_module.Value, null), pointer.?.get("HIT_SOUND"));
         }
 

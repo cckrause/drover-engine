@@ -1533,12 +1533,12 @@ test "wall raster paths match isolated reference routines" {
             },
         };
 
-        var pixels = [_]u8{197} ** (64 * 48);
-        var top_y = [_]i32{-12345} ** 64;
-        var bottom_y = [_]i32{12345} ** 64;
-        const clip_top = [_]i16{0} ** 64;
-        const clip_bottom = [_]i16{47} ** 64;
-        var dynamic_depth = [_]i16{0} ** 64;
+        var pixels: [64 * 48]u8 = @splat(197);
+        var top_y: [64]i32 = @splat(-12345);
+        var bottom_y: [64]i32 = @splat(12345);
+        const clip_top: [64]i16 = @splat(0);
+        const clip_bottom: [64]i16 = @splat(47);
+        var dynamic_depth: [64]i16 = @splat(0);
         var edges = EdgeList{
             .count = case.initial_edge_count,
             .view_top = 0,
@@ -1741,7 +1741,7 @@ test "wall raster paths match isolated reference routines" {
             std.mem.asBytes(&entry.edge),
         );
 
-        var depth_data = [_]u8{0} ** (64 * 30 * 12);
+        var depth_data: [64 * 30 * 12]u8 = @splat(0);
 
         for (depth.counts, 0..) |count, x| for (0..count) |i| {
             const entry = depth.strips[x * 30 + i];

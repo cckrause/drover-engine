@@ -10,13 +10,20 @@
 const builtin = @import("builtin");
 const std = @import("std");
 
+const item_module = @import("../assets/item.zig");
 const lab = @import("../assets/lab.zig");
 const Block = @import("../memory/Block.zig");
+const GameFiles = @import("GameFiles.zig");
 const Scratch = @import("../memory/Scratch.zig");
 
 const ResourceStore = @This();
 
 io: std.Io,
+/// Opens the archives, from a folder or from inside the disc images; the
+/// images belong to whoever opened them and stay open longer than the store.
+files: GameFiles,
+/// The raw sectors of an image read pass through here.
+sectors: [16 * GameFiles.min_read_buffer]u8 = undefined,
 /// Run records grow up from the front, level records down from the back.
 records: []Record,
 run_records: usize = 0,
@@ -26,6 +33,12 @@ level_records: usize = 0,
 run_memory: ?std.mem.Allocator,
 /// The open level's memory, from `beginLevel` until `endLevel`.
 level_memory: ?std.mem.Allocator = null,
+/// Where the open level's item records go, made on the first item asked for.
+level_item_memory: ?std.mem.Allocator = null,
+level_items: ?item_module.Store = null,
+/// Items asked for with no level open, by tests and tools, kept for the run
+/// in its memory. The game only reads items while a level is open.
+run_items: ?item_module.Store = null,
 scratch: *Scratch,
 borrows: [max_borrows]Span = undefined,
 borrow_count: usize = 0,
@@ -69,7 +82,7 @@ pub const max_directory_bytes = 32 * 1024;
 /// The deepest the engine nests borrows is a model and one of its textures.
 pub const max_borrows = 8;
 
-const slot_count = @typeInfo(Slot).@"enum".fields.len;
+const slot_count = @typeInfo(Slot).@"enum".field_names.len;
 const max_entries = (max_directory_bytes - lab.header_bytes) / 16;
 const no_record = std.math.maxInt(u16);
 
@@ -83,7 +96,7 @@ pub const Record = struct {
 const Span = struct { bytes: []u8, live: bool };
 
 const Mount = struct {
-    file: ?std.Io.File = null,
+    file: ?GameFiles.File = null,
     /// Changes on every remount, so records of an older file never match.
     generation: u32 = 0,
     directory: lab.Directory = .{ .records = "", .strings = "" },
@@ -97,7 +110,7 @@ const Found = struct { slot: Slot, entry: lab.Entry };
 
 /// The store and its records come from `allocator`; entries go to the
 /// memory of what they belong to.
-pub fn create(allocator: std.mem.Allocator, io: std.Io, options: Options) !*ResourceStore {
+pub fn create(allocator: std.mem.Allocator, files: GameFiles, options: Options) !*ResourceStore {
     std.debug.assert(options.records <= no_record);
 
     const self = try allocator.create(ResourceStore);
@@ -105,7 +118,8 @@ pub fn create(allocator: std.mem.Allocator, io: std.Io, options: Options) !*Reso
     const records = try allocator.alloc(Record, options.records);
 
     self.* = .{
-        .io = io,
+        .io = files.io,
+        .files = files,
         .records = records,
         .run_memory = options.run_memory,
         .scratch = options.scratch,
@@ -147,17 +161,17 @@ pub fn endRunEntries(self: *ResourceStore) void {
 /// Opens the archive at `path` into `slot` and reads its directory. Bytes
 /// kept from the slot's previous file stay valid until their lifetime ends.
 pub fn mount(self: *ResourceStore, slot: Slot, path: []const u8) !void {
-    const target = &self.mounts[@intFromEnum(slot)];
+    const target = &self.mounts[@backingInt(slot)];
     if (target.file != null and std.mem.eql(u8, target.path[0..target.path_len], path)) return;
     if (path.len > target.path.len) return error.NameTooLong;
 
     self.unmount(slot);
 
-    const file = try std.Io.Dir.cwd().openFile(self.io, path, .{});
-    errdefer file.close(self.io);
+    const file = try self.files.open(path);
+    errdefer file.close();
 
     var header_bytes: [lab.header_bytes]u8 = undefined;
-    if (try file.readPositionalAll(self.io, &header_bytes, 0) != header_bytes.len)
+    if (try file.read(0, &header_bytes, &self.sectors) != header_bytes.len)
         return error.TruncatedArchive;
 
     const header = try lab.Header.parse(&header_bytes);
@@ -165,10 +179,10 @@ pub fn mount(self: *ResourceStore, slot: Slot, path: []const u8) !void {
     if (directory_len > max_directory_bytes) return error.ArchiveDirectoryTooLarge;
 
     const directory_bytes = target.directory_bytes[0..@intCast(directory_len)];
-    if (try file.readPositionalAll(self.io, directory_bytes, 0) != directory_bytes.len)
+    if (try file.read(0, directory_bytes, &self.sectors) != directory_bytes.len)
         return error.TruncatedArchive;
 
-    target.directory = try lab.Directory.parse(directory_bytes, try file.length(self.io));
+    target.directory = try lab.Directory.parse(directory_bytes, try file.length());
     target.file = file;
 
     @memcpy(target.path[0..path.len], path);
@@ -176,9 +190,9 @@ pub fn mount(self: *ResourceStore, slot: Slot, path: []const u8) !void {
 }
 
 pub fn unmount(self: *ResourceStore, slot: Slot) void {
-    const target = &self.mounts[@intFromEnum(slot)];
+    const target = &self.mounts[@backingInt(slot)];
 
-    if (target.file) |file| file.close(self.io);
+    if (target.file) |file| file.close();
 
     target.file = null;
     target.generation +%= 1;
@@ -189,21 +203,44 @@ pub fn unmount(self: *ResourceStore, slot: Slot) void {
 }
 
 pub fn isMounted(self: *const ResourceStore, slot: Slot) bool {
-    return self.mounts[@intFromEnum(slot)].file != null;
+    return self.mounts[@backingInt(slot)].file != null;
 }
 
 pub fn archive(self: *ResourceStore, slot: Slot) Archive {
     return .{ .store = self, .slot = slot };
 }
 
-/// Starts keeping the level's entries in `level_memory`, which must outlive
-/// `endLevel`. Only one level is open at a time: the previous level must
-/// have ended before the next one loads.
-pub fn beginLevel(self: *ResourceStore, level_memory: std.mem.Allocator) !void {
+pub const LevelMemory = struct {
+    entries: std.mem.Allocator,
+    /// The item store and every record parsed for the level.
+    items: std.mem.Allocator,
+};
+
+/// Starts keeping the level's entries and item records in `memory`, which
+/// must outlive `endLevel`. Only one level is open at a time: the previous
+/// level must have ended before the next one loads.
+pub fn beginLevel(self: *ResourceStore, memory: LevelMemory) !void {
     if (self.level_memory != null) return error.LevelResourcesAlreadyOpen;
 
     std.debug.assert(self.level_records == 0);
-    self.level_memory = level_memory;
+    std.debug.assert(self.level_items == null);
+    self.level_memory = memory.entries;
+    self.level_item_memory = memory.items;
+}
+
+/// The directory entry of each file kept for the open level, in `buffer`.
+pub fn levelEntries(self: *const ResourceStore, buffer: []lab.Entry) ![]const lab.Entry {
+    const records = self.records[self.records.len - self.level_records ..];
+    if (records.len > buffer.len) return error.LevelEntryBufferTooSmall;
+
+    for (records, buffer[0..records.len]) |record, *entry| {
+        const owner = &self.mounts[@backingInt(record.slot)];
+        if (owner.generation != record.generation) return error.StaleLevelRecord;
+
+        entry.* = try owner.directory.entry(record.index);
+    }
+
+    return buffer[0..records.len];
 }
 
 /// Forgets everything the level kept; its bytes go with the level's memory.
@@ -211,7 +248,7 @@ pub fn endLevel(self: *ResourceStore) void {
     std.debug.assert(self.liveBorrows() == 0);
 
     for (self.records[self.records.len - self.level_records ..]) |record| {
-        const owner = &self.mounts[@intFromEnum(record.slot)];
+        const owner = &self.mounts[@backingInt(record.slot)];
         const ref = &owner.kept[record.index];
 
         if (owner.generation == record.generation and ref.* != no_record and
@@ -222,6 +259,23 @@ pub fn endLevel(self: *ResourceStore) void {
 
     self.level_records = 0;
     self.level_memory = null;
+    self.level_item_memory = null;
+    self.level_items = null;
+}
+
+/// The item records of the open level, or of the run when no level is open.
+fn items(self: *ResourceStore) !*item_module.Store {
+    if (self.level_item_memory) |memory| {
+        if (self.level_items == null) self.level_items = try item_module.Store.init(memory);
+
+        return &self.level_items.?;
+    }
+
+    if (self.run_items == null) self.run_items = try item_module.Store.init(
+        self.run_memory orelse return error.ItemReadWithNoLevelOpen,
+    );
+
+    return &self.run_items.?;
 }
 
 pub fn levelOpen(self: *const ResourceStore) bool {
@@ -254,7 +308,7 @@ fn search(self: *const ResourceStore, slot: Slot, name: []const u8, resource_typ
     if (!self.isMounted(slot)) return error.ArchiveNotMounted;
 
     for ([_]Slot{ .patch_1, .patch_2, slot }) |candidate| {
-        const directory = self.mounts[@intFromEnum(candidate)].directory;
+        const directory = self.mounts[@backingInt(candidate)].directory;
 
         if (try directory.find(name, resource_type)) |entry|
             return .{ .slot = candidate, .entry = entry };
@@ -265,7 +319,7 @@ fn search(self: *const ResourceStore, slot: Slot, name: []const u8, resource_typ
 
 /// The bytes already kept for `found`, if any are and they last long enough.
 fn keptBytes(self: *const ResourceStore, found: Found, lifetime: Lifetime) !?[]const u8 {
-    const ref = self.mounts[@intFromEnum(found.slot)].kept[found.entry.index];
+    const ref = self.mounts[@backingInt(found.slot)].kept[found.entry.index];
 
     if (ref != no_record) {
         const is_run = ref < self.run_records;
@@ -284,7 +338,7 @@ fn runEntryNamed(self: *const ResourceStore, found: Found) !?[]const u8 {
     const name = found.entry.name;
 
     for (self.records[0..self.run_records]) |record| {
-        const owner = &self.mounts[@intFromEnum(record.slot)];
+        const owner = &self.mounts[@backingInt(record.slot)];
 
         if (!isSystem(record.slot) or owner.generation != record.generation) continue;
 
@@ -346,12 +400,12 @@ fn keepFound(self: *ResourceStore, found: Found, lifetime: Lifetime) ![]const u8
 
     self.records[ref] = .{
         .slot = found.slot,
-        .generation = self.mounts[@intFromEnum(found.slot)].generation,
+        .generation = self.mounts[@backingInt(found.slot)].generation,
         .index = @intCast(found.entry.index),
         .bytes = bytes,
     };
 
-    self.mounts[@intFromEnum(found.slot)].kept[found.entry.index] = @intCast(ref);
+    self.mounts[@backingInt(found.slot)].kept[found.entry.index] = @intCast(ref);
 
     return bytes;
 }
@@ -396,11 +450,11 @@ fn countAgainstCap(self: *ResourceStore, size: usize) !void {
     self.peak_bytes = @max(self.peak_bytes, self.held);
 }
 
-fn readEntry(self: *const ResourceStore, found: Found, destination: []u8) !void {
+fn readEntry(self: *ResourceStore, found: Found, destination: []u8) !void {
     std.debug.assert(destination.len == found.entry.size);
 
-    const file = self.mounts[@intFromEnum(found.slot)].file.?;
-    if (try file.readPositionalAll(self.io, destination, found.entry.offset) != destination.len)
+    const file = self.mounts[@backingInt(found.slot)].file.?;
+    if (try file.read(found.entry.offset, destination, &self.sectors) != destination.len)
         return error.TruncatedArchive;
 }
 
@@ -485,6 +539,25 @@ pub const Archive = struct {
         return @call(.auto, parseFn, args ++ .{raw.bytes});
     }
 
+    /// The parsed item file `name`, or null when this archive and its
+    /// patches lack it. Each file is parsed once per level; the record lasts
+    /// until the level ends. Within one install a name always means the
+    /// same file, so a record parsed for another archive is the same one.
+    pub fn item(self: Archive, name: []const u8, resource_type: u32) !?*const item_module.Item {
+        if (!try self.contains(name, resource_type)) return null;
+
+        const records = try self.store.items();
+        if (records.get(name)) |record| return record;
+
+        const raw = try self.borrow(name, resource_type);
+        defer raw.release();
+
+        return records.add(name, raw.bytes) catch |err| {
+            std.log.err("cannot parse item file {s}: {s}", .{ name, @errorName(err) });
+            return err;
+        };
+    }
+
     pub fn contains(self: Archive, name: []const u8, resource_type: u32) !bool {
         return try self.store.search(self.slot, name, resource_type) != null;
     }
@@ -492,7 +565,7 @@ pub const Archive = struct {
     /// This archive's own entries, without the patches. Names stay valid
     /// until the slot is mounted again.
     pub fn directory(self: Archive) lab.Directory {
-        return self.store.mounts[@intFromEnum(self.slot)].directory;
+        return self.store.mounts[@backingInt(self.slot)].directory;
     }
 
     /// The mounted patches, in the order they are searched.
@@ -626,7 +699,7 @@ const TestStore = struct {
         errdefer self.run.deinit();
         errdefer self.level.deinit();
 
-        self.store = try create(std.testing.allocator, std.testing.io, .{
+        self.store = try create(std.testing.allocator, GameFiles.init(std.testing.io), .{
             .cap_bytes = cap_bytes,
             .records = 4,
             .run_memory = self.run.allocator(),
@@ -734,10 +807,10 @@ test "level entries last until the level ends and a full store is refused" {
     const system = store.archive(.system_1);
 
     try std.testing.expectError(error.NoLevelResourcesOpen, system.keep("a.txt", 0, .level));
-    try store.beginLevel(t.level.allocator());
+    try store.beginLevel(.{ .entries = t.level.allocator(), .items = t.level.allocator() });
     try std.testing.expectError(
         error.LevelResourcesAlreadyOpen,
-        store.beginLevel(t.level.allocator()),
+        store.beginLevel(.{ .entries = t.level.allocator(), .items = t.level.allocator() }),
     );
 
     const kept = try system.keep("a.txt", 0, .level);
@@ -805,4 +878,23 @@ test "remounting a slot keeps old bytes and finds the new file's entries" {
 
         break :blk system.keep("a.txt", 0, .run);
     });
+}
+
+test "the demo's one archive opens under the full game's archive names" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: TestStore = .{};
+    try t.init(&tmp, 64);
+    defer t.deinit();
+    const store = t.store;
+
+    try writeTestArchive(tmp.dir, "OUTLAWS.LAB", .{ .entries = &.{.{ .name = "level.lvt", .bytes = "demo" }} });
+
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+
+    try std.testing.expectError(error.FileNotFound, store.mount(.geometry, try tmpPath(&tmp, &path, "OLGEO.LAB")));
+
+    store.files.one_archive = true;
+    try store.mount(.geometry, try tmpPath(&tmp, &path, "OLGEO.LAB"));
+    try std.testing.expectEqualStrings("demo", try store.archive(.geometry).keep("level.lvt", 0, .run));
 }
