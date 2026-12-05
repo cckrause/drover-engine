@@ -14,6 +14,7 @@ const lab = @import("assets/lab.zig");
 const title = @import("game/title.zig");
 const menu = @import("ui/menu.zig");
 const Shell = @import("ui/shell.zig").Shell;
+const Monitor = @import("ui/monitor.zig").Monitor;
 const campaign = @import("campaign.zig");
 const Session = @import("render/session.zig").Session;
 const build_options = @import("build_options");
@@ -194,6 +195,41 @@ fn printMemoryUse(memory: *MemoryBudget) void {
     });
 }
 
+/// What the engine monitor shows about memory right now.
+fn memoryNow(block: *const Block, memory: *MemoryBudget, resources: *const ResourceStore) @import("ui/monitor.zig").Memory {
+    const small_heap = memory.stats();
+
+    return .{
+        .held = block.held(),
+        .budget = block.budget,
+        .most_held = block.peak,
+        .level = block.get(.level).held,
+        .files = resources.held,
+        .files_budget = resources.cap,
+        .small_heap = small_heap.used,
+        .small_heap_budget = small_heap.capacity,
+    };
+}
+
+/// Draws the level `count` more times and prints how long a frame took.
+fn timeFrames(session: *Session, pixels: []u8, count: usize) !void {
+    var times: [1024]u64 = undefined;
+    const used = @min(count, times.len);
+
+    for (times[0..used], 0..) |*time, index| {
+        const start = platform.nanoseconds();
+        _ = try session.render(pixels, @intCast(index * 16));
+        time.* = platform.nanoseconds() - start;
+    }
+
+    std.mem.sort(u64, times[0..used], {}, std.sort.asc(u64));
+    std.debug.print("{d} frames: median {d:.2} ms, slowest {d:.2} ms\n", .{
+        used,
+        @as(f64, @floatFromInt(times[used / 2])) / std.time.ns_per_ms,
+        @as(f64, @floatFromInt(times[used - 1])) / std.time.ns_per_ms,
+    });
+}
+
 fn checkMemory(memory: *MemoryBudget) error{MemoryBudgetExceeded}!void {
     try memory.check();
     if (c_memory.exhausted()) return error.MemoryBudgetExceeded;
@@ -213,6 +249,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     var patch: patches.Level = .latest;
     var explicit_patch = false;
     var installer_requested = false;
+    var monitor_requested = false;
 
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--data")) {
@@ -246,10 +283,13 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
             explicit_patch = true;
         } else if (std.mem.eql(u8, arg, "--installer")) {
             installer_requested = true;
+        } else if (std.mem.eql(u8, arg, "--monitor")) {
+            monitor_requested = true;
         } else if (std.mem.eql(u8, arg, "--help")) {
             std.debug.print("drover [--data DATA.LAB] [--patch none|1.1|2.0] [--snapshot frame.ppm] [--frames N]\n" ++
                 "        [--menu main|difficulty] [--headless [--start good|bad|ugly]]\n" ++
-                "        [--movie FILE.SAN [--headless --frames N]] [--installer]\n" ++
+                "        [--movie FILE.SAN [--headless --frames N]] [--installer] [--monitor]\n" ++
+                "--monitor shows frames per second and memory in a level; F12 turns it on and off\n" ++
                 "memory profile: {s}, {d} MiB heap (selected at build time)\n", .{
                 @tagName(memory_limits.profile), memory_limits.heap_bytes / (1024 * 1024),
             });
@@ -269,6 +309,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     const run_step = block.open(.run);
     defer block.close(run_step);
     const screen_memory = run_step.allocatorFor("screen");
+    const monitor = try run_step.allocatorFor("monitor").create(Monitor);
+    monitor.* = .{ .enabled = monitor_requested };
 
     // Short work borrows the scratch step: saving, a movie, bytes parsed.
     var scratch_memory = Scratch.init(block);
@@ -445,6 +487,10 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
             palette = try session.?.render(pixels, 0);
 
+            if (frame_limit) |count| try timeFrames(session.?, pixels, count);
+
+            try monitor.draw(pixels, menu.width, menu.height, session.?.messages.font, memoryNow(block, memory, resources));
+
             reportStartup(&shell.startup.?, session.?);
         }
 
@@ -548,6 +594,13 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
             if (session != null and mission_menu.opens(&event)) {
                 menu_requested = true;
+                continue;
+            }
+
+            if (session != null and event.type == c.SDL_KEYDOWN and event.key.repeat == 0 and
+                event.key.keysym.sym == c.SDLK_F12)
+            {
+                monitor.toggle();
                 continue;
             }
 
@@ -964,6 +1017,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
         if (session) |loaded| {
             const network_game = loaded.game_type.isNetwork();
+            const frame_start = platform.nanoseconds();
             const sampled = (try player_input.sample(c.SDL_GetTicks())) orelse
                 if (network_game) player_input.sampleIdle(c.SDL_GetTicks()) else null;
 
@@ -1010,8 +1064,12 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 try audio.engine.updateListener(loaded.audioListener());
             }
 
+            const stepped = platform.nanoseconds();
             palette = try loaded.render(pixels, c.SDL_GetTicks());
+            const drawn = platform.nanoseconds();
             player_input.capture_map_arrows = loaded.automap.capture_arrows;
+
+            try monitor.draw(pixels, menu.width, menu.height, loaded.messages.font, memoryNow(block, memory, resources));
 
             if (loaded.hud.sound_request) |effect| {
                 _ = try audio.play(effect.sound, loaded.audioWorld(), c.SDL_GetTicks());
@@ -1024,13 +1082,17 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
             );
 
             try audio_device.sync(audio);
+            const showing = platform.nanoseconds();
             try window.present(&palette);
+            const shown = platform.nanoseconds();
+            monitor.restore(pixels, menu.width);
+            monitor.frame(shown, stepped - frame_start, drawn - stepped, shown - showing);
 
             frames += 1;
 
             if (frame_limit) |limit| if (frames >= limit) break;
 
-            c.SDL_Delay(16);
+            platform.waitForNextFrame();
             continue;
         }
 
@@ -1509,7 +1571,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
         if (frame_limit) |limit| if (frames >= limit) break;
 
-        c.SDL_Delay(16);
+        platform.waitForNextFrame();
     }
 
     if (snapshot) |path| try writeSnapshot(init, scratch, path, pixels, &palette);

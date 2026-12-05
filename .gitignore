@@ -13,3 +13,4 @@ REGISTRY.INI
 /bin
 /draft-issues
 /wasm
+__pycache__/

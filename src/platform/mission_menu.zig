@@ -138,7 +138,7 @@ pub fn run(
         }
 
         try device.sync(audio);
-        c.SDL_Delay(16);
+        sdl.waitForNextFrame();
     }
 }
 

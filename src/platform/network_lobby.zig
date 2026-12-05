@@ -149,7 +149,7 @@ pub fn run(
             break try screen.close();
         }
 
-        c.SDL_Delay(16);
+        sdl.waitForNextFrame();
     };
 
     if (result == 0) return error.LobbyQuitNotPorted;
@@ -190,7 +190,7 @@ pub fn waitForStart(
 
         try startup.startStep(session.animation_time);
         try device.sync(audio);
-        c.SDL_Delay(16);
+        sdl.waitForNextFrame();
     }
 
     session.start_keys_cleared = false;
