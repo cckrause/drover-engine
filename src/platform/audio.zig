@@ -326,7 +326,7 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     var level_memory = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer level_memory.deinit();
 
-    try runtime.beginLevel(std.testing.io, level_memory.allocator(), &level, geometry, 100);
+    try runtime.beginLevel(level_memory.allocator(), &level, geometry, 100);
     try std.testing.expectEqual(@as(?u32, 200982), runtime.music_deadline);
     try device.sync(runtime);
 
@@ -379,7 +379,7 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     try std.testing.expectEqual(music_cursor, device.music.consumed);
     try std.testing.expect(device.voices[voice_slot].sound.position != effect_cursor);
 
-    try runtime.advanceMusic(std.testing.io, music_deadline +% 10000);
+    try runtime.advanceMusic(music_deadline +% 10000);
     try std.testing.expectEqual(@as(u64, 1), runtime.music_generation);
     runtime.resumeMusic(music_deadline +% 10000);
     const resumed_deadline = music_deadline +% 16000;
@@ -389,9 +389,9 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     Device.callback(device, @ptrCast(&output), @sizeOf(@TypeOf(output)));
 
     try std.testing.expect(device.music.consumed > music_cursor);
-    try runtime.advanceMusic(std.testing.io, resumed_deadline);
+    try runtime.advanceMusic(resumed_deadline);
     try std.testing.expectEqual(@as(u64, 1), runtime.music_generation);
-    try runtime.advanceMusic(std.testing.io, resumed_deadline +% 1);
+    try runtime.advanceMusic(resumed_deadline +% 1);
 
     try std.testing.expectEqual(@as(u64, 2), runtime.music_generation);
     try std.testing.expectEqual(@as(usize, 1), runtime.player.?.cue);
@@ -409,6 +409,6 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     var next_level_memory = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer next_level_memory.deinit();
 
-    try runtime.beginLevel(std.testing.io, next_level_memory.allocator(), &level, geometry, 100);
+    try runtime.beginLevel(next_level_memory.allocator(), &level, geometry, 100);
     try std.testing.expectEqual(@as(?u32, 200982), runtime.music_deadline);
 }

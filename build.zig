@@ -36,14 +36,16 @@ pub fn build(b: *std.Build) void {
 
     options.addOption(?[]const u8, "mission", if (mission) |selected| @tagName(selected) else null);
     engine.addOptions("build_options", options);
-    addMemoryChecks(b, target, optimize, options);
-    addWeb(b, optimize, options, memory_profile);
 
+    // The installer, whose disc image reader the game also reads from.
     const asset_installer = b.createModule(.{
         .root_source_file = b.path("modules/asset_installer/src/root.zig"),
         .target = target,
         .optimize = optimize,
     });
+
+    addMemoryChecks(b, target, optimize, options, asset_installer);
+    addWeb(b, optimize, options, memory_profile);
 
     engine.addImport("asset_installer", asset_installer);
 
@@ -84,6 +86,7 @@ pub fn build(b: *std.Build) void {
     const test_step = b.step("test", "Run the engine tests");
 
     tests.root_module.addOptions("build_options", options);
+    tests.root_module.addImport("asset_installer", asset_installer);
     test_step.dependOn(&b.addRunArtifact(tests).step);
 
     const installer_tests = b.addTest(.{ .root_module = asset_installer });
@@ -134,6 +137,7 @@ pub fn build(b: *std.Build) void {
 
     addSdl(b, audio_tests.root_module, sdl_prefix);
     audio_tests.root_module.addOptions("build_options", options);
+    audio_tests.root_module.addImport("asset_installer", asset_installer);
     b.step(
         "test-audio",
         "Play game audio through SDL's dummy device",
@@ -153,6 +157,7 @@ pub fn build(b: *std.Build) void {
 
     addEnet(b, network_tests.root_module);
     network_tests.root_module.addOptions("build_options", options);
+    network_tests.root_module.addImport("asset_installer", asset_installer);
     network_step.dependOn(&b.addRunArtifact(network_tests).step);
 
     // A host and a joining game in one process; the engine tests its root
@@ -168,6 +173,7 @@ pub fn build(b: *std.Build) void {
 
     addEnet(b, join_tests.root_module);
     join_tests.root_module.addOptions("build_options", options);
+    join_tests.root_module.addImport("asset_installer", asset_installer);
     network_step.dependOn(&b.addRunArtifact(join_tests).step);
 }
 
@@ -176,6 +182,7 @@ fn addMemoryChecks(
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
     options: *std.Build.Step.Options,
+    asset_installer: *std.Build.Module,
 ) void {
     const check = b.addObject(.{ .name = "memory-check", .root_module = b.createModule(.{
         .root_source_file = b.path("src/memory_check.zig"),
@@ -184,6 +191,7 @@ fn addMemoryChecks(
     }) });
 
     check.root_module.addOptions("build_options", options);
+    check.root_module.addImport("asset_installer", asset_installer);
     b.step(
         "check-memory",
         "Check the target's memory layout and that its deepest stack fits, without SDL or execution",
@@ -196,6 +204,7 @@ fn addMemoryChecks(
     }) });
 
     report.root_module.addOptions("build_options", options);
+    report.root_module.addImport("asset_installer", asset_installer);
 
     b.step(
         "memory-report",

@@ -13,11 +13,17 @@ const std = @import("std");
 const item_module = @import("../assets/item.zig");
 const lab = @import("../assets/lab.zig");
 const Block = @import("../memory/Block.zig");
+const GameFiles = @import("GameFiles.zig");
 const Scratch = @import("../memory/Scratch.zig");
 
 const ResourceStore = @This();
 
 io: std.Io,
+/// Opens the archives, from a folder or from inside the disc images; the
+/// images belong to whoever opened them and stay open longer than the store.
+files: GameFiles,
+/// The raw sectors of an image read pass through here.
+sectors: [16 * GameFiles.min_read_buffer]u8 = undefined,
 /// Run records grow up from the front, level records down from the back.
 records: []Record,
 run_records: usize = 0,
@@ -90,7 +96,7 @@ pub const Record = struct {
 const Span = struct { bytes: []u8, live: bool };
 
 const Mount = struct {
-    file: ?std.Io.File = null,
+    file: ?GameFiles.File = null,
     /// Changes on every remount, so records of an older file never match.
     generation: u32 = 0,
     directory: lab.Directory = .{ .records = "", .strings = "" },
@@ -104,7 +110,7 @@ const Found = struct { slot: Slot, entry: lab.Entry };
 
 /// The store and its records come from `allocator`; entries go to the
 /// memory of what they belong to.
-pub fn create(allocator: std.mem.Allocator, io: std.Io, options: Options) !*ResourceStore {
+pub fn create(allocator: std.mem.Allocator, files: GameFiles, options: Options) !*ResourceStore {
     std.debug.assert(options.records <= no_record);
 
     const self = try allocator.create(ResourceStore);
@@ -112,7 +118,8 @@ pub fn create(allocator: std.mem.Allocator, io: std.Io, options: Options) !*Reso
     const records = try allocator.alloc(Record, options.records);
 
     self.* = .{
-        .io = io,
+        .io = files.io,
+        .files = files,
         .records = records,
         .run_memory = options.run_memory,
         .scratch = options.scratch,
@@ -160,11 +167,11 @@ pub fn mount(self: *ResourceStore, slot: Slot, path: []const u8) !void {
 
     self.unmount(slot);
 
-    const file = try std.Io.Dir.cwd().openFile(self.io, path, .{});
-    errdefer file.close(self.io);
+    const file = try self.files.open(path);
+    errdefer file.close();
 
     var header_bytes: [lab.header_bytes]u8 = undefined;
-    if (try file.readPositionalAll(self.io, &header_bytes, 0) != header_bytes.len)
+    if (try file.read(0, &header_bytes, &self.sectors) != header_bytes.len)
         return error.TruncatedArchive;
 
     const header = try lab.Header.parse(&header_bytes);
@@ -172,10 +179,10 @@ pub fn mount(self: *ResourceStore, slot: Slot, path: []const u8) !void {
     if (directory_len > max_directory_bytes) return error.ArchiveDirectoryTooLarge;
 
     const directory_bytes = target.directory_bytes[0..@intCast(directory_len)];
-    if (try file.readPositionalAll(self.io, directory_bytes, 0) != directory_bytes.len)
+    if (try file.read(0, directory_bytes, &self.sectors) != directory_bytes.len)
         return error.TruncatedArchive;
 
-    target.directory = try lab.Directory.parse(directory_bytes, try file.length(self.io));
+    target.directory = try lab.Directory.parse(directory_bytes, try file.length());
     target.file = file;
 
     @memcpy(target.path[0..path.len], path);
@@ -185,7 +192,7 @@ pub fn mount(self: *ResourceStore, slot: Slot, path: []const u8) !void {
 pub fn unmount(self: *ResourceStore, slot: Slot) void {
     const target = &self.mounts[@backingInt(slot)];
 
-    if (target.file) |file| file.close(self.io);
+    if (target.file) |file| file.close();
 
     target.file = null;
     target.generation +%= 1;
@@ -443,11 +450,11 @@ fn countAgainstCap(self: *ResourceStore, size: usize) !void {
     self.peak_bytes = @max(self.peak_bytes, self.held);
 }
 
-fn readEntry(self: *const ResourceStore, found: Found, destination: []u8) !void {
+fn readEntry(self: *ResourceStore, found: Found, destination: []u8) !void {
     std.debug.assert(destination.len == found.entry.size);
 
     const file = self.mounts[@backingInt(found.slot)].file.?;
-    if (try file.readPositionalAll(self.io, destination, found.entry.offset) != destination.len)
+    if (try file.read(found.entry.offset, destination, &self.sectors) != destination.len)
         return error.TruncatedArchive;
 }
 
@@ -692,7 +699,7 @@ const TestStore = struct {
         errdefer self.run.deinit();
         errdefer self.level.deinit();
 
-        self.store = try create(std.testing.allocator, std.testing.io, .{
+        self.store = try create(std.testing.allocator, GameFiles.init(std.testing.io), .{
             .cap_bytes = cap_bytes,
             .records = 4,
             .run_memory = self.run.allocator(),
@@ -871,4 +878,23 @@ test "remounting a slot keeps old bytes and finds the new file's entries" {
 
         break :blk system.keep("a.txt", 0, .run);
     });
+}
+
+test "the demo's one archive opens under the full game's archive names" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: TestStore = .{};
+    try t.init(&tmp, 64);
+    defer t.deinit();
+    const store = t.store;
+
+    try writeTestArchive(tmp.dir, "OUTLAWS.LAB", .{ .entries = &.{.{ .name = "level.lvt", .bytes = "demo" }} });
+
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+
+    try std.testing.expectError(error.FileNotFound, store.mount(.geometry, try tmpPath(&tmp, &path, "OLGEO.LAB")));
+
+    store.files.one_archive = true;
+    try store.mount(.geometry, try tmpPath(&tmp, &path, "OLGEO.LAB"));
+    try std.testing.expectEqualStrings("demo", try store.archive(.geometry).keep("level.lvt", 0, .run));
 }

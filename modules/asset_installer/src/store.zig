@@ -409,7 +409,12 @@ pub const Store = struct {
             if (!std.mem.eql(u8, &media.hash(data), line[0..64])) return false;
         }
 
-        return seen == (1 << (archives.len + demo_movies.len)) - 1;
+        // Older installs also list the archive under the full game's other
+        // archive names; the game no longer needs them.
+        const archive_bit: u32 = 1;
+        const movie_bits: u32 = ((1 << demo_movies.len) - 1) << archives.len;
+
+        return seen & (archive_bit | movie_bits) == archive_bit | movie_bits;
     }
 
     fn demoIndex(path: []const u8) ?u5 {
@@ -492,24 +497,9 @@ pub const Store = struct {
             const path = try std.fs.path.join(self.a, &.{ "OUTLAWS_CD1/OUTLAWS", name });
             defer self.a.free(path);
 
+            // The demo's one archive holds what the full game keeps in
+            // several; the game opens it under every archive name.
             try self.add(directory, &manifest, path, data);
-
-            if (std.mem.eql(u8, name, "OUTLAWS.LAB")) for (archives[1..]) |alias| {
-                const dest = try std.fs.path.join(self.a, &.{ "OUTLAWS_CD1/OUTLAWS", alias });
-                defer self.a.free(dest);
-
-                // One combined original demo archive; aliases only adapt its
-                // on-disk layout. No resources are modified or fabricated.
-                // TODO: emscripten's file system has no hard links, so the
-                // browser stores copies until the engine maps these names
-                // to the one archive itself.
-                if (builtin.os.tag == .emscripten)
-                    try directory.writeFile(self.io, .{ .sub_path = dest, .data = data })
-                else
-                    try directory.hardLink(path, directory, dest, self.io, .{});
-
-                try manifest.writer.print("{s} {s}\n", .{ media.hash(data), dest });
-            };
         }
 
         try self.publish(stage, .demo, manifest.written());

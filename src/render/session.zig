@@ -4322,7 +4322,7 @@ test "Death Match host receives a Dry Gulch start from its server" {
         driver.description.items,
     );
 
-    try startup.beginHost(a, std.testing.io, path, system);
+    try startup.beginHost(a, path, system);
 
     const audio = try audio_runtime.Runtime.open(a, path, system);
     defer audio.deinit();
@@ -4344,7 +4344,7 @@ test "Death Match host receives a Dry Gulch start from its server" {
 
     try session.bindAudio(audio);
     try audio.engine.updateListener(session.audioListener());
-    try audio.beginLevel(std.testing.io, session.arena.allocator(), &session.level, session.geometry_archive, 0);
+    try audio.beginLevel(session.arena.allocator(), &session.level, session.geometry_archive, 0);
 
     try std.testing.expect(audio.script == null);
     try audio.beginAmbient(&session.level, &session.objects, startup.difficulty);
@@ -4638,7 +4638,6 @@ test "mission restart restores the current level with retained globals and const
 
 test "bound campaign carry releases Ranch weapons through the retained sound service" {
     const a = std.testing.allocator;
-    const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
 
     const system = try fixtures.archive(path);
@@ -4665,7 +4664,7 @@ test "bound campaign carry releases Ranch weapons through the retained sound ser
         defer old.deinit();
 
         try old.bindAudio(audio);
-        try audio.beginLevel(io, old.arena.allocator(), &old.level, old.geometry_archive, 90000);
+        try audio.beginLevel(old.arena.allocator(), &old.level, old.geometry_archive, 90000);
 
         old.inventory.clock = 91000;
         const health_slot = try old.inventory.acquire(

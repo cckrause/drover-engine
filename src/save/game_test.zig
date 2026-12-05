@@ -18,7 +18,6 @@ const Archive = @import("../platform/ResourceStore.zig").Archive;
 
 fn liveSaveRoundTrip(
     a: std.mem.Allocator,
-    io: std.Io,
     path: []const u8,
     archive: Archive,
     level_name: []const u8,
@@ -46,7 +45,7 @@ fn liveSaveRoundTrip(
     defer audio.deinit();
 
     try old.bindAudio(audio);
-    try audio.beginLevel(io, old.arena.allocator(), &old.level, old.geometry_archive, 90000);
+    try audio.beginLevel(old.arena.allocator(), &old.level, old.geometry_archive, 90000);
     try old.advanceWithAudio(&.{}, 16, audio);
     try old.prepareMenu(audio);
 
@@ -234,11 +233,10 @@ fn liveSaveRoundTrip(
         value.logic_id != removed_id.?,
     );
 
-    try audio.beginLevel(io, fresh.arena.allocator(), &fresh.level, fresh.geometry_archive, fresh.animation_time);
+    try audio.beginLevel(fresh.arena.allocator(), &fresh.level, fresh.geometry_archive, fresh.animation_time);
     try audio.beginEmptyAmbient();
 
     if (fresh.saved_music) |music| try audio.restoreMusic(
-        io,
         music.name,
         music.cue,
         fresh.animation_time,
@@ -414,7 +412,6 @@ test "campaign opens all nine levels across both discs" {
 
 test "live campaign save restores all nine levels and resumes" {
     const a = std.testing.allocator;
-    const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
 
     const archive = try fixtures.archive(path);
@@ -431,7 +428,7 @@ test "live campaign save restores all nine levels and resumes" {
         "cliff",
         "ranch",
     }) |level_name| {
-        liveSaveRoundTrip(a, io, path, archive, level_name) catch |err| {
+        liveSaveRoundTrip(a, path, archive, level_name) catch |err| {
             std.debug.print("campaign save/resume {s}: {s}\n", .{ level_name, @errorName(err) });
             if (@errorReturnTrace()) |trace| std.debug.dumpErrorReturnTrace(trace);
             failures += 1;
@@ -443,7 +440,6 @@ test "live campaign save restores all nine levels and resumes" {
 
 test "loading the same save again and again stays the same size" {
     const a = std.testing.allocator;
-    const io = std.testing.io;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
     const test_memory = @import("../render/test_memory.zig");
     const Block = @import("../memory/Block.zig");
@@ -469,7 +465,7 @@ test "loading the same save again and again stays the same size" {
         defer old.deinit();
 
         try old.bindAudio(audio);
-        try audio.beginLevel(io, old.arena.allocator(), &old.level, old.geometry_archive, 90000);
+        try audio.beginLevel(old.arena.allocator(), &old.level, old.geometry_archive, 90000);
         try old.advanceWithAudio(&.{}, 16, audio);
         try old.prepareMenu(audio);
 
@@ -575,7 +571,7 @@ test "loading the same save again and again stays the same size" {
             try game.readBody(fresh, &resumed, audio, &reader, saved);
         }
 
-        try audio.beginLevel(io, fresh.arena.allocator(), &fresh.level, fresh.geometry_archive, fresh.animation_time);
+        try audio.beginLevel(fresh.arena.allocator(), &fresh.level, fresh.geometry_archive, fresh.animation_time);
         try fresh.advanceWithAudio(&.{}, 16, audio);
 
         const sizes: Sizes = .{

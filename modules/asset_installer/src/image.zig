@@ -196,20 +196,32 @@ pub const Image = struct {
     /// Finds a file by its path inside the image, such as
     /// `OUTLAWS/OUTLAWS.LAB`. Upper and lower case are the same.
     pub fn find(self: *const Image, path: []const u8, scratch: []u8) !Extent {
+        const entry = try self.walk(path, scratch);
+        if (entry.directory) return error.NotAFile;
+
+        return entry.extent;
+    }
+
+    /// The contents of the folder at `path`, such as `OUTLAWS`.
+    pub fn folder(self: *const Image, path: []const u8, scratch: []u8) !Listing {
+        const entry = try self.walk(path, scratch);
+        if (!entry.directory) return error.NotAFolder;
+
+        return .{ .image = self, .directory = entry.extent };
+    }
+
+    fn walk(self: *const Image, path: []const u8, scratch: []u8) !Entry {
         std.debug.assert(scratch.len >= raw_sector_size);
 
         var parts = std.mem.splitScalar(u8, path, '/');
-        var current = self.root;
+        var current: Entry = .{ .extent = self.root, .directory = true };
         var depth: usize = 0;
 
         while (parts.next()) |part| : (depth += 1) {
             if (part.len == 0 or depth == max_path_parts) return error.MissingImageFile;
+            if (!current.directory) return error.MissingImageFile;
 
-            const entry = try self.lookup(current, part, scratch);
-            const last = parts.peek() == null;
-            if (entry.directory == last) return if (last) error.NotAFile else error.MissingImageFile;
-
-            current = entry.extent;
+            current = try self.lookup(current.extent, part, scratch);
         }
 
         std.debug.assert(depth > 0);
@@ -226,13 +238,16 @@ pub const Image = struct {
             const length = @min(sector_size, directory.size - i * sector_size);
             const entry = try findInSector(data[0..length], name) orelse continue;
 
-            try self.checkExtent(entry.extent);
-            if (entry.directory and entry.extent.size > max_directory_size) return error.UnsupportedIsoRecord;
-
+            try self.checkEntry(entry);
             return entry;
         }
 
         return error.MissingImageFile;
+    }
+
+    fn checkEntry(self: *const Image, entry: Entry) !void {
+        try self.checkExtent(entry.extent);
+        if (entry.directory and entry.extent.size > max_directory_size) return error.UnsupportedIsoRecord;
     }
 
     fn findInSector(data: []const u8, name: []const u8) !?Entry {
@@ -240,24 +255,10 @@ pub const Image = struct {
 
         var at: usize = 0;
 
-        while (at < data.len) {
-            const n: usize = data[at];
-            if (n == 0) break;
-            if (n < 34 or n > data.len - at) return error.TruncatedIsoRecord;
+        while (try recordAt(data, at)) |record| {
+            at += record.len;
 
-            const r = data[at..][0..n];
-            at += n;
-
-            const name_len: usize = r[32];
-            const plain = r[1] == 0 and r[26] == 0 and r[27] == 0 and r[25] & 0x80 == 0 and read16(r, 28) == 1;
-            if (name_len == 0 or 33 + name_len > n or !plain) return error.UnsupportedIsoRecord;
-            if (name_len == 1 and (r[33] == 0 or r[33] == 1)) continue;
-            if (!std.ascii.eqlIgnoreCase(recordName(r[33..][0..name_len]), name)) continue;
-
-            return .{
-                .extent = .{ .sector = read32(r, 2), .size = read32(r, 10) },
-                .directory = r[25] & 2 != 0,
-            };
+            if (!record.special and std.ascii.eqlIgnoreCase(record.name, name)) return record.entry;
         }
 
         return null;
@@ -321,6 +322,80 @@ pub const Image = struct {
         if (offset > size or dest.len > size - offset) return error.ReadOutsideAudioTrack;
 
         try self.source.readAt(track.offset + offset, dest);
+    }
+};
+
+/// One directory record: what it points at, its name, and its length.
+const Record = struct {
+    entry: Image.Entry,
+    name: []const u8,
+    len: usize,
+    /// The folder's own record or its parent's, which have no name.
+    special: bool,
+};
+
+/// The directory record at `at` in one sector's data, or null where the
+/// sector's records end.
+fn recordAt(data: []const u8, at: usize) !?Record {
+    std.debug.assert(data.len <= sector_size);
+
+    if (at >= data.len) return null;
+
+    const n: usize = data[at];
+    if (n == 0) return null;
+    if (n < 34 or n > data.len - at) return error.TruncatedIsoRecord;
+
+    const r = data[at..][0..n];
+    const name_len: usize = r[32];
+    const plain = r[1] == 0 and r[26] == 0 and r[27] == 0 and r[25] & 0x80 == 0 and read16(r, 28) == 1;
+    if (name_len == 0 or 33 + name_len > n or !plain) return error.UnsupportedIsoRecord;
+
+    const raw_name = r[33..][0..name_len];
+
+    return .{
+        .entry = .{ .extent = .{ .sector = read32(r, 2), .size = read32(r, 10) }, .directory = r[25] & 2 != 0 },
+        .name = recordName(raw_name),
+        .len = n,
+        .special = name_len == 1 and (raw_name[0] == 0 or raw_name[0] == 1),
+    };
+}
+
+/// The files and folders of one folder in the image, one at a time.
+pub const Listing = struct {
+    image: *const Image,
+    directory: Extent,
+    sector_index: u32 = 0,
+    at: usize = 0,
+
+    pub const max_name_len = 255;
+    pub const Item = struct { name: []const u8, directory: bool };
+
+    /// The next item, its name copied into `name`. `scratch` must hold one
+    /// raw sector.
+    pub fn next(self: *Listing, scratch: []u8, name: *[max_name_len]u8) !?Item {
+        std.debug.assert(scratch.len >= raw_sector_size);
+
+        const count: u32 = @intCast((self.directory.size + sector_size - 1) / sector_size);
+
+        while (self.sector_index < count) {
+            const data = try self.image.sector(self.directory.sector + self.sector_index, scratch);
+            const length = @min(sector_size, self.directory.size - self.sector_index * sector_size);
+
+            while (try recordAt(data[0..length], self.at)) |record| {
+                self.at += record.len;
+                if (record.special) continue;
+
+                try self.image.checkEntry(record.entry);
+                @memcpy(name[0..record.name.len], record.name);
+
+                return .{ .name = name[0..record.name.len], .directory = record.entry.directory };
+            }
+
+            self.sector_index += 1;
+            self.at = 0;
+        }
+
+        return null;
     }
 };
 

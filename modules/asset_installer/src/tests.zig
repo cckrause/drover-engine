@@ -46,6 +46,9 @@ test "demo extraction and persistent launch state" {
         &media.hash(lab),
     );
 
+    // The game opens the one archive under the other archive names itself.
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "demo/OUTLAWS_CD1/OUTLAWS/OLGEO.LAB", .{}));
+
     // A damaged install must never suppress the installer on a later launch.
     try tmp.dir.writeFile(
         io,
