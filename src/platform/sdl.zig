@@ -18,9 +18,16 @@ const window_caption = title.current.name ++ "";
 
 pub const c = @import("sdl_c");
 
+/// The window shows the game's 8-bit picture through the graphics card:
+/// each frame the picture is turned into colours here and uploaded as one
+/// texture, and the card scales and shows it.
 pub const Window = struct {
     handle: *c.SDL_Window,
-    surface: *c.SDL_Surface,
+    renderer: *c.SDL_Renderer,
+    texture: *c.SDL_Texture,
+    pixels: []const u8,
+    width: usize,
+    height: usize,
     display: ?*const display_palette.Display = null,
 
     pub fn init(pixels: []u8, width: usize, height: usize) !Window {
@@ -43,54 +50,106 @@ pub const Window = struct {
         // SDL2 turns text input on by default, which makes macOS show its
         // letter and accent popup while keys are held. The game reads raw keys.
         c.SDL_StopTextInput();
-        const surface = c.SDL_CreateRGBSurfaceFrom(
-            pixels.ptr,
+
+        if (pixels.len != width * height) return error.InvalidFramebuffer;
+
+        // No waiting for the screen here: frames are paced by
+        // `waitForNextFrame`.
+        const renderer = c.SDL_CreateRenderer(window, -1, 0) orelse return fail();
+        errdefer c.SDL_DestroyRenderer(renderer);
+
+        const texture = c.SDL_CreateTexture(
+            renderer,
+            c.SDL_PIXELFORMAT_ARGB8888,
+            c.SDL_TEXTUREACCESS_STREAMING,
             @intCast(width),
             @intCast(height),
-            8,
-            @intCast(width),
-            0,
-            0,
-            0,
-            0,
         ) orelse return fail();
 
-        return .{ .handle = window, .surface = surface };
+        return .{
+            .handle = window,
+            .renderer = renderer,
+            .texture = texture,
+            .pixels = pixels,
+            .width = width,
+            .height = height,
+        };
     }
 
     pub fn deinit(self: Window) void {
-        c.SDL_FreeSurface(self.surface);
+        c.SDL_DestroyTexture(self.texture);
+        c.SDL_DestroyRenderer(self.renderer);
         c.SDL_DestroyWindow(self.handle);
         c.SDL_Quit();
     }
 
     pub fn present(self: Window, raw: *const [256]u32) !void {
         const converted = if (self.display) |display| display.convert(raw) else raw.*;
-        var colors: [256]c.SDL_Color = undefined;
+        var colors: [256]u32 = undefined;
 
-        for (&converted, &colors) |rgb, *color| color.* = .{
-            .r = @truncate(rgb),
-            .g = @truncate(rgb >> 8),
-            .b = @truncate(rgb >> 16),
-            .a = 255,
-        };
+        // Palette words hold red in the low byte; the texture wants
+        // 0xAARRGGBB.
+        for (&converted, &colors) |rgb, *color| color.* = 0xff000000 |
+            (rgb & 0xff) << 16 | (rgb & 0xff00) | (rgb >> 16 & 0xff);
 
-        if (c.SDL_SetPaletteColors(
-            self.surface.format.*.palette,
-            &colors,
-            0,
-            256,
-        ) != 0) return fail();
+        var locked: ?*anyopaque = null;
+        var pitch: c_int = 0;
 
-        const destination = c.SDL_GetWindowSurface(self.handle) orelse return fail();
-        if (c.SDL_BlitSurface(self.surface, null, destination, null) != 0) return fail();
-        if (c.SDL_UpdateWindowSurface(self.handle) != 0) return fail();
+        if (c.SDL_LockTexture(self.texture, null, &locked, &pitch) != 0) return fail();
+
+        const rows: [*]u8 = @ptrCast(locked orelse return fail());
+        const row_bytes: usize = @intCast(pitch);
+
+        for (0..self.height) |y| {
+            const source = self.pixels[y * self.width ..][0..self.width];
+            const target: [*]align(1) u32 = @ptrCast(rows + y * row_bytes);
+
+            for (source, 0..) |index, x| target[x] = colors[index];
+        }
+
+        c.SDL_UnlockTexture(self.texture);
+
+        if (c.SDL_RenderCopy(self.renderer, self.texture, null, null) != 0) return fail();
+        c.SDL_RenderPresent(self.renderer);
 
         // In the browser a shown frame also lets the page run, so no loop
         // that shows pictures holds the tab.
         if (builtin.os.tag == .emscripten) c.SDL_Delay(0);
     }
 };
+
+/// How long one frame lasts: 60 frames a second.
+const frame_period_ns = std.time.ns_per_s / 60;
+
+/// When the next frame is due, in nanoseconds on `now`'s clock.
+var next_frame: u64 = 0;
+
+/// Waits until the next frame is due: only what is left of the current
+/// frame, so the time spent drawing and showing it is not waited on top.
+/// A loop that fell more than a frame behind starts counting afresh rather
+/// than rushing to catch up.
+pub fn waitForNextFrame() void {
+    const now = nanoseconds();
+
+    next_frame +%= frame_period_ns;
+
+    if (next_frame <= now or next_frame - now > frame_period_ns) {
+        next_frame = now;
+        // Still let other programs and the browser run.
+        c.SDL_Delay(0);
+        return;
+    }
+
+    c.SDL_Delay(@intCast((next_frame - now) / std.time.ns_per_ms));
+}
+
+/// A steady clock in nanoseconds.
+pub fn nanoseconds() u64 {
+    const ticks: u128 = c.SDL_GetPerformanceCounter();
+    const per_second: u128 = c.SDL_GetPerformanceFrequency();
+
+    return @intCast(ticks * std.time.ns_per_s / per_second);
+}
 
 pub const PlayerInput = struct {
     state: input.State = .{},
@@ -275,25 +334,6 @@ pub const PlayerInput = struct {
         self.buttons = mouseButtons(c.SDL_GetMouseState(null, null));
     }
 };
-
-pub fn presentRgb(window: Window, rgb: []u32, width: u32, height: u32) !void {
-    const frame = c.SDL_CreateRGBSurfaceFrom(
-        rgb.ptr,
-        @intCast(width),
-        @intCast(height),
-        32,
-        @intCast(width * 4),
-        0x00ff0000,
-        0x0000ff00,
-        0x000000ff,
-        0,
-    ) orelse return fail();
-
-    defer c.SDL_FreeSurface(frame);
-    const destination = c.SDL_GetWindowSurface(window.handle) orelse return fail();
-    if (c.SDL_BlitScaled(frame, null, destination, null) != 0) return fail();
-    if (c.SDL_UpdateWindowSurface(window.handle) != 0) return fail();
-}
 
 pub fn gameScanCode(scan: c.SDL_Scancode) ?u7 {
     return switch (scan) {

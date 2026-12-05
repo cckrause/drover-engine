@@ -24,8 +24,8 @@ const FixedList = @import("../util/fixed_list.zig").FixedList;
 const bits = @import("../util/bits.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
 const Difficulties = level_module.Difficulties;
-const inf_flags = @import("inf_flags.zig");
 const fixtures = @import("../testing/fixtures.zig");
+const inf_flags = @import("inf_flags.zig");
 pub const Events = inf_flags.Events;
 pub const ObjectRule = inf_flags.ObjectRule;
 pub const TriggerFlags = inf_flags.TriggerFlags;
@@ -55,6 +55,8 @@ pub const Kind = enum(u32) {
     scroll_ceiling = 7,
     light = 8,
     floor_ceiling = 9,
+    slope_floor = 11,
+    slope_ceiling = 12,
     velocity_x = 14,
     velocity_y = 15,
     velocity_z = 16,
@@ -579,6 +581,7 @@ pub const Runtime = struct {
                     if (exists) continue;
 
                     const glass = &level.sectors[owner.sector.?].walls[owner.wall.?];
+
                     glass.flags.impassable = true;
                     glass.flags.triggers_on_shot = true;
 
@@ -679,15 +682,8 @@ pub const Runtime = struct {
 
                 const kind = words.next() orelse return error.MissingInfItemKind;
                 if (!eq(kind, "LINE") and !eq(kind, "SECTOR")) return error.UnsupportedInfItemKind;
-                if (!eq(
-                    words.next() orelse return error.MissingInfName,
-                    "NAME:",
-                )) return error.MissingInfName;
 
-                const sector = try findSector(
-                    level,
-                    words.next() orelse return error.MissingInfName,
-                );
+                const sector = try findSector(level, try itemName(&words));
 
                 target = .{ .sector = sector };
 
@@ -786,9 +782,12 @@ pub const Runtime = struct {
                         subtype,
                         "TOGGLE",
                     )) .toggle else return error.UnsupportedInfTrigger;
+
                     // Switch-like triggers answer only to nudges, from the
                     // player or a projectile.
-                    const switch_like = @backingInt(trigger_kind) >= @backingInt(TriggerKind.switch_once);
+                    const switch_like = @backingInt(trigger_kind) >= @backingInt(
+                        TriggerKind.switch_once,
+                    );
 
                     active = .{ .trigger = triggers.items.len };
                     try triggers.append(
@@ -797,7 +796,10 @@ pub const Runtime = struct {
                             .target = target.?,
                             .flags = .init(trigger_kind),
                             .event_mask = if (switch_like) Events.nudge else Events.all,
-                            .entity_mask = if (switch_like) .{ .player = true, .projectile = true } else player_only,
+                            .entity_mask = if (switch_like) .{
+                                .player = true,
+                                .projectile = true,
+                            } else player_only,
                         },
                     );
                 } else {
@@ -889,9 +891,11 @@ pub const Runtime = struct {
     /// exact length; the runtime points at the copies.
     pub fn keepClasses(self: *Runtime, a: std.mem.Allocator) !void {
         const elevators = try a.dupe(Elevator, self.elevators);
+
         for (elevators) |*elevator| try keepElevator(a, elevator);
 
         const triggers = try a.dupe(Trigger, self.triggers);
+
         for (triggers) |*trigger| try keepTrigger(a, trigger);
 
         self.elevators = elevators;
@@ -900,6 +904,7 @@ pub const Runtime = struct {
         self.restored_links = try a.dupe(DbLink, self.restored_links);
 
         const names = try a.alloc([]const u8, self.sound_names.len);
+
         for (names, self.sound_names) |*copy, name| copy.* = try a.dupe(u8, name);
 
         self.sound_names = names;
@@ -1013,7 +1018,11 @@ pub const Runtime = struct {
             network_message.addressWord(1, @truncate(router.own_client)),
         );
 
-        try router.postHereAndEveryone(0x100800, .{ .code = @intCast(@backingInt(message.code)) }, &bytes);
+        try router.postHereAndEveryone(
+            0x100800,
+            .{ .code = @intCast(@backingInt(message.code)) },
+            &bytes,
+        );
     }
 
     pub fn flushQueued(
@@ -1168,6 +1177,7 @@ pub const Runtime = struct {
 
         const sector = &level.sectors[index];
         const state = &scene.sectors[index];
+
         if (message.target.wall) |wall_index| if (wall_index >= sector.walls.len) return error.InvalidInfWallIndex;
 
         const changed: u32 = @bitCast(message.arg2);
@@ -1185,11 +1195,23 @@ pub const Runtime = struct {
             const wall = &state.walls[wall_index];
 
             wall.runtime_flags.flags_changed = true;
-            if (message.arg1 == 1) changeFlags(&wall.flags, changed, set) else changeFlags(&wall.runtime_flags, changed, set);
+
+            if (message.arg1 == 1) changeFlags(&wall.flags, changed, set) else changeFlags(
+                &wall.runtime_flags,
+                changed,
+                set,
+            );
+
             sector.walls[wall_index].flags = wall.flags;
         } else {
             state.runtime_flags.flags_changed = true;
-            if (message.arg1 == 1) changeFlags(&state.flags, changed, set) else changeFlags(&state.runtime_flags, changed, set);
+
+            if (message.arg1 == 1) changeFlags(&state.flags, changed, set) else changeFlags(
+                &state.runtime_flags,
+                changed,
+                set,
+            );
+
             sector.flags = state.flags;
         }
     }
@@ -1231,7 +1253,10 @@ pub const Runtime = struct {
                         depth,
                     ),
                     .atx => {
-                        if (bits.word(message.event_mask) != 0 and !bits.any(message.event_mask, link.event_mask)) continue;
+                        if (bits.word(message.event_mask) != 0 and !bits.any(
+                            message.event_mask,
+                            link.event_mask,
+                        )) continue;
 
                         if (!bits.any(ev.entity_mask, link.entity_mask)) continue;
 
@@ -1272,7 +1297,11 @@ pub const Runtime = struct {
             .elevator => |index| {
                 const elevator = &self.elevators[index];
                 if (elevator.deleted or message.target.wall != null or elevator.sector != message.target.sector.?) return;
-                if (bits.word(message.event_mask) != 0 and !bits.any(message.event_mask, elevator.event_mask)) return;
+                if (bits.word(message.event_mask) != 0 and !bits.any(
+                    message.event_mask,
+                    elevator.event_mask,
+                )) return;
+
                 if (!bits.any(ev.entity_mask, elevator.entity_mask)) return;
 
                 refreshValue(level, elevator);
@@ -1281,7 +1310,11 @@ pub const Runtime = struct {
             .trigger => |index| {
                 const trigger = &self.triggers[index];
                 if (trigger.deleted or trigger.target.sector != message.target.sector or trigger.target.wall != message.target.wall) return;
-                if (bits.word(message.event_mask) != 0 and !bits.any(message.event_mask, trigger.event_mask)) return;
+                if (bits.word(message.event_mask) != 0 and !bits.any(
+                    message.event_mask,
+                    trigger.event_mask,
+                )) return;
+
                 if (!bits.any(ev.entity_mask, trigger.entity_mask)) return;
 
                 try self.triggerMessage(level, scene, trigger, message, ev, depth);
@@ -1348,7 +1381,11 @@ pub const Runtime = struct {
                 }
 
                 try self.inventoryUseSound(object, message.arg1 != 0, ev.inventory_ids, true);
-                elevator.flags.object = try self.toggleObject(elevator.flags.object, elevator.object_id, object);
+                elevator.flags.object = try self.toggleObject(
+                    elevator.flags.object,
+                    elevator.object_id,
+                    object,
+                );
             },
             .next_stop => {
                 if (elevator.next_time < ev.now_ms) self.selectRelative(elevator, 1);
@@ -1477,7 +1514,10 @@ pub const Runtime = struct {
             .master_on => trigger.flags.enabled = true,
             .master_off => trigger.flags.enabled = false,
             .trigger => {
-                if (!trigger.flags.enabled or !bits.any(ev.game_mode_mask, trigger.flags.difficulties)) return;
+                if (!trigger.flags.enabled or !bits.any(
+                    ev.game_mode_mask,
+                    trigger.flags.difficulties,
+                )) return;
 
                 const object: u32 = @bitCast(message.arg2);
                 var owned_ids: [25]u32 = undefined;
@@ -1493,7 +1533,10 @@ pub const Runtime = struct {
                     .sound = .{ .name = self.soundName(index), .mode = .once },
                 });
 
-                for (trigger.clients.items) |client| if (bits.any(message.event_mask, client.mask)) {
+                for (trigger.clients.items) |client| if (bits.any(
+                    message.event_mask,
+                    client.mask,
+                )) {
                     var outgoing = trigger.message;
                     outgoing.target = client.target;
                     try self.enqueue(outgoing, anyone);
@@ -1503,6 +1546,13 @@ pub const Runtime = struct {
                     const host = self.movie_host orelse return error.MissingInfMovieHost;
                     self.movie_elapsed +%= try host.play(host.context, name, 1);
                 }
+
+                // Playing another level and coming back belongs to Sheriff
+                // training, which isn't there yet.
+                if (trigger.next_level) |name| std.log.warn(
+                    "level change to {s} needs Sheriff training, which is not implemented; nothing changes",
+                    .{name},
+                );
 
                 const kind = trigger.flags.kind;
 
@@ -1527,7 +1577,11 @@ pub const Runtime = struct {
                     trigger.entity_mask = .{};
                 }
 
-                trigger.flags.object = try self.toggleObject(trigger.flags.object, trigger.object_id, object);
+                trigger.flags.object = try self.toggleObject(
+                    trigger.flags.object,
+                    trigger.object_id,
+                    object,
+                );
 
                 if (trigger.flags.ends_level) try network_server.requestEndLevel(
                     self.router orelse return error.MissingNetworkRouter,
@@ -1553,10 +1607,14 @@ pub const Runtime = struct {
         const other: Target = .{ .sector = @intCast(wall.adjoin), .wall = @intCast(wall.mirror) };
 
         for ([_]Target{ target, other }) |owner|
-            try self.enqueue(.{ .target = owner, .code = .next_frame, .event_mask = .{ .script = true } }, anyone);
+            try self.enqueue(
+                .{ .target = owner, .code = .next_frame, .event_mask = .{ .script = true } },
+                anyone,
+            );
 
         for ([_]Target{ target, other }) |owner| {
             const state = &scene.sectors[owner.sector.?].walls[owner.wall.?];
+
             state.flags.shatters = false;
             state.flags.impassable = false;
             state.runtime_flags.flags_changed = true;
@@ -1587,7 +1645,12 @@ pub const Runtime = struct {
         _ = ev;
         _ = depth;
 
-        const outgoing = Message{ .target = trigger.target, .code = code, .event_mask = .{ .script = true } };
+        const outgoing = Message{
+            .target = trigger.target,
+            .code = code,
+            .event_mask = .{ .script = true },
+        };
+
         try self.enqueue(outgoing, anyone);
     }
 
@@ -1873,6 +1936,17 @@ pub const Runtime = struct {
                 }
             },
             .morph_move, .morph_spin => try self.morph(elevator, delta, seconds, context),
+            .slope_floor, .slope_ceiling => {
+                const world = context.world orelse return error.MissingInfGeometryWorld;
+                const ceiling = elevator.kind == .slope_ceiling;
+                const turn = try shortAngle(delta);
+
+                try tiltSlope(world, elevator.sector, ceiling, turn);
+
+                for (elevator.slaves.items) |slave| try tiltSlope(world, slave.sector, ceiling, turn);
+
+                elevator.value += delta;
+            },
             .velocity_x, .velocity_y, .velocity_z => {
                 const change = level_module.Vec3{
                     .x = if (elevator.kind == .velocity_x) delta else 0,
@@ -2085,6 +2159,28 @@ fn shortAngle(value: f64) !i16 {
     return @truncate(@as(i32, @intFromFloat(value)));
 }
 
+fn turns(kind: Kind) bool {
+    return kind == .morph_spin or kind == .slope_floor or kind == .slope_ceiling;
+}
+
+/// Turns a sector's floor or ceiling slope by `turn` and notes the change.
+/// The angle wraps within a full turn.
+fn tiltSlope(world: *geometry.World, sector: usize, ceiling: bool, turn: i16) !void {
+    const state = &world.scene.sectors[sector];
+    const slope = if (ceiling) &state.ceiling_slope else &state.floor_slope;
+
+    if (turn != 0) if (slope.*) |*plane| {
+        const angle: u16 = @as(u16, @bitCast(plane.angle +% turn)) & 0x3fff;
+
+        try plane.tilt(@intCast(angle), world.angles);
+        state.runtime_flags.changed = true;
+    };
+
+    if (state.floor_slope == null and state.ceiling_slope == null) return;
+
+    if (world.marks) |marks| try marks.call(.{ .slopes = sector });
+}
+
 fn refreshValue(level: *const level_module.Level, elevator: *Elevator) void {
     switch (elevator.kind) {
         .ceiling => elevator.value = level.sectors[elevator.sector].ceiling.height,
@@ -2145,6 +2241,12 @@ fn construct(level: *level_module.Level, sector: usize, subtype: []const u8) !El
         "CHANGE_LIGHT",
     )) .light else if (eq(
         subtype,
+        "SLOPE_FLOOR",
+    )) .slope_floor else if (eq(
+        subtype,
+        "SLOPE_CEILING",
+    )) .slope_ceiling else if (eq(
+        subtype,
         "VELOCITY_X",
     )) .velocity_x else if (eq(
         subtype,
@@ -2157,7 +2259,7 @@ fn construct(level: *level_module.Level, sector: usize, subtype: []const u8) !El
     var result = Elevator{ .sector = sector, .kind = kind, .speed = switch (kind) {
         .ceiling, .floor, .floor_ceiling, .velocity_x, .velocity_y, .velocity_z => 8,
         .morph_move => 15,
-        .morph_spin => 1024,
+        .morph_spin, .slope_floor, .slope_ceiling => 1024,
         .scroll_wall, .scroll_floor, .scroll_ceiling => 4,
         .light => 32,
         else => 0,
@@ -2165,6 +2267,10 @@ fn construct(level: *level_module.Level, sector: usize, subtype: []const u8) !El
         .ceiling => level.sectors[sector].ceiling.height,
         .floor, .floor_ceiling => level.sectors[sector].floor.height,
         .light => @floatFromInt(level.sectors[sector].ambient),
+        .slope_floor => @floatFromInt((level.sectors[sector].floor.slope orelse
+            return error.MissingInfSlope).angle),
+        .slope_ceiling => @floatFromInt((level.sectors[sector].ceiling.slope orelse
+            return error.MissingInfSlope).angle),
         .velocity_x => level.sectors[sector].velocity.x,
         .velocity_y => level.sectors[sector].velocity.y,
         .velocity_z => level.sectors[sector].velocity.z,
@@ -2319,7 +2425,13 @@ fn parseElevator(
 
         if (raw[0] == '@' and (e.kind == .ceiling or e.kind == .floor or e.kind == .floor_ceiling)) value += level.sectors[e.sector].floor.height;
 
-        if (e.kind == .morph_spin) value = @floatFromInt(try level_module.angleFromDegrees(value));
+        // Turning elevators read the stop in degrees; an `@` stop is read
+        // with its `@` and comes out as 0, and a sector name is kept as is.
+        if (turns(e.kind)) {
+            if (raw[0] == '@') value = 0 else if (!std.ascii.isAlphabetic(raw[0])) value = @floatFromInt(
+                try level_module.angleFromDegrees(value),
+            );
+        }
 
         var stop = Stop{ .value = value };
 
@@ -2340,7 +2452,7 @@ fn parseElevator(
         try e.stops.append(a, stop);
     } else if (eq(key, "SPEED:")) {
         e.speed = try number(words.next() orelse return error.MissingInfSpeed);
-        if (e.kind == .morph_spin) e.speed = @floatFromInt(
+        if (turns(e.kind)) e.speed = @floatFromInt(
             try level_module.angleFromDegrees(e.speed),
         );
     } else if (eq(key, "ANGLE:")) {
@@ -2387,18 +2499,25 @@ fn parseElevator(
     )) e.runtime_flags.enabled = false else if (eq(key, "OBJECT:") or eq(key, "OBJECT_EXCLUDE:")) {
         const excluded = eq(key, "OBJECT_EXCLUDE:");
         const id = try unsigned(words.next());
+
         if (excluded) e.excluded_object = id else e.object_id = id;
+
         const setting = try objectFlags(e.flags.object, words);
 
         e.flags.object = setting.rule;
+
         if (setting.in_inventory) {
             if (excluded) e.flags.excluded_in_inventory = true else e.flags.required_in_inventory = true;
         }
     } else if (eq(key, "SOUND:")) {
         const slot = try unsigned(words.next());
         if (slot < 1 or slot > 3) return error.InvalidInfSoundSlot;
+
         const name = words.next() orelse return error.MissingInfSound;
-        e.sounds[slot - 1] = if (std.ascii.isDigit(name[0])) null else try sound_names.number(a, name);
+
+        e.sounds[slot - 1] = if (std.ascii.isDigit(
+            name[0],
+        )) null else try sound_names.number(a, name);
     } else if (eq(key, "MESSAGE:")) {
         const index = try unsigned(words.next());
         if (index >= e.stops.items.len) return error.InvalidInfStop;
@@ -2429,6 +2548,20 @@ fn parseTrigger(
         if (words.next()) |name| {
             if (eq(name, "END_LEVEL")) {
                 t.flags.ends_level = true;
+                return;
+            }
+
+            if (eq(name, "SPAWN_LEVEL")) {
+                const next = words.next() orelse return error.MissingInfSpawnLevel;
+
+                t.next_level = try a.dupe(u8, next);
+
+                // Without a target the original reads a word left over from
+                // an earlier line; in the shipped levels that never names a
+                // sector, so there is no target.
+                const spawn = if (words.next()) |raw| try parseTarget(level, raw) else Target{};
+
+                if (spawn.sector != null or spawn.object != null) t.spawn = spawn;
                 return;
             }
 
@@ -2472,6 +2605,7 @@ fn parseTrigger(
         const setting = try objectFlags(t.flags.object, words);
 
         t.flags.object = setting.rule;
+
         if (setting.in_inventory) {
             if (excluded) t.flags.excluded_in_inventory = true else t.flags.required_in_inventory = true;
         }
@@ -2572,7 +2706,10 @@ fn objectFlags(rule: ObjectRule, words: *std.mem.TokenIterator(u8, .any)) !Objec
 
     const value = ObjectRule.fromScript(try mask(raw));
 
-    result.rule = bits.with(result.rule, bits.only(value, .{ .required = true, .uses_up_item = true }));
+    result.rule = bits.with(
+        result.rule,
+        bits.only(value, .{ .required = true, .uses_up_item = true }),
+    );
 
     if (value.required_toggles) result.rule.required_toggles = true else if (value.required_once) result.rule.required_once = true;
 
@@ -2685,7 +2822,10 @@ fn markScrollWalls(
         .scroll_overlay = true,
     };
 
-    for (level.sectors[sector].walls, scene.sectors[sector].walls) |wall, *state| if (bits.any(wall.flags, scrolling)) {
+    for (level.sectors[sector].walls, scene.sectors[sector].walls) |wall, *state| if (bits.any(
+        wall.flags,
+        scrolling,
+    )) {
         state.runtime_flags.changed = true;
     };
 }
@@ -2709,6 +2849,19 @@ fn infVersionOne(line: []const u8) bool {
     const parsed = std.fmt.parseFloat(f32, value[0..end]) catch return false;
 
     return @as(u32, @bitCast(parsed)) == 0x3f800000;
+}
+
+/// The item's name follows `NAME:`, with or without a space between them: the
+/// original reads the line with a scan pattern in which a space matches none.
+/// Fort and Shadow Simms both write `NAME:` glued to the name.
+fn itemName(words: anytype) ![]const u8 {
+    const label = "NAME:";
+    const word = words.next() orelse return error.MissingInfName;
+
+    if (eq(word, label)) return words.next() orelse error.MissingInfName;
+    if (word.len > label.len and eq(word[0..label.len], label)) return word[label.len..];
+
+    return error.MissingInfName;
 }
 
 fn eq(a: []const u8, b: []const u8) bool {
@@ -2878,7 +3031,11 @@ test "movie trigger blocks before switch and completion mutations" {
         var capture = Capture{ .runtime = &runtime, .flags = flags };
 
         runtime.movie_host = .{ .context = &capture, .play = Capture.play };
-        try runtime.event(&level, .{ .sector = 20, .mask = .{ .nudge_back = true }, .now_ms = 100 });
+        try runtime.event(
+            &level,
+            .{ .sector = 20, .mask = .{ .nudge_back = true }, .now_ms = 100 },
+        );
+
         runtime.message_log = &messages;
         try runtime.flushQueued(&level, null, 101, &.{}, .all);
 
@@ -3181,7 +3338,9 @@ test "breakable wall triggers and both-sided destruction match sequences" {
 
         var sectors: [2]level_module.Sector = @splat(std.mem.zeroes(level_module.Sector));
         var states: [2]scene_module.WallState = @splat(std.mem.zeroes(scene_module.WallState));
-        var sector_states: [2]scene_module.SectorState = @splat(std.mem.zeroes(scene_module.SectorState));
+        var sector_states: [2]scene_module.SectorState = @splat(
+            std.mem.zeroes(scene_module.SectorState),
+        );
 
         for (0..2) |i| {
             sectors[i].walls = walls[i .. i + 1];
@@ -3216,6 +3375,7 @@ test "breakable wall triggers and both-sided destruction match sequences" {
         for (0..2) |i| {
             bits.setWord(&states[i].flags, sample.initial.walls[i][0]);
             bits.setWord(&states[i].runtime_flags, sample.initial.walls[i][1]);
+
             walls[i].flags = states[i].flags;
 
             try std.testing.expectEqual(
@@ -3225,7 +3385,10 @@ test "breakable wall triggers and both-sided destruction match sequences" {
 
             try std.testing.expectEqual(
                 sample.initial.triggers[i].masks,
-                [2]u32{ bits.word(runtime.triggers[i].event_mask), bits.word(runtime.triggers[i].entity_mask) },
+                [2]u32{
+                    bits.word(runtime.triggers[i].event_mask),
+                    bits.word(runtime.triggers[i].entity_mask),
+                },
             );
         }
 
@@ -3239,7 +3402,10 @@ test "breakable wall triggers and both-sided destruction match sequences" {
             try runtime.dispatch(
                 &level,
                 &scene,
-                .{ .target = .{ .sector = frame.target, .wall = 0 }, .event_mask = bits.from(Events, sample.event) },
+                .{
+                    .target = .{ .sector = frame.target, .wall = 0 },
+                    .event_mask = bits.from(Events, sample.event),
+                },
                 .{
                     .sector = frame.target,
                     .wall = 0,
@@ -3258,10 +3424,17 @@ test "breakable wall triggers and both-sided destruction match sequences" {
                     [2]u32{ bits.word(states[i].flags), bits.word(states[i].runtime_flags) },
                 );
 
-                try std.testing.expectEqual(frame.triggers[i].flags, bits.word(runtime.triggers[i].flags));
+                try std.testing.expectEqual(
+                    frame.triggers[i].flags,
+                    bits.word(runtime.triggers[i].flags),
+                );
+
                 try std.testing.expectEqual(
                     frame.triggers[i].masks,
-                    [2]u32{ bits.word(runtime.triggers[i].event_mask), bits.word(runtime.triggers[i].entity_mask) },
+                    [2]u32{
+                        bits.word(runtime.triggers[i].event_mask),
+                        bits.word(runtime.triggers[i].entity_mask),
+                    },
                 );
             }
 
@@ -3350,8 +3523,13 @@ test "INF wall and sector bit messages match every flag bit" {
 
     for (parsed.value.cases) |sample| {
         // The reference speaks in raw words, so look at the flags that way.
-        const primary: *u32 = if (sample.wall) @ptrCast(&states[0].flags) else @ptrCast(&sector_states[0].flags);
-        const secondary: *u32 = if (sample.wall) @ptrCast(&states[0].runtime_flags) else @ptrCast(&sector_states[0].runtime_flags);
+        const primary: *u32 = if (sample.wall) @ptrCast(&states[0].flags) else @ptrCast(
+            &sector_states[0].flags,
+        );
+
+        const secondary: *u32 = if (sample.wall) @ptrCast(&states[0].runtime_flags) else @ptrCast(
+            &sector_states[0].runtime_flags,
+        );
 
         primary.* = sample.initial[0];
         secondary.* = sample.initial[1];
@@ -3593,12 +3771,22 @@ test "INF reference FIFO drain and shared task wake phases" {
         } else if (eq(sample.phase, "activate")) {
             try runtime.event(
                 &level,
-                .{ .sector = 0, .mask = .{ .nudge_front = true }, .from_player = false, .now_ms = sample.now },
+                .{
+                    .sector = 0,
+                    .mask = .{ .nudge_front = true },
+                    .from_player = false,
+                    .now_ms = sample.now,
+                },
             );
 
             try runtime.event(
                 &level,
-                .{ .sector = 3, .mask = .{ .nudge_front = true }, .from_player = false, .now_ms = sample.now },
+                .{
+                    .sector = 3,
+                    .mask = .{ .nudge_front = true },
+                    .from_player = false,
+                    .now_ms = sample.now,
+                },
             );
         } else if (eq(sample.phase, "task")) {
             const seconds: f32 = @floatCast(
@@ -3739,7 +3927,12 @@ test "INF reference selected item success and failure requests" {
                 .arg1 = if (sample.arg1_nonzero) 1 else 0,
                 .arg2 = @bitCast(sample.object_id),
             },
-            .{ .sector = 0, .mask = .{ .nudge_front = true }, .now_ms = 1000, .inventory_ids = inventory[0..count] },
+            .{
+                .sector = 0,
+                .mask = .{ .nudge_front = true },
+                .now_ms = 1000,
+                .inventory_ids = inventory[0..count],
+            },
         );
 
         try std.testing.expectEqual(sample.next_time, elevator.next_time);
@@ -4001,7 +4194,11 @@ test "INF reference scalar stepping and ordered scheduler states" {
                 try runtime.elevatorMessage(
                     &level,
                     &runtime.elevators[0],
-                    .{ .code = @fromBackingInt(@intCast(code)), .arg1 = sample.event.arg1, .arg2 = sample.event.arg2 },
+                    .{
+                        .code = @fromBackingInt(@intCast(code)),
+                        .arg1 = sample.event.arg1,
+                        .arg2 = sample.event.arg2,
+                    },
                     .{ .sector = 0, .mask = .{}, .now_ms = sample.event.now },
                 );
             } else {
@@ -4122,7 +4319,12 @@ test "INF reference trigger filtering and one-shot state" {
                     .event_mask = bits.from(Events, sample.event.mask),
                     .arg2 = @bitCast(sample.event.object_id),
                 },
-                .{ .sector = 3, .wall = 0, .mask = bits.from(Events, sample.event.mask), .now_ms = 1 },
+                .{
+                    .sector = 3,
+                    .wall = 0,
+                    .mask = bits.from(Events, sample.event.mask),
+                    .now_ms = 1,
+                },
                 0,
             );
 
@@ -4188,7 +4390,11 @@ test "Hideout INF constructors, filtered activation and held ceiling movement" {
 
     const sector = try findSector(&level, "C1");
 
-    try runtime.event(&level, .{ .sector = sector, .mask = .{ .nudge_front = true }, .now_ms = 10 });
+    try runtime.event(
+        &level,
+        .{ .sector = sector, .mask = .{ .nudge_front = true }, .now_ms = 10 },
+    );
+
     try runtime.flushQueued(&level, null, 10, &.{}, .{ .bad = true });
 
     try std.testing.expectEqual(@as(usize, 0), runtime.effects.items.len);
@@ -4448,7 +4654,10 @@ test "INF reference AHEAD pixel scrolling and single wrap" {
         }
     };
 
-    for (parsed.value.initial.walls) |wall| bits.setWord(&scene.sectors[elevator.sector].walls[wall.index].runtime_flags, wall.runtime_flags);
+    for (parsed.value.initial.walls) |wall| bits.setWord(
+        &scene.sectors[elevator.sector].walls[wall.index].runtime_flags,
+        wall.runtime_flags,
+    );
 
     try Check.walls(&level, &scene, textures, elevator.sector, parsed.value.initial.walls);
     try std.testing.expectEqual(
@@ -4599,7 +4808,10 @@ test "INF reference Train floor and ceiling scrolling" {
                     [2]u32{ @bitCast(plane.offset.x), @bitCast(plane.offset.z) },
                 );
 
-                try std.testing.expectEqual(expected.runtime_flags, bits.word(states[i].runtime_flags));
+                try std.testing.expectEqual(
+                    expected.runtime_flags,
+                    bits.word(states[i].runtime_flags),
+                );
 
                 const untouched = if (ceiling) sectors[i].floor else sectors[i].ceiling;
 
@@ -4650,7 +4862,11 @@ test "INF local router phases preserve Hideout chains and delivery inventory" {
     const initial = try runtime.checkpoint(a);
     defer initial.deinit(a);
 
-    try runtime.event(&level, .{ .sector = trigger, .wall = wall, .mask = .{ .nudge_front = true }, .now_ms = 10 });
+    try runtime.event(
+        &level,
+        .{ .sector = trigger, .wall = wall, .mask = .{ .nudge_front = true }, .now_ms = 10 },
+    );
+
     try runtime.enqueue(.{ .target = .{ .sector = window }, .code = .master_off }, anyone);
     try runtime.flushQueued(&level, null, 11, &.{}, .{ .bad = true });
 
@@ -4659,7 +4875,11 @@ test "INF local router phases preserve Hideout chains and delivery inventory" {
     try std.testing.expectEqual(@as(usize, 0), runtime.pending.items.len);
 
     try runtime.restore(initial);
-    try runtime.event(&level, .{ .sector = trigger, .wall = wall, .mask = .{ .nudge_front = true }, .now_ms = 20 });
+    try runtime.event(
+        &level,
+        .{ .sector = trigger, .wall = wall, .mask = .{ .nudge_front = true }, .now_ms = 20 },
+    );
+
     try runtime.flushQueued(&level, null, 21, &.{}, .{ .bad = true });
 
     try std.testing.expectEqual(@as(u32, 21), runtime.elevators[window_index].next_time);
@@ -4683,7 +4903,12 @@ test "INF local router phases preserve Hideout chains and delivery inventory" {
     const brass = try findSector(&level, "MHBRASS");
     try runtime.event(
         &level,
-        .{ .sector = brass, .mask = .{ .nudge_front = true }, .now_ms = 30, .inventory_ids = &.{101} },
+        .{
+            .sector = brass,
+            .mask = .{ .nudge_front = true },
+            .now_ms = 30,
+            .inventory_ids = &.{101},
+        },
     );
 
     const queued = try runtime.checkpoint(a);
@@ -5179,7 +5404,10 @@ test "INF blocked Hideout door matches rollback timeout and queued impulse" {
 
             for (sample.changes) |change| {
                 try std.testing.expectEqual(
-                    bits.with(saved_flags[change.sector], bits.from(scene_module.SectorRuntimeFlags, change.runtime_flags)),
+                    bits.with(
+                        saved_flags[change.sector],
+                        bits.from(scene_module.SectorRuntimeFlags, change.runtime_flags),
+                    ),
                     scene.sectors[change.sector].runtime_flags,
                 );
 
@@ -5200,9 +5428,63 @@ test "INF blocked Hideout door matches rollback timeout and queued impulse" {
                         @as(u32, @bitCast(actual.length)),
                     );
 
-                    try std.testing.expectEqual(expected.runtime_flags, bits.word(actual.runtime_flags));
+                    try std.testing.expectEqual(
+                        expected.runtime_flags,
+                        bits.word(actual.runtime_flags),
+                    );
                 }
             }
         }
     }
+}
+
+test "Office SPAWN_LEVEL triggers keep the level name and target" {
+    const a = std.testing.allocator;
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD2/OUTLAWS/OLGEO.LAB");
+    var level = try level_module.Level.parse(a, try archive.find("OFFICE.LVB", 0));
+    defer level.deinit();
+    const angles = camera.Angles.init();
+    var scene = try scene_module.Scene.init(a, &level, &angles);
+    defer scene.deinit();
+    var random: u32 = 0;
+    var runtime = try Runtime.loadWithScene(
+        a,
+        &level,
+        try archive.find("OFFICE.INF", 0),
+        &random,
+        &scene,
+        &angles,
+    );
+
+    defer runtime.deinit();
+
+    const expected = [_]struct { level: []const u8, target: ?[]const u8 }{
+        .{ .level = "SHWILDNS", .target = "PORCH5D" },
+        .{ .level = "SHGULCH", .target = "PORCH4D" },
+        .{ .level = "SHGRANRY", .target = "PORCH3D" },
+        .{ .level = "SHSIMMS", .target = "PORCH2D" },
+        .{ .level = "SHFORT", .target = "PORCH1D" },
+        .{ .level = "GALLERY", .target = null },
+        .{ .level = "SHOOT", .target = null },
+        .{ .level = "INDY", .target = null },
+    };
+
+    var found: usize = 0;
+
+    for (runtime.triggers) |trigger| {
+        const name = trigger.next_level orelse continue;
+        const want = for (expected) |entry| {
+            if (std.mem.eql(u8, entry.level, name)) break entry;
+        } else return error.TestUnexpectedSpawnLevel;
+
+        found += 1;
+
+        if (want.target) |sector| {
+            const spawn = trigger.spawn orelse return error.TestExpectedSpawnTarget;
+            try std.testing.expectEqual(@as(?usize, try findSector(&level, sector)), spawn.sector);
+            try std.testing.expectEqual(@as(?usize, null), spawn.wall);
+        } else try std.testing.expect(trigger.spawn == null);
+    }
+
+    try std.testing.expectEqual(expected.len, found);
 }
