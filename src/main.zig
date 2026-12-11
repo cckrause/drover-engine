@@ -250,6 +250,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     var explicit_patch = false;
     var installer_requested = false;
     var monitor_requested = false;
+    var time_frames: ?usize = null;
 
     while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--data")) {
@@ -285,11 +286,21 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
             installer_requested = true;
         } else if (std.mem.eql(u8, arg, "--monitor")) {
             monitor_requested = true;
+        } else if (std.mem.eql(u8, arg, "--time-frames")) {
+            time_frames = try std.fmt.parseInt(
+                usize,
+                args.next() orelse return error.MissingFrameCount,
+                10,
+            );
+
+            if (time_frames.? == 0) return error.InvalidFrameCount;
         } else if (std.mem.eql(u8, arg, "--help")) {
             std.debug.print("drover [--data DATA.LAB] [--patch none|1.1|2.0] [--snapshot frame.ppm] [--frames N]\n" ++
                 "        [--menu main|difficulty] [--headless [--start good|bad|ugly]]\n" ++
                 "        [--movie FILE.SAN [--headless --frames N]] [--installer] [--monitor]\n" ++
+                "        [--headless --start good|bad|ugly --time-frames N]\n" ++
                 "--monitor shows frames per second and memory in a level; F12 turns it on and off\n" ++
+                "--time-frames draws the started level N more times and prints how long a frame took\n" ++
                 "memory profile: {s}, {d} MiB heap (selected at build time)\n", .{
                 @tagName(memory_limits.profile), memory_limits.heap_bytes / (1024 * 1024),
             });
@@ -487,10 +498,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
             palette = try session.?.render(pixels, 0);
 
-            if (frame_limit) |count| try timeFrames(session.?, pixels, count);
-
-            try monitor.draw(pixels, menu.width, menu.height, session.?.messages.font, memoryNow(block, memory, resources));
-
             reportStartup(&shell.startup.?, session.?);
         }
 
@@ -510,6 +517,13 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 .{ @tagName(shell.screen.?.kind), menu.width, menu.height, &hash },
             );
         }
+
+        // After the snapshot and the hash, so timing never changes them.
+        if (time_frames) |count| try timeFrames(
+            session orelse return error.TimeFramesNeedsLevel,
+            pixels,
+            count,
+        );
 
         return;
     }

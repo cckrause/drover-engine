@@ -2423,8 +2423,9 @@ fn parseElevator(
 
         if (raw[0] == '@' and (e.kind == .ceiling or e.kind == .floor or e.kind == .floor_ceiling)) value += level.sectors[e.sector].floor.height;
 
-        // Turning elevators read the stop in degrees; an `@` stop is read
-        // with its `@` and comes out as 0, and a sector name is kept as is.
+        // Spinning walls and tilting lifts read a number stop in degrees, as
+        // the original does. An `@` stop is read with its `@` and comes out
+        // as 0; a sector name gives that sector's floor height, unturned.
         if (turns(e.kind)) {
             if (raw[0] == '@') value = 0 else if (!std.ascii.isAlphabetic(raw[0])) value = @floatFromInt(
                 try level_module.angleFromDegrees(value),

@@ -31,6 +31,8 @@ pub const Window = struct {
     display: ?*const display_palette.Display = null,
 
     pub fn init(pixels: []u8, width: usize, height: usize) !Window {
+        if (pixels.len != width * height) return error.InvalidFramebuffer;
+
         c.SDL_SetMainReady();
         if (c.SDL_Init(c.SDL_INIT_VIDEO | c.SDL_INIT_TIMER) != 0) return fail();
 
@@ -50,8 +52,6 @@ pub const Window = struct {
         // SDL2 turns text input on by default, which makes macOS show its
         // letter and accent popup while keys are held. The game reads raw keys.
         c.SDL_StopTextInput();
-
-        if (pixels.len != width * height) return error.InvalidFramebuffer;
 
         // No waiting for the screen here: frames are paced by
         // `waitForNextFrame`.

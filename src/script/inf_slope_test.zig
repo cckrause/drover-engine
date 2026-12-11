@@ -159,3 +159,67 @@ test "Shadow Gulch slope elevators turn their slopes like the reference" {
         }
     }
 }
+
+test "spinning walls and tilting lifts read stops like the original" {
+    const a = std.testing.allocator;
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD2/OUTLAWS/OLGEO.LAB");
+    var level = try level_module.Level.parse(a, try archive.find("SHGULCH.LVB", 0));
+    defer level.deinit();
+    const angles = camera.Angles.init();
+    var scene = try scene_module.Scene.init(a, &level, &angles);
+    defer scene.deinit();
+
+    // A named sector with a tilting floor, and another named one whose floor
+    // height a stop can name.
+    const sloped = for (level.sectors, 0..) |sector, index| {
+        if (sector.floor.slope != null and sector.name.len != 0) break index;
+    } else return error.TestExpectedSlopedSector;
+
+    const named = for (level.sectors, 0..) |sector, index| {
+        if (index != sloped and sector.name.len != 0 and sector.floor.height != 0) break index;
+    } else return error.TestExpectedNamedSector;
+
+    const sloped_name = level.sectors[sloped].name;
+    const named_name = level.sectors[named].name;
+    const text = try std.fmt.allocPrint(
+        a,
+        "INF 1.0\nITEMS 2\n" ++
+            "ITEM: SECTOR NAME: {s}\nSEQ\nCLASS: ELEVATOR SLOPE_FLOOR\n" ++
+            "STOP: 90 HOLD\nSTOP: @45 HOLD\nSTOP: {s} HOLD\nSEQEND\n" ++
+            "ITEM: SECTOR NAME: {s}\nSEQ\nCLASS: ELEVATOR MORPH_SPIN1\n" ++
+            "STOP: -45 HOLD\nSTOP: @30 HOLD\nSTOP: {s} HOLD\nSEQEND\n",
+        .{ sloped_name, named_name, named_name, named_name },
+    );
+
+    defer a.free(text);
+
+    var random: u32 = 0;
+    var runtime = try inf.Runtime.loadWithScene(a, &level, text, &random, &scene, &angles);
+    defer runtime.deinit();
+
+    const floor = level.sectors[named].floor.height;
+    const expected = [_]struct { sector: usize, kind: inf.Kind, stops: [3]f32 }{
+        .{
+            .sector = sloped,
+            .kind = .slope_floor,
+            .stops = .{ @floatFromInt(try level_module.angleFromDegrees(90)), 0, floor },
+        },
+        .{
+            .sector = named,
+            .kind = .morph_spin,
+            .stops = .{ @floatFromInt(try level_module.angleFromDegrees(-45)), 0, floor },
+        },
+    };
+
+    for (expected) |want| {
+        const elevator = for (runtime.elevators) |elevator| {
+            if (elevator.sector == want.sector and elevator.kind == want.kind) break elevator;
+        } else return error.TestExpectedElevator;
+
+        try std.testing.expectEqual(@as(usize, 3), elevator.stops.items.len);
+
+        for (elevator.stops.items, want.stops) |stop, value| {
+            try std.testing.expectEqual(value, stop.value);
+        }
+    }
+}
