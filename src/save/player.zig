@@ -552,14 +552,13 @@ pub fn apply(session: anytype, audio: anytype, value: State) !void {
         if (try archive.contains(value.definition, 0)) break archive;
     } else return error.MissingSavedPlayerDefinition;
 
-    var cid = try cid_archive.parsed(value.definition, 0, @import("../assets/item.zig").Item.parse, .{a});
-    defer cid.deinit();
+    const cid = (try cid_archive.item(value.definition, 0)).?;
 
-    try @import("../audio/registration.zig").player(session, &cid, session.animation_time);
+    try @import("../audio/registration.zig").player(session, cid, session.animation_time);
     inventory.clock = session.animation_time;
 
-    try inventory.startItems(a, &archives, &cid);
-    try session.applyPlayerBindFlags(&cid);
+    try inventory.startItems(a, &archives, cid);
+    try session.applyPlayerBindFlags(cid);
     try @import("../audio/registration.zig").playerBlips(session, session.animation_time);
     try inventory.releaseAllSounds();
 

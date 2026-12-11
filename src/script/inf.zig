@@ -71,11 +71,32 @@ pub const Message = struct {
     arg2: i32 = 0,
 };
 
+/// A sound the script names: its number in the runtime's `sound_names`.
+pub const Sound = u16;
+
+/// The script's sound names while it loads, each kept once.
+pub const SoundNames = struct {
+    names: std.ArrayList([]const u8) = .empty,
+
+    /// The number of `name`, added to the list if it is new.
+    pub fn number(self: *SoundNames, a: std.mem.Allocator, name: []const u8) !Sound {
+        for (self.names.items, 0..) |known, index| {
+            if (std.mem.eql(u8, known, name)) return @intCast(index);
+        }
+
+        if (self.names.items.len > std.math.maxInt(Sound)) return error.TooManyInfSounds;
+
+        try self.names.append(a, try a.dupe(u8, name));
+
+        return @intCast(self.names.items.len - 1);
+    }
+};
+
 pub const Stop = struct {
     value: f32,
     delay: i32 = 4000,
     messages: std.ArrayList(Message) = .empty,
-    sound: ?[]const u8 = null,
+    sound: ?Sound = null,
 };
 
 pub const Slave = struct { sector: usize, angle: i16 = 0 };
@@ -98,7 +119,7 @@ pub const Elevator = struct {
     internal_value: f32 = 0,
     vector: level_module.Vec2 = .{ .x = 0, .z = 0 },
     flags: ElevatorFlags = .{},
-    sounds: [3]?[]const u8 = .{ null, null, null },
+    sounds: [3]?Sound = .{ null, null, null },
     loop_sound: bool = false,
     event_mask: Events = .{},
     entity_mask: ActorKind = player_only,
@@ -123,7 +144,7 @@ pub const Trigger = struct {
     message: Message = .{},
     object_id: u32 = 0,
     excluded_object: u32 = 0,
-    sound: ?[]const u8 = null,
+    sound: ?Sound = null,
     time20: u32 = 0xffffffff,
     time24: u32 = 0,
     movie: ?[]const u8 = null,
@@ -206,6 +227,34 @@ pub const Lists = struct {
     }
 };
 
+fn keepElevator(a: std.mem.Allocator, elevator: *Elevator) !void {
+    const stops = try a.dupe(Stop, elevator.stops.items);
+
+    for (stops) |*stop| {
+        stop.messages = try keptList(Message, a, stop.messages.items);
+    }
+
+    elevator.stops = .{ .items = stops, .capacity = stops.len };
+    elevator.slaves = try keptList(Slave, a, elevator.slaves.items);
+}
+
+fn keepTrigger(a: std.mem.Allocator, trigger: *Trigger) !void {
+    trigger.clients = try keptList(Client, a, trigger.clients.items);
+    trigger.movie = try keptName(a, trigger.movie);
+    trigger.next_level = try keptName(a, trigger.next_level);
+}
+
+/// A list holding a copy of `items` in `a`, with no room to grow.
+fn keptList(comptime T: type, a: std.mem.Allocator, items: []const T) !std.ArrayList(T) {
+    const copy = try a.dupe(T, items);
+
+    return .{ .items = copy, .capacity = copy.len };
+}
+
+fn keptName(a: std.mem.Allocator, name: ?[]const u8) !?[]const u8 {
+    return if (name) |value| try a.dupe(u8, value) else null;
+}
+
 pub const TickContext = struct {
     random: *u32,
     textures: []const texture.Texture = &.{},
@@ -262,11 +311,15 @@ pub const MovieHost = struct {
 };
 
 pub const Runtime = struct {
-    arena: std.heap.ArenaAllocator,
+    /// Memory of a runtime that owns what it holds. None after `keep`, which
+    /// moved everything to memory the caller owns.
+    arena: ?std.heap.ArenaAllocator = null,
     elevators: []Elevator,
     triggers: []Trigger,
     classes: []Class,
     restored_links: []const DbLink = &.{},
+    /// The names behind every `Sound` the classes hold.
+    sound_names: []const []const u8 = &.{},
     elevator_clock: u32 = 0,
     base_vertices: []const []const level_module.Vec2 = &.{},
     /// Empty with no room until `reserveLists` or a load gives it storage.
@@ -297,12 +350,13 @@ pub const Runtime = struct {
         triggers: std.ArrayList(Trigger),
         classes: std.ArrayList(Class),
         lists: Lists,
+        sound_names: SoundNames = .{},
     };
 
     /// Gives a runtime built by hand its message and effect lists, from its
     /// own arena.
     pub fn reserveLists(self: *Runtime) !void {
-        const lists = try Lists.reserve(self.arena.allocator());
+        const lists = try Lists.reserve(self.arena.?.allocator());
         self.pending = lists.pending;
         self.effects = lists.effects;
     }
@@ -398,6 +452,7 @@ pub const Runtime = struct {
             .elevators = try elevators.toOwnedSlice(a),
             .triggers = try triggers.toOwnedSlice(a),
             .classes = try classes.toOwnedSlice(a),
+            .sound_names = prepared.sound_names.names.items,
             .base_vertices = prepared.base_vertices,
             .task_time = now,
             .effects = prepared.lists.effects,
@@ -413,17 +468,35 @@ pub const Runtime = struct {
         angles: *const camera.Angles,
         now: u32,
     ) !GeometryClasses {
+        return prepareGeometryKept(allocator, null, level, random, scene, angles, now);
+    }
+
+    /// Like `prepareGeometry`, with the work done in `allocator` and the
+    /// base vertices and message and effect lists taken from `kept` when
+    /// given, so a runtime that calls `keep` leaves nothing behind in
+    /// `allocator`.
+    pub fn prepareGeometryKept(
+        allocator: std.mem.Allocator,
+        kept: ?std.mem.Allocator,
+        level: *level_module.Level,
+        random: *u32,
+        scene: ?*scene_module.Scene,
+        angles: *const camera.Angles,
+        now: u32,
+    ) !GeometryClasses {
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
         const a = arena.allocator();
-        const base_vertices = try a.alloc([]const level_module.Vec2, level.sectors.len);
+        const lasting = kept orelse a;
+        const base_vertices = try lasting.alloc([]const level_module.Vec2, level.sectors.len);
 
-        for (level.sectors, base_vertices) |sector, *original| original.* = try a.dupe(
+        for (level.sectors, base_vertices) |sector, *original| original.* = try lasting.dupe(
             level_module.Vec2,
             sector.vertices,
         );
 
-        var lists = try Lists.reserve(a);
+        var lists = try Lists.reserve(lasting);
+        var sound_names: SoundNames = .{};
         var elevators: std.ArrayList(Elevator) = .empty;
         var triggers: std.ArrayList(Trigger) = .empty;
         var classes: std.ArrayList(Class) = .empty;
@@ -461,9 +534,12 @@ pub const Runtime = struct {
                 "DOOR5.WAV",
             };
 
-            if (choice >= 0 and choice < sounds.len) elevator.sounds[0] = sounds[@intCast(choice)];
+            if (choice >= 0 and choice < sounds.len) elevator.sounds[0] = try sound_names.number(
+                a,
+                sounds[@intCast(choice)],
+            );
 
-            elevator.sounds[2] = "DOORCLS.WAV";
+            elevator.sounds[2] = try sound_names.number(a, "DOORCLS.WAV");
 
             for (sector.walls) |*wall| {
                 wall.flags.moves_with_sector = true;
@@ -527,6 +603,7 @@ pub const Runtime = struct {
             .triggers = triggers,
             .classes = classes,
             .lists = lists,
+            .sound_names = sound_names,
         };
     }
 
@@ -561,6 +638,7 @@ pub const Runtime = struct {
         var elevators = prepared.elevators;
         var triggers = prepared.triggers;
         var classes = prepared.classes;
+        var sound_names = prepared.sound_names;
         var pending = prepared.lists.pending;
         var effect_scratch = prepared.lists.effects;
         var lines = item.Lines{ .bytes = bytes };
@@ -754,13 +832,21 @@ pub const Runtime = struct {
             } else if (active) |class| switch (class) {
                 .elevator => |index| try parseElevator(
                     a,
+                    &sound_names,
                     level,
                     angles,
                     &elevators.items[index],
                     key,
                     &words,
                 ),
-                .trigger => |index| try parseTrigger(a, level, &triggers.items[index], key, &words),
+                .trigger => |index| try parseTrigger(
+                    a,
+                    &sound_names,
+                    level,
+                    &triggers.items[index],
+                    key,
+                    &words,
+                ),
             } else return error.InvalidInfDirectiveOrder;
         }
 
@@ -771,6 +857,7 @@ pub const Runtime = struct {
             .elevators = try elevators.toOwnedSlice(a),
             .triggers = try triggers.toOwnedSlice(a),
             .classes = try classes.toOwnedSlice(a),
+            .sound_names = sound_names.names.items,
             .base_vertices = base_vertices,
             .task_time = now,
             .pending = pending,
@@ -779,8 +866,46 @@ pub const Runtime = struct {
     }
 
     pub fn deinit(self: *Runtime) void {
-        self.arena.deinit();
+        if (self.arena) |*arena| arena.deinit();
         self.* = undefined;
+    }
+
+    /// Copies the classes and what they hold into `a`, each list at its
+    /// exact length. The base vertices and the message and effect lists stay
+    /// where they are: a runtime to keep gets them from
+    /// `prepareGeometryKept`. The memory the runtime used until now holds
+    /// nothing it reads any more. It is the caller's scratch, so it is not
+    /// freed here: it goes when the caller gives the scratch back.
+    pub fn keep(self: *Runtime, a: std.mem.Allocator) !void {
+        std.debug.assert(self.arena != null);
+
+        try self.keepClasses(a);
+        self.arena = null;
+    }
+
+    /// Copies the classes and what they hold into `a`, each list at its
+    /// exact length; the runtime points at the copies.
+    pub fn keepClasses(self: *Runtime, a: std.mem.Allocator) !void {
+        const elevators = try a.dupe(Elevator, self.elevators);
+        for (elevators) |*elevator| try keepElevator(a, elevator);
+
+        const triggers = try a.dupe(Trigger, self.triggers);
+        for (triggers) |*trigger| try keepTrigger(a, trigger);
+
+        self.elevators = elevators;
+        self.triggers = triggers;
+        self.classes = try a.dupe(Class, self.classes);
+        self.restored_links = try a.dupe(DbLink, self.restored_links);
+
+        const names = try a.alloc([]const u8, self.sound_names.len);
+        for (names, self.sound_names) |*copy, name| copy.* = try a.dupe(u8, name);
+
+        self.sound_names = names;
+    }
+
+    /// The name of a sound the classes hold.
+    pub fn soundName(self: *const Runtime, index: Sound) []const u8 {
+        return self.sound_names[index];
     }
 
     pub fn checkpoint(self: *const Runtime, a: std.mem.Allocator) !Snapshot {
@@ -1362,8 +1487,8 @@ pub const Runtime = struct {
                     .excluded_in_inventory = trigger.flags.excluded_in_inventory,
                 }, object, true, self.inventoryIds(&owned_ids, ev.inventory_ids))) return;
 
-                if (trigger.sound) |name| try self.effects.append(.{
-                    .sound = .{ .name = name, .mode = .once },
+                if (trigger.sound) |index| try self.effects.append(.{
+                    .sound = .{ .name = self.soundName(index), .mode = .once },
                 });
 
                 for (trigger.clients.items) |client| if (bits.any(message.event_mask, client.mask)) {
@@ -1502,7 +1627,8 @@ pub const Runtime = struct {
         slot: usize,
         mode: @FieldType(@FieldType(Effect, "sound"), "mode"),
     ) !void {
-        if (elevator.sounds[slot]) |name| {
+        if (elevator.sounds[slot]) |index| {
+            const name = self.soundName(index);
             const sector = level.sectors[elevator.sector];
             if (elevator.kind != .morph_spin and sector.vertices.len == 0) return error.InvalidInfSoundPosition;
 
@@ -2174,6 +2300,7 @@ fn finishStartupWithWorld(
 
 fn parseElevator(
     a: std.mem.Allocator,
+    sound_names: *SoundNames,
     level: *level_module.Level,
     angles: *const camera.Angles,
     e: *Elevator,
@@ -2269,7 +2396,7 @@ fn parseElevator(
         const slot = try unsigned(words.next());
         if (slot < 1 or slot > 3) return error.InvalidInfSoundSlot;
         const name = words.next() orelse return error.MissingInfSound;
-        e.sounds[slot - 1] = if (std.ascii.isDigit(name[0])) null else try a.dupe(u8, name);
+        e.sounds[slot - 1] = if (std.ascii.isDigit(name[0])) null else try sound_names.number(a, name);
     } else if (eq(key, "MESSAGE:")) {
         const index = try unsigned(words.next());
         if (index >= e.stops.items.len) return error.InvalidInfStop;
@@ -2284,6 +2411,7 @@ fn parseElevator(
 
 fn parseTrigger(
     a: std.mem.Allocator,
+    sound_names: *SoundNames,
     level: *level_module.Level,
     t: *Trigger,
     key: []const u8,
@@ -2354,7 +2482,7 @@ fn parseTrigger(
         }
     } else if (eq(key, "SOUND:")) {
         const name = words.next() orelse return error.MissingInfSound;
-        t.sound = if (std.ascii.isDigit(name[0])) null else try a.dupe(u8, name);
+        t.sound = if (std.ascii.isDigit(name[0])) null else try sound_names.number(a, name);
     } else return error.UnsupportedInfTriggerDirective;
 }
 
@@ -2711,7 +2839,7 @@ test "movie trigger blocks before switch and completion mutations" {
 
         runtime.router = &router;
         try triggers[0].clients.append(
-            runtime.arena.allocator(),
+            runtime.arena.?.allocator(),
             .{ .target = .{ .sector = 21 }, .mask = .{ .nudge_front = true, .nudge_back = true } },
         );
 
@@ -2823,7 +2951,9 @@ test "movie trigger blocks before switch and completion mutations" {
 
     var words = std.mem.tokenizeAny(u8, "TRIGGER_MOVIE ram.san", " \t\r");
 
-    try parseTrigger(a, &level, &trigger, "MESSAGE:", &words);
+    var sound_names: SoundNames = .{};
+
+    try parseTrigger(a, &sound_names, &level, &trigger, "MESSAGE:", &words);
     defer a.free(trigger.movie.?);
 
     try std.testing.expectEqualStrings("RAM.SAN", trigger.movie.?);
@@ -3370,7 +3500,7 @@ test "INF reference FIFO drain and shared task wake phases" {
     try runtime.reserveLists();
     defer runtime.deinit();
 
-    const mem = runtime.arena.allocator();
+    const mem = runtime.arena.?.allocator();
     runtime.elevators = try mem.alloc(Elevator, 3);
 
     const stops = [_][]const Stop{
@@ -3571,7 +3701,7 @@ test "INF reference selected item success and failure requests" {
         try runtime.reserveLists();
         defer runtime.deinit();
 
-        const mem = runtime.arena.allocator();
+        const mem = runtime.arena.?.allocator();
         runtime.elevators = try mem.dupe(
             Elevator,
             &.{
@@ -3743,7 +3873,7 @@ test "INF reference scalar stepping and ordered scheduler states" {
             try runtime.reserveLists();
             errdefer runtime.deinit();
 
-            const mem = runtime.arena.allocator();
+            const mem = runtime.arena.?.allocator();
 
             runtime.elevators = try mem.alloc(Elevator, 1);
             runtime.classes = try mem.dupe(Class, &.{.{ .elevator = 0 }});
@@ -3977,7 +4107,7 @@ test "INF reference trigger filtering and one-shot state" {
             0x20,
             0xffffffff,
         }, 0..) |client_mask, i| try trigger.clients.append(
-            runtime.arena.allocator(),
+            runtime.arena.?.allocator(),
             .{ .target = .{ .sector = i }, .mask = bits.from(Events, client_mask) },
         );
 
@@ -4156,7 +4286,7 @@ test "INF reference automatic door constructors" {
 
         for (expected.sounds, actual.sounds) |sound, found| {
             if (sound) |name| try std.testing.expect(
-                found != null and eq(name, found.?),
+                found != null and eq(name, runtime.soundName(found.?)),
             ) else try std.testing.expect(found == null);
         }
     }
@@ -4447,7 +4577,7 @@ test "INF reference Train floor and ceiling scrolling" {
         elevator.vector = .{ .x = direction.sin, .z = direction.cos };
         elevator.speed = 1;
 
-        try elevator.slaves.append(runtime.arena.allocator(), .{ .sector = 1 });
+        try elevator.slaves.append(runtime.arena.?.allocator(), .{ .sector = 1 });
         var random: u32 = 0x742389ac;
 
         for (sample_case.samples) |sample| {
@@ -4968,7 +5098,7 @@ test "INF blocked Hideout door matches rollback timeout and queued impulse" {
         };
 
         try elevator.stops.appendSlice(
-            runtime.arena.allocator(),
+            runtime.arena.?.allocator(),
             &.{ .{ .value = 0, .delay = -1 }, .{ .value = 3868, .delay = -1 } },
         );
 

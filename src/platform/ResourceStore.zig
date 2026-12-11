@@ -10,6 +10,7 @@
 const builtin = @import("builtin");
 const std = @import("std");
 
+const item_module = @import("../assets/item.zig");
 const lab = @import("../assets/lab.zig");
 const Block = @import("../memory/Block.zig");
 const Scratch = @import("../memory/Scratch.zig");
@@ -26,6 +27,12 @@ level_records: usize = 0,
 run_memory: ?std.mem.Allocator,
 /// The open level's memory, from `beginLevel` until `endLevel`.
 level_memory: ?std.mem.Allocator = null,
+/// Where the open level's item records go, made on the first item asked for.
+level_item_memory: ?std.mem.Allocator = null,
+level_items: ?item_module.Store = null,
+/// Items asked for with no level open, by tests and tools, kept for the run
+/// in its memory. The game only reads items while a level is open.
+run_items: ?item_module.Store = null,
 scratch: *Scratch,
 borrows: [max_borrows]Span = undefined,
 borrow_count: usize = 0,
@@ -196,14 +203,37 @@ pub fn archive(self: *ResourceStore, slot: Slot) Archive {
     return .{ .store = self, .slot = slot };
 }
 
-/// Starts keeping the level's entries in `level_memory`, which must outlive
-/// `endLevel`. Only one level is open at a time: the previous level must
-/// have ended before the next one loads.
-pub fn beginLevel(self: *ResourceStore, level_memory: std.mem.Allocator) !void {
+pub const LevelMemory = struct {
+    entries: std.mem.Allocator,
+    /// The item store and every record parsed for the level.
+    items: std.mem.Allocator,
+};
+
+/// Starts keeping the level's entries and item records in `memory`, which
+/// must outlive `endLevel`. Only one level is open at a time: the previous
+/// level must have ended before the next one loads.
+pub fn beginLevel(self: *ResourceStore, memory: LevelMemory) !void {
     if (self.level_memory != null) return error.LevelResourcesAlreadyOpen;
 
     std.debug.assert(self.level_records == 0);
-    self.level_memory = level_memory;
+    std.debug.assert(self.level_items == null);
+    self.level_memory = memory.entries;
+    self.level_item_memory = memory.items;
+}
+
+/// The directory entry of each file kept for the open level, in `buffer`.
+pub fn levelEntries(self: *const ResourceStore, buffer: []lab.Entry) ![]const lab.Entry {
+    const records = self.records[self.records.len - self.level_records ..];
+    if (records.len > buffer.len) return error.LevelEntryBufferTooSmall;
+
+    for (records, buffer[0..records.len]) |record, *entry| {
+        const owner = &self.mounts[@intFromEnum(record.slot)];
+        if (owner.generation != record.generation) return error.StaleLevelRecord;
+
+        entry.* = try owner.directory.entry(record.index);
+    }
+
+    return buffer[0..records.len];
 }
 
 /// Forgets everything the level kept; its bytes go with the level's memory.
@@ -222,6 +252,31 @@ pub fn endLevel(self: *ResourceStore) void {
 
     self.level_records = 0;
     self.level_memory = null;
+    self.level_item_memory = null;
+    self.level_items = null;
+}
+
+/// The item records of the open level, or of the run when no level is open.
+fn items(self: *ResourceStore) !*item_module.Store {
+    if (self.level_item_memory) |memory| {
+        if (self.level_items == null) self.level_items = try item_module.Store.init(memory);
+
+        return &self.level_items.?;
+    }
+
+    if (self.run_items == null) self.run_items = try item_module.Store.init(
+        self.run_memory orelse return error.ItemReadWithNoLevelOpen,
+    );
+
+    return &self.run_items.?;
+}
+
+/// Tells apart item records of the archive in `slot`: a remounted slot holds
+/// another file, so its mount count is part of it.
+fn holderOf(self: *const ResourceStore, slot: Slot) item_module.Store.Holder {
+    const generation = self.mounts[@intFromEnum(slot)].generation;
+
+    return (@as(item_module.Store.Holder, generation) << 8) | @intFromEnum(slot);
 }
 
 pub fn levelOpen(self: *const ResourceStore) bool {
@@ -485,6 +540,27 @@ pub const Archive = struct {
         return @call(.auto, parseFn, args ++ .{raw.bytes});
     }
 
+    /// The parsed item file `name`, or null when this archive and its
+    /// patches lack it. Each file is parsed once per level; the record lasts
+    /// until the level ends. Records are kept by the archive that holds the
+    /// file as well as its name, so two archives with a file of the same name
+    /// each get their own, whichever is asked for first.
+    pub fn item(self: Archive, name: []const u8, resource_type: u32) !?*const item_module.Item {
+        const found = try self.store.search(self.slot, name, resource_type) orelse return null;
+        const holder = self.store.holderOf(found.slot);
+
+        const records = try self.store.items();
+        if (records.get(holder, name)) |record| return record;
+
+        const raw = try self.borrow(name, resource_type);
+        defer raw.release();
+
+        return records.add(holder, name, raw.bytes) catch |err| {
+            std.log.err("cannot parse item file {s}: {s}", .{ name, @errorName(err) });
+            return err;
+        };
+    }
+
     pub fn contains(self: Archive, name: []const u8, resource_type: u32) !bool {
         return try self.store.search(self.slot, name, resource_type) != null;
     }
@@ -734,10 +810,10 @@ test "level entries last until the level ends and a full store is refused" {
     const system = store.archive(.system_1);
 
     try std.testing.expectError(error.NoLevelResourcesOpen, system.keep("a.txt", 0, .level));
-    try store.beginLevel(t.level.allocator());
+    try store.beginLevel(.{ .entries = t.level.allocator(), .items = t.level.allocator() });
     try std.testing.expectError(
         error.LevelResourcesAlreadyOpen,
-        store.beginLevel(t.level.allocator()),
+        store.beginLevel(.{ .entries = t.level.allocator(), .items = t.level.allocator() }),
     );
 
     const kept = try system.keep("a.txt", 0, .level);
@@ -805,4 +881,46 @@ test "remounting a slot keeps old bytes and finds the new file's entries" {
 
         break :blk system.keep("a.txt", 0, .run);
     });
+}
+
+test "item files of the same name in two archives each get their own record" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: TestStore = .{};
+    try t.init(&tmp, 256);
+    defer t.deinit();
+
+    try writeTestArchive(
+        tmp.dir,
+        "first.lab",
+        .{ .entries = &.{.{ .name = "x.itm", .bytes = "ITEM 1.0\nNAME FIRST\n" }} },
+    );
+    try writeTestArchive(
+        tmp.dir,
+        "second.lab",
+        .{ .entries = &.{.{ .name = "X.ITM", .bytes = "ITEM 1.0\nNAME SECOND\n" }} },
+    );
+
+    const store = t.store;
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    try store.mount(.objects, try tmpPath(&tmp, &path, "first.lab"));
+    try store.mount(.weapons, try tmpPath(&tmp, &path, "second.lab"));
+
+    const objects = store.archive(.objects);
+    const weapons = store.archive(.weapons);
+    const second = (try weapons.item("x.itm", 0)).?;
+    const first = (try objects.item("X.ITM", 0)).?;
+
+    try std.testing.expectEqualStrings("SECOND", second.name);
+    try std.testing.expectEqualStrings("FIRST", first.name);
+    try std.testing.expectEqual(first, (try objects.item("x.itm", 0)).?);
+    try std.testing.expectEqual(second, (try weapons.item("x.itm", 0)).?);
+    try std.testing.expectEqual(
+        @as(?*const item_module.Item, null),
+        try store.archive(.system_1).item("x.itm", 0),
+    );
+
+    // A remounted slot holds another file, so its old record is not reused.
+    try store.mount(.objects, try tmpPath(&tmp, &path, "second.lab"));
+    try std.testing.expectEqualStrings("SECOND", (try objects.item("x.itm", 0)).?.name);
 }

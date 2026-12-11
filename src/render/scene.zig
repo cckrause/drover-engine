@@ -232,7 +232,9 @@ pub const SectorState = struct {
 };
 
 pub const Scene = struct {
-    arena: std.heap.ArenaAllocator,
+    /// Memory of a scene that owns what it holds; none when made with
+    /// `initKept`, whose caller owns it.
+    arena: ?std.heap.ArenaAllocator = null,
     sectors: []SectorState,
     /// A pointer so collision code can bump it through a read-only scene.
     /// Copies of a scene share it.
@@ -245,7 +247,19 @@ pub const Scene = struct {
     ) !Scene {
         var arena = std.heap.ArenaAllocator.init(allocator);
         errdefer arena.deinit();
-        const a = arena.allocator();
+        var scene = try initKept(arena.allocator(), level, angles);
+
+        scene.arena = arena;
+
+        return scene;
+    }
+
+    /// A scene for `level` held in `a`, each list at its exact size.
+    pub fn initKept(
+        a: std.mem.Allocator,
+        level: *const level_asset.Level,
+        angles: *const camera.Angles,
+    ) !Scene {
         const sectors = try a.alloc(SectorState, level.sectors.len);
 
         for (level.sectors, sectors) |source, *sector| {
@@ -308,7 +322,6 @@ pub const Scene = struct {
         const collision_check = try a.create(u32);
         collision_check.* = 0;
         var result = Scene{
-            .arena = arena,
             .sectors = sectors,
             .collision_check = collision_check,
         };
@@ -402,7 +415,7 @@ pub const Scene = struct {
     }
 
     pub fn deinit(self: *Scene) void {
-        self.arena.deinit();
+        if (self.arena) |*arena| arena.deinit();
         self.* = undefined;
     }
 

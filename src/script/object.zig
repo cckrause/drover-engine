@@ -27,13 +27,12 @@ pub const Runtime = struct {
 
     /// `selections` is the storage for the sprite choices waiting for delivery.
     pub fn init(a: std.mem.Allocator, archive: Archive, selections: []Selection) !Runtime {
-        // The table keeps names that point into the list's bytes.
-        const bytes = archive.keepForLevel("SOUNDS.LST", 0) catch |err| switch (err) {
-            error.ResourceNotFound => return .{ .sounds = null, .selections = .init(selections) },
-            else => return err,
-        };
+        if (!try archive.contains("SOUNDS.LST", 0)) return .{ .sounds = null, .selections = .init(selections) };
 
-        return .{ .sounds = try indexed.Table.parse(a, bytes), .selections = .init(selections) };
+        const raw = try archive.borrow("SOUNDS.LST", 0);
+        defer raw.release();
+
+        return .{ .sounds = try indexed.Table.parse(a, raw.bytes), .selections = .init(selections) };
     }
 };
 
