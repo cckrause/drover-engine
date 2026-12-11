@@ -228,7 +228,7 @@ fn parseEntry(line: []const u8) ?Entry {
         if (scan.literal(directive)) {
             const name = scan.word() orelse return null;
             const disc: u32 = @bitCast(scan.integer() orelse @as(i32, 0));
-            return .{ .kind = @enumFromInt(id), .name = name, .disc = @truncate(disc) };
+            return .{ .kind = @fromBackingInt(@intCast(id)), .name = name, .disc = @truncate(disc) };
         }
     }
 

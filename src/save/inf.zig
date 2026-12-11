@@ -75,7 +75,7 @@ pub fn writeElevator(
     sound_names: []const []const u8,
     refs: References,
 ) !void {
-    try w.integer(u32, @intFromEnum(e.kind));
+    try w.integer(u32, @backingInt(e.kind));
     try w.integer(i32, e.mode);
     try w.integer(u32, @intCast(e.sector));
     try w.integer(u32, e.object_id);
@@ -130,7 +130,7 @@ pub fn readElevator(
     const raw = try r.integer(u32);
     if (raw > 16 or (raw > 9 and raw < 14)) return error.InvalidSavedElevatorKind;
 
-    const kind: inf.Kind = @enumFromInt(raw);
+    const kind: inf.Kind = @fromBackingInt(@intCast(raw));
     const mode = try r.integer(i32);
     const sector = try r.integer(u32);
     if (sector >= level.sectors.len) return error.InvalidSavedSector;
@@ -219,7 +219,7 @@ pub fn writeTrigger(
         refs,
     );
 
-    try w.integer(u32, @intFromEnum(t.message.code));
+    try w.integer(u32, @backingInt(t.message.code));
     try w.integer(u32, bits.word(t.message.event_mask));
     try w.integer(i32, t.message.arg1);
     try w.integer(i32, t.message.arg2);
@@ -242,7 +242,7 @@ pub fn readTrigger(
     refs: References,
 ) !inf.Trigger {
     var t: inf.Trigger = .{ .target = target, .flags = bits.from(inf.TriggerFlags, try r.integer(u32)) };
-    if (@intFromEnum(t.flags.kind) < @intFromEnum(inf.TriggerKind.wall)) return error.InvalidSavedTriggerKind;
+    if (@backingInt(t.flags.kind) < @backingInt(inf.TriggerKind.wall)) return error.InvalidSavedTriggerKind;
 
     const clients = try count(r);
 
@@ -261,7 +261,7 @@ pub fn readTrigger(
     }
 
     t.message = .{
-        .code = @enumFromInt(try r.integer(u32)),
+        .code = @fromBackingInt(@intCast(try r.integer(u32))),
         .event_mask = bits.from(inf.Events, try r.integer(u32)),
         .arg1 = try r.integer(i32),
         .arg2 = try r.integer(i32),
@@ -343,7 +343,7 @@ pub fn readClasses(
 
                 try elevators.append(a, try readElevator(r, a, &sound_names, level, refs));
 
-                if (@intFromEnum(
+                if (@backingInt(
                     elevators.items[link.index].kind,
                 ) >= 14) scene.sectors[elevators.items[link.index].sector].velocity_present = true;
 
@@ -601,7 +601,7 @@ fn readAtx(
 
 fn writeClient(w: *stream.Writer, m: inf.Message, refs: References) !void {
     try writeTarget(w, m.target, refs);
-    try w.integer(u32, @intFromEnum(m.code));
+    try w.integer(u32, @backingInt(m.code));
     try w.integer(u32, bits.word(m.event_mask));
     try w.integer(i32, m.arg1);
     try w.integer(i32, m.arg2);
@@ -610,7 +610,7 @@ fn writeClient(w: *stream.Writer, m: inf.Message, refs: References) !void {
 fn readClient(r: *stream.Reader, level: *const level_module.Level, refs: References) !inf.Message {
     return .{
         .target = try readTarget(r, level, refs),
-        .code = @enumFromInt(try r.integer(u32)),
+        .code = @fromBackingInt(@intCast(try r.integer(u32))),
         .event_mask = bits.from(inf.Events, try r.integer(u32)),
         .arg1 = try r.integer(i32),
         .arg2 = try r.integer(i32),
@@ -839,7 +839,7 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
         errdefer std.debug.print("reference saved elevator kind{d}\n", .{case.kind});
         const b = case.words;
         var e: inf.Elevator = .{
-            .kind = @enumFromInt(case.kind),
+            .kind = @fromBackingInt(@intCast(case.kind)),
             .sector = case.sector,
             .mode = @bitCast(b[2]),
             .object_id = b[4],
@@ -886,7 +886,7 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
             .target = .{ .sector = 20 },
             .flags = bits.from(inf.TriggerFlags, b[1]),
             .message = .{
-                .code = @enumFromInt(b[4]),
+                .code = @fromBackingInt(@intCast(b[4])),
                 .event_mask = bits.from(inf.Events, b[5]),
                 .arg1 = @bitCast(b[6]),
                 .arg2 = @bitCast(b[7]),

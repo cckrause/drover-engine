@@ -149,7 +149,7 @@ fn compare(path: []const u8, expected_hash: []const u8, living: bool) !void {
         actor.source_index = 0;
         actor.logic_name = item.function;
 
-        var target = (try Target.load(a, &.{ archive, weapon }, &item, @as(Difficulty, @enumFromInt(case.difficulty)))).?;
+        var target = (try Target.load(a, &.{ archive, weapon }, &item, @as(Difficulty, @fromBackingInt(@intCast(case.difficulty))))).?;
         target.playback.last_time = 1000;
 
         var cache = try occlusion.Cache.init(a, &level);
@@ -186,7 +186,7 @@ fn compare(path: []const u8, expected_hash: []const u8, living: bool) !void {
             .elapsed_seconds = 0.016,
             .shared = &shared,
             .effects = &effects,
-            .difficulty = @enumFromInt(case.difficulty),
+            .difficulty = @fromBackingInt(@intCast(case.difficulty)),
             .audio = sound,
         };
 
@@ -451,7 +451,7 @@ fn compareStack(path: []const u8) !void {
         actor.frame = @intCast(case.before.playback[5]);
         actor.angle_offset = @intCast(case.before.playback[1]);
 
-        var target = (try Target.load(a, &.{ archive, weapons }, &item, @as(Difficulty, @enumFromInt(case.before.difficulty)))).?;
+        var target = (try Target.load(a, &.{ archive, weapons }, &item, @as(Difficulty, @fromBackingInt(@intCast(case.before.difficulty))))).?;
 
         target.damage.velocity = stackPoint(case.before.velocity_bits);
         target.mode = case.before.mode;
@@ -538,7 +538,7 @@ fn compareStack(path: []const u8) !void {
             .elapsed_seconds = 0.2,
             .shared = &shared,
             .effects = &effects,
-            .difficulty = @enumFromInt(case.before.difficulty),
+            .difficulty = @fromBackingInt(@intCast(case.before.difficulty)),
             .contact_residue = &residue,
             .contact_sector_events = false,
             .sanchez_sites = &sites,
@@ -814,7 +814,7 @@ test "enemy impulses activation and hit results retain cached AI clock" {
         object.name = case.name;
 
         var actor = (try object_state.State.init(object, 0, &item, &costume)).actor(&costume);
-        var target = (try Target.load(a, &.{ archive, weapon }, &item, @as(Difficulty, @enumFromInt(case.difficulty)))).?;
+        var target = (try Target.load(a, &.{ archive, weapon }, &item, @as(Difficulty, @fromBackingInt(@intCast(case.difficulty))))).?;
 
         target.playback.last_time = 1000;
 
@@ -988,7 +988,7 @@ test "special enemy factories boss callbacks civilian reflection and Sanchez mat
         actor.source_index = 0;
         actor.logic_name = item.function;
 
-        var target = (try Target.load(a, &.{ archive, weapon }, &item, @as(Difficulty, @enumFromInt(case.difficulty)))).?;
+        var target = (try Target.load(a, &.{ archive, weapon }, &item, @as(Difficulty, @fromBackingInt(@intCast(case.difficulty))))).?;
         target.playback.last_time = 1000;
 
         var cache = try occlusion.Cache.init(a, &level);
@@ -1025,7 +1025,7 @@ test "special enemy factories boss callbacks civilian reflection and Sanchez mat
             .elapsed_seconds = 0.016,
             .shared = &shared,
             .effects = &effects,
-            .difficulty = @enumFromInt(case.difficulty),
+            .difficulty = @fromBackingInt(@intCast(case.difficulty)),
             .hit_sender = player,
             .complete_level = .{ .context = &sink, .enqueue = Sink.complete },
             .reflected_hit = .{ .context = &sink, .enqueue = Sink.reflect },

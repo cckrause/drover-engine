@@ -105,7 +105,7 @@ fn liveSaveRoundTrip(
         audio,
         mounts.active,
         old.animation_time,
-        "MODULE TEST".* ++ [_]u8{0} ** 4,
+        "MODULE TEST".* ++ @as([4]u8, @splat(0)),
         .{ .width = 2, .height = 2, .pixels = &.{ 1, 2, 3, 4 } },
     );
 
@@ -126,7 +126,7 @@ fn liveSaveRoundTrip(
         audio,
         mounts.active,
         old.animation_time,
-        "MODULE TEST".* ++ [_]u8{0} ** 4,
+        "MODULE TEST".* ++ @as([4]u8, @splat(0)),
         .{ .width = 2, .height = 2, .pixels = &.{ 1, 2, 3, 4 } },
     );
 
@@ -480,7 +480,7 @@ test "loading the same save again and again stays the same size" {
             audio,
             mounts.active,
             old.animation_time,
-            "SAME SIZE".* ++ [_]u8{0} ** 6,
+            "SAME SIZE".* ++ @as([6]u8, @splat(0)),
             .{ .width = 2, .height = 2, .pixels = &.{ 1, 2, 3, 4 } },
         );
 

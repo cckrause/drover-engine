@@ -99,7 +99,7 @@ pub const Context = struct {
     rail: ?*@import("rail.zig").Context = null,
 
     pub fn voice(self: *Context, which: Voice) !void {
-        const name = self.config.names[@intFromEnum(which)].slice();
+        const name = self.config.names[@backingInt(which)].slice();
         if (name.len == 0) return;
 
         try self.effects.append(.{

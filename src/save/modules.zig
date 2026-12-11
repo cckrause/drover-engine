@@ -334,5 +334,5 @@ pub const Entry = struct {
 };
 
 pub fn entry(module: Module) Entry {
-    return order[@intFromEnum(module)];
+    return order[@backingInt(module)];
 }

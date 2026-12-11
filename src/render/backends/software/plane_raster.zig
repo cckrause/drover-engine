@@ -257,12 +257,12 @@ test "slope kernels preserve perspective correction, lighting and final-block ar
 }
 
 test "plane decals use 128 stride, clip signed coordinates and retain zero" {
-    var texels = [_]u8{0} ** (128 * 128);
+    var texels: [128 * 128]u8 = @splat(0);
 
     texels[128 + 1] = 7;
     texels[128 + 2] = 9;
 
-    var pixels = [_]u8{99} ** 5;
+    var pixels: [5]u8 = @splat(99);
     try overlay(&pixels, &texels, 128, .{ .u = -65536, .v = 65536, .du = 65536, .dv = 0 }, null);
     try std.testing.expectEqualSlices(u8, &.{ 99, 9, 7, 99, 99 }, &pixels);
 }

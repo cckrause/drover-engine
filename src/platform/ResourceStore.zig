@@ -76,7 +76,7 @@ pub const max_directory_bytes = 32 * 1024;
 /// The deepest the engine nests borrows is a model and one of its textures.
 pub const max_borrows = 8;
 
-const slot_count = @typeInfo(Slot).@"enum".fields.len;
+const slot_count = @typeInfo(Slot).@"enum".field_names.len;
 const max_entries = (max_directory_bytes - lab.header_bytes) / 16;
 const no_record = std.math.maxInt(u16);
 
@@ -154,7 +154,7 @@ pub fn endRunEntries(self: *ResourceStore) void {
 /// Opens the archive at `path` into `slot` and reads its directory. Bytes
 /// kept from the slot's previous file stay valid until their lifetime ends.
 pub fn mount(self: *ResourceStore, slot: Slot, path: []const u8) !void {
-    const target = &self.mounts[@intFromEnum(slot)];
+    const target = &self.mounts[@backingInt(slot)];
     if (target.file != null and std.mem.eql(u8, target.path[0..target.path_len], path)) return;
     if (path.len > target.path.len) return error.NameTooLong;
 
@@ -183,7 +183,7 @@ pub fn mount(self: *ResourceStore, slot: Slot, path: []const u8) !void {
 }
 
 pub fn unmount(self: *ResourceStore, slot: Slot) void {
-    const target = &self.mounts[@intFromEnum(slot)];
+    const target = &self.mounts[@backingInt(slot)];
 
     if (target.file) |file| file.close(self.io);
 
@@ -196,7 +196,7 @@ pub fn unmount(self: *ResourceStore, slot: Slot) void {
 }
 
 pub fn isMounted(self: *const ResourceStore, slot: Slot) bool {
-    return self.mounts[@intFromEnum(slot)].file != null;
+    return self.mounts[@backingInt(slot)].file != null;
 }
 
 pub fn archive(self: *ResourceStore, slot: Slot) Archive {
@@ -227,7 +227,7 @@ pub fn levelEntries(self: *const ResourceStore, buffer: []lab.Entry) ![]const la
     if (records.len > buffer.len) return error.LevelEntryBufferTooSmall;
 
     for (records, buffer[0..records.len]) |record, *entry| {
-        const owner = &self.mounts[@intFromEnum(record.slot)];
+        const owner = &self.mounts[@backingInt(record.slot)];
         if (owner.generation != record.generation) return error.StaleLevelRecord;
 
         entry.* = try owner.directory.entry(record.index);
@@ -241,7 +241,7 @@ pub fn endLevel(self: *ResourceStore) void {
     std.debug.assert(self.liveBorrows() == 0);
 
     for (self.records[self.records.len - self.level_records ..]) |record| {
-        const owner = &self.mounts[@intFromEnum(record.slot)];
+        const owner = &self.mounts[@backingInt(record.slot)];
         const ref = &owner.kept[record.index];
 
         if (owner.generation == record.generation and ref.* != no_record and
@@ -274,9 +274,9 @@ fn items(self: *ResourceStore) !*item_module.Store {
 /// Tells apart item records of the archive in `slot`: a remounted slot holds
 /// another file, so its mount count is part of it.
 fn holderOf(self: *const ResourceStore, slot: Slot) item_module.Store.Holder {
-    const generation = self.mounts[@intFromEnum(slot)].generation;
+    const generation = self.mounts[@backingInt(slot)].generation;
 
-    return (@as(item_module.Store.Holder, generation) << 8) | @intFromEnum(slot);
+    return (@as(item_module.Store.Holder, generation) << 8) | @backingInt(slot);
 }
 
 pub fn levelOpen(self: *const ResourceStore) bool {
@@ -309,7 +309,7 @@ fn search(self: *const ResourceStore, slot: Slot, name: []const u8, resource_typ
     if (!self.isMounted(slot)) return error.ArchiveNotMounted;
 
     for ([_]Slot{ .patch_1, .patch_2, slot }) |candidate| {
-        const directory = self.mounts[@intFromEnum(candidate)].directory;
+        const directory = self.mounts[@backingInt(candidate)].directory;
 
         if (try directory.find(name, resource_type)) |entry|
             return .{ .slot = candidate, .entry = entry };
@@ -320,7 +320,7 @@ fn search(self: *const ResourceStore, slot: Slot, name: []const u8, resource_typ
 
 /// The bytes already kept for `found`, if any are and they last long enough.
 fn keptBytes(self: *const ResourceStore, found: Found, lifetime: Lifetime) !?[]const u8 {
-    const ref = self.mounts[@intFromEnum(found.slot)].kept[found.entry.index];
+    const ref = self.mounts[@backingInt(found.slot)].kept[found.entry.index];
 
     if (ref != no_record) {
         const is_run = ref < self.run_records;
@@ -339,7 +339,7 @@ fn runEntryNamed(self: *const ResourceStore, found: Found) !?[]const u8 {
     const name = found.entry.name;
 
     for (self.records[0..self.run_records]) |record| {
-        const owner = &self.mounts[@intFromEnum(record.slot)];
+        const owner = &self.mounts[@backingInt(record.slot)];
 
         if (!isSystem(record.slot) or owner.generation != record.generation) continue;
 
@@ -401,12 +401,12 @@ fn keepFound(self: *ResourceStore, found: Found, lifetime: Lifetime) ![]const u8
 
     self.records[ref] = .{
         .slot = found.slot,
-        .generation = self.mounts[@intFromEnum(found.slot)].generation,
+        .generation = self.mounts[@backingInt(found.slot)].generation,
         .index = @intCast(found.entry.index),
         .bytes = bytes,
     };
 
-    self.mounts[@intFromEnum(found.slot)].kept[found.entry.index] = @intCast(ref);
+    self.mounts[@backingInt(found.slot)].kept[found.entry.index] = @intCast(ref);
 
     return bytes;
 }
@@ -454,7 +454,7 @@ fn countAgainstCap(self: *ResourceStore, size: usize) !void {
 fn readEntry(self: *const ResourceStore, found: Found, destination: []u8) !void {
     std.debug.assert(destination.len == found.entry.size);
 
-    const file = self.mounts[@intFromEnum(found.slot)].file.?;
+    const file = self.mounts[@backingInt(found.slot)].file.?;
     if (try file.readPositionalAll(self.io, destination, found.entry.offset) != destination.len)
         return error.TruncatedArchive;
 }
@@ -568,7 +568,7 @@ pub const Archive = struct {
     /// This archive's own entries, without the patches. Names stay valid
     /// until the slot is mounted again.
     pub fn directory(self: Archive) lab.Directory {
-        return self.store.mounts[@intFromEnum(self.slot)].directory;
+        return self.store.mounts[@backingInt(self.slot)].directory;
     }
 
     /// The mounted patches, in the order they are searched.

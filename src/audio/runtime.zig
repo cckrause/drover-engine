@@ -1060,7 +1060,7 @@ test "sound ownership frees only an unreferenced registration without instances"
 test "default pickup replacement preserves unresolved name comparisons" {
     const a = std.testing.allocator;
     const name = "TRAINDR2.WAV.WAV";
-    var data = [_]u8{0} ** 49;
+    var data: [49]u8 = @splat(0);
 
     @memcpy(data[0..4], "LABN");
 

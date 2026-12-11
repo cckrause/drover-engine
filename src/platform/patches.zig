@@ -36,7 +36,7 @@ pub fn mount(store: *ResourceStore, level: Level) !void {
     var count: usize = 0;
 
     for (archives) |entry| {
-        if (@intFromEnum(entry.level) > @intFromEnum(level)) continue;
+        if (@backingInt(entry.level) > @backingInt(level)) continue;
 
         store.mount(slots[count], entry.path) catch |err| {
             std.log.err(

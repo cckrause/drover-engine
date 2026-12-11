@@ -136,13 +136,13 @@ test "movie audio retains channel shifts, signed low words and literal endian or
         output[0..8],
     );
 
-    try std.testing.expectEqualSlices(u8, &([_]u8{0} ** (block_bytes - 8)), output[8..]);
+    try std.testing.expectEqualSlices(u8, &@as([block_bytes - 8]u8, @splat(0)), output[8..]);
 
     @memset(packet[5..11], 0);
     @memset(packet[minimum_packet_bytes..], 0x80);
 
     try decodePacket(&packet, &output);
-    try std.testing.expectEqualSlices(u8, &([_]u8{0} ** (block_bytes - 4)), output[4..]);
+    try std.testing.expectEqualSlices(u8, &@as([block_bytes - 4]u8, @splat(0)), output[4..]);
 }
 
 test "IACT audio packets survive split length words and multiple packets per chunk" {

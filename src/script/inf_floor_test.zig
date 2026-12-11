@@ -207,7 +207,7 @@ fn verifyVerticalFixture(
 
         runtime.elevators = try runtime.arena.?.allocator().dupe(inf.Elevator, &.{.{
             .sector = case.primary,
-            .kind = @enumFromInt(case.kind),
+            .kind = @fromBackingInt(@intCast(case.kind)),
             .speed = 0,
             .value = 0,
             .runtime_flags = .{ .moving = true, .enabled = true },
@@ -392,7 +392,7 @@ test "plane speed reads live heights and newest matching receiver" {
 
     for (fixture.value.speed_cases) |case| {
         errdefer std.debug.print("reference plane speed case {s}\n", .{case.name});
-        var sectors = [_]level_module.Sector{std.mem.zeroes(level_module.Sector)} ** 2;
+        var sectors: [2]level_module.Sector = @splat(std.mem.zeroes(level_module.Sector));
 
         sectors[0].floor.height = case.floor;
         sectors[0].ceiling.height = case.ceiling;
@@ -415,7 +415,7 @@ test "plane speed reads live heights and newest matching receiver" {
         for (runtime.elevators, case.classes) |*elevator, definition| {
             elevator.* = .{
                 .sector = definition.sector,
-                .kind = @enumFromInt(definition.kind),
+                .kind = @fromBackingInt(@intCast(definition.kind)),
                 .speed = definition.speed,
                 .value = definition.value,
                 .runtime_flags = .{ .moving = definition.active },

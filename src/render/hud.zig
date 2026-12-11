@@ -138,7 +138,7 @@ pub const Hud = struct {
     digits: [3]*Node,
     weapon: ?*Node = null,
     loaded_group: ?*Node = null,
-    cartridges: [12]?*Node = [_]?*Node{null} ** 12,
+    cartridges: [12]?*Node = @splat(null),
     cartridge_unit: i32 = 1,
     selected_group: ?*Node = null,
     selected_icon: ?*Node = null,
@@ -184,7 +184,7 @@ pub const Hud = struct {
         result.browser = .{};
         result.weapon = null;
         result.loaded_group = null;
-        result.cartridges = [_]?*Node{null} ** 12;
+        result.cartridges = @as([12]?*Node, @splat(null));
         result.cartridge_unit = 1;
         result.selected_group = null;
         result.selected_icon = null;
@@ -663,7 +663,7 @@ pub const Hud = struct {
         if (self.loaded_group) |node| self.destroy(node);
 
         self.loaded_group = null;
-        self.cartridges = [_]?*Node{null} ** 12;
+        self.cartridges = @as([12]?*Node, @splat(null));
 
         const item = owned orelse return;
         const costume = try self.resource(item.definition.costume);

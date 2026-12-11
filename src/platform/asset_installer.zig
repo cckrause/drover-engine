@@ -13,12 +13,7 @@ const installer = @import("asset_installer");
 const title = @import("../game/title.zig");
 const sdl = @import("sdl.zig");
 
-const native = if (builtin.os.tag == .macos) @cImport({
-    @cDefine("SDL_MAIN_HANDLED", "1");
-    @cDefine("SDL_DISABLE_ARM_NEON_H", "1");
-    @cInclude("SDL.h");
-    @cInclude("SDL_syswm.h");
-}) else struct {};
+const native = if (builtin.os.tag == .macos) sdl.c else struct {};
 
 pub const Selection = struct { path: []u8, kind: installer.Kind };
 

@@ -83,9 +83,9 @@ pub const Weapon = struct {
         try sound.write(writer, self.reload_sound);
         try sound.write(writer, self.extra_sound);
 
-        for (self.modes) |mode| inline for (std.meta.fields(
+        for (self.modes) |mode| inline for (@typeInfo(
             Mode,
-        )) |field| try writer.float(@field(mode, field.name));
+        ).@"struct".field_names) |name| try writer.float(@field(mode, name));
 
         try writer.integer(i32, self.flash);
         try writer.float(self.kick);
@@ -146,9 +146,9 @@ pub const Weapon = struct {
         result.extra_sound = try sound.read(reader, a);
 
         for (&result.modes) |*mode| {
-            inline for (std.meta.fields(
+            inline for (@typeInfo(
                 Mode,
-            )) |field| @field(mode, field.name) = try reader.float();
+            ).@"struct".field_names) |name| @field(mode, name) = try reader.float();
         }
 
         result.flash = try reader.integer(i32);

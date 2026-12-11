@@ -265,7 +265,7 @@ test "Train missing texture entries use the reference DEFAULT PCX" {
 }
 
 test "TXTM rotation, bottom trim, and transparency flags match crop" {
-    var data = [_]u8{0} ** (128 + 16 + 769);
+    var data: [128 + 16 + 769]u8 = @splat(0);
     @memcpy(data[0..4], &[_]u8{ 10, 5, 1, 8 });
 
     std.mem.writeInt(u16, data[8..10], 3, .little);
@@ -286,7 +286,7 @@ test "TXTM rotation, bottom trim, and transparency flags match crop" {
 }
 
 test "TXTM crop preserves final-row exclusion and width comparison quirks" {
-    var data = [_]u8{0} ** (128 + 8 + 769);
+    var data: [128 + 8 + 769]u8 = @splat(0);
     @memcpy(data[0..4], &[_]u8{ 10, 5, 1, 8 });
 
     std.mem.writeInt(u16, data[8..10], 3, .little);

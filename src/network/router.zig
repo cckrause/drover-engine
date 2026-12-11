@@ -142,9 +142,7 @@ pub const Router = struct {
     game: Game = .{},
     scores: [client_slots]Score = @splat(.{}),
     team_points: [3]i16 = @splat(0),
-    player_name: [message.client_name_limit + 1]u8 = ("Player" ++ [_]u8{
-        0,
-    } ** (message.client_name_limit + 1 - 6)).*,
+    player_name: [message.client_name_limit + 1]u8 = ("Player" ++ @as([message.client_name_limit + 1 - 6]u8, @splat(0))).*,
     join_password: [0x40]u8 = @splat(0),
     reject_text: [message.reject_text_limit + 1]u8 = @splat(0),
     join_done: bool = false,

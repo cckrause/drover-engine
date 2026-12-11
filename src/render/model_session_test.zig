@@ -93,7 +93,7 @@ test "3DO real Hideout dynamite and Town knife render and collect through moveme
         session.player.floor_cache = object.position.y;
         var crouch: input.Packet = .{};
         crouch.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.crouch,
             )
         ] = .{ .value = 5120, .flags = .{ .absolute = true } };
@@ -118,7 +118,7 @@ test "3DO real Hideout dynamite and Town knife render and collect through moveme
         var packet: input.Packet = .{};
 
         packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.forward,
             )
         ] = .{ .value = 5120, .flags = .{ .absolute = true } };

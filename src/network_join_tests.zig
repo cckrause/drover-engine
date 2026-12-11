@@ -525,7 +525,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     var walking: player_input.Packet = .{};
 
     walking.entries[
-        @intFromEnum(
+        @backingInt(
             player_input.Slot.forward,
         )
     ] = .{ .value = 5120, .flags = .{ .absolute = true } };
@@ -689,13 +689,13 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     try testing.expect(drop_count > 0);
     var firing: player_input.Packet = .{};
     firing.entries[
-        @intFromEnum(
+        @backingInt(
             player_input.Slot.fire,
         )
     ] = .{ .value = 1, .flags = .{ .absolute = true, .pressed = true } };
 
     var releasing: player_input.Packet = .{};
-    releasing.entries[@intFromEnum(player_input.Slot.fire)] = .{ .flags = .{ .released = true } };
+    releasing.entries[@backingInt(player_input.Slot.fire)] = .{ .flags = .{ .released = true } };
 
     const pixels = try a.alloc(u8, 640 * 480);
     defer a.free(pixels);
@@ -751,7 +751,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
 
     var pressing: player_input.Packet = .{};
     pressing.entries[
-        @intFromEnum(
+        @backingInt(
             player_input.Slot.fire,
         )
     ] = .{ .value = 1, .flags = .{ .absolute = true, .pressed = true } };
@@ -970,7 +970,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
         host_level.player.pitch = 0;
 
         var nudging: player_input.Packet = .{};
-        nudging.entries[@intFromEnum(player_input.Slot.nudge)].flags = .{ .pressed = true };
+        nudging.entries[@backingInt(player_input.Slot.nudge)].flags = .{ .pressed = true };
         try pair.frame(&nudging, &packet);
 
         host_level.player.position = stood[0];

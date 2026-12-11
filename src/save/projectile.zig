@@ -24,7 +24,7 @@ pub const Record = struct {
     configuration: []const u8,
 
     pub fn write(self: Record, writer: *stream.Writer) !void {
-        try writer.integer(u32, @intFromEnum(self.kind));
+        try writer.integer(u32, @backingInt(self.kind));
         try writer.boolean(self.held);
         try writer.boolean(self.explode);
         try writer.integer(u32, self.deadline);

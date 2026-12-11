@@ -16,7 +16,7 @@ const fixtures = @import("../testing/fixtures.zig");
 
 fn press(packet: *input.Packet, slot: input.Slot, frame: usize, period: usize, offset: usize) void {
     const phase = (frame + period - offset) % period;
-    packet.entries[@intFromEnum(slot)] = if (phase == 0)
+    packet.entries[@backingInt(slot)] = if (phase == 0)
         .{ .value = 1, .flags = .{ .absolute = true, .pressed = true } }
     else if (phase == 1) .{ .flags = .{ .released = true } } else .{};
 }
@@ -60,25 +60,25 @@ test "memory budget: Hideout plays twelve thousand frames of walking, shooting a
         var packet: input.Packet = .{};
 
         packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.forward,
             )
         ] = .{ .value = if (frame % 700 < 500) 2560 else -2560, .flags = .{ .absolute = true } };
 
         packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.turn,
             )
         ] = .{ .value = if (frame % 300 < 40) 3000 else 0 };
 
-        packet.entries[@intFromEnum(input.Slot.speed)] = .{ .value = 100, .flags = .{ .unscaled = true } };
+        packet.entries[@backingInt(input.Slot.speed)] = .{ .value = 100, .flags = .{ .unscaled = true } };
 
         press(&packet, .fire, frame, 20, 0);
         press(&packet, .use, frame, 90, 0);
         press(&packet, .nudge, frame, 90, 45);
 
         if (frame % 1500 == 750) packet.entries[
-            @intFromEnum(
+            @backingInt(
                 input.Slot.weapon,
             )
         ] = .{ .value = @intCast(2 + (frame / 1500) % 5), .flags = .{ .absolute = true, .pressed = true } };
@@ -195,8 +195,8 @@ fn playLevel(
     while (frame < 600) : (frame += 1) {
         var packet: input.Packet = .{};
 
-        packet.entries[@intFromEnum(input.Slot.forward)] = .{ .value = 2560, .flags = .{ .absolute = true } };
-        packet.entries[@intFromEnum(input.Slot.turn)] = .{ .value = if (frame % 300 < 40) 3000 else 0 };
+        packet.entries[@backingInt(input.Slot.forward)] = .{ .value = 2560, .flags = .{ .absolute = true } };
+        packet.entries[@backingInt(input.Slot.turn)] = .{ .value = if (frame % 300 < 40) 3000 else 0 };
         press(&packet, .fire, frame, 20, 0);
         press(&packet, .use, frame, 90, 0);
         try session.advanceWithAudio(&packet, 16, audio);

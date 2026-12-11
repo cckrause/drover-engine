@@ -69,7 +69,7 @@ pub const closed_fill: u8 = 0xdd;
 /// How many labelled parts one step can count; the first is "unlabelled".
 pub const max_parts = 16;
 
-const step_count = @typeInfo(Name).@"enum".fields.len;
+const step_count = @typeInfo(Name).@"enum".field_names.len;
 const Thread = if (std.debug.runtime_safety) std.Thread.Id else void;
 
 pub const End = enum { bottom, top };
@@ -250,7 +250,7 @@ pub fn init(block: *Block, memory: []u8, options: Options) void {
     };
 
     for (&block.steps, 0..) |*step, index| {
-        step.* = .{ .block = block, .name = @enumFromInt(index) };
+        step.* = .{ .block = block, .name = @fromBackingInt(@intCast(index)) };
         step.parts[0] = .{ .step = step, .name = "unlabelled" };
         step.part_count = 1;
     }
@@ -261,7 +261,7 @@ pub fn init(block: *Block, memory: []u8, options: Options) void {
 pub fn open(block: *Block, name: Name) *Step {
     block.checkThread();
 
-    const step = &block.steps[@intFromEnum(name)];
+    const step = &block.steps[@backingInt(name)];
     const current = block.topStep(name.end());
 
     std.debug.assert(!step.is_open);
@@ -372,7 +372,7 @@ pub fn rewind(block: *Block, step: *Step, to: Mark) void {
 }
 
 pub fn get(block: *const Block, name: Name) *const Step {
-    return &block.steps[@intFromEnum(name)];
+    return &block.steps[@backingInt(name)];
 }
 
 /// Bytes both ends hold now.

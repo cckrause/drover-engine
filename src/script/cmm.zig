@@ -244,7 +244,7 @@ test "CMM registrations and contact dispatch reference" {
 
     for (parsed.value.registrations) |entry| {
         try std.testing.expectEqual(@as(u32, 0x80), entry.symbol_type);
-        try std.testing.expectEqual(entry.address, @intFromEnum(try resolve(entry.name)));
+        try std.testing.expectEqual(entry.address, @backingInt(try resolve(entry.name)));
     }
 
     for (parsed.value.contacts) |entry| {

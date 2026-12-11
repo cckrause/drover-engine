@@ -129,7 +129,7 @@ pub const Packet = extern struct {
     entries: [30]Entry = @splat(.{}),
 
     pub fn get(self: *const Packet, slot: Slot) Entry {
-        return self.entries[@intFromEnum(slot)];
+        return self.entries[@backingInt(slot)];
     }
 };
 
@@ -173,7 +173,7 @@ pub const State = struct {
 
         self.set(&packet, .speed, true, 100, 0x800);
 
-        packet.entries[@intFromEnum(Slot.speed)].flags.unscaled = true;
+        packet.entries[@backingInt(Slot.speed)].flags.unscaled = true;
         self.current = @splat(false);
 
         var duration: [128]u32 = @splat(0);
@@ -249,7 +249,7 @@ pub const State = struct {
             value = @intCast(@divTrunc(@as(i32, value) * scale, 0x800));
         }
 
-        const i = @intFromEnum(slot);
+        const i = @backingInt(slot);
         self.current[i] = true;
         const entry = &packet.entries[i];
 
@@ -328,11 +328,11 @@ pub const State = struct {
             24 => self.set(packet, .reload, true, 1, full),
             25...34 => self.set(packet, .weapon, true, id - 25, full),
             35, 36 => {
-                self.current[@intFromEnum(Slot.modifiers)] = true;
-                packet.entries[@intFromEnum(Slot.modifiers)].value |= if (id == 35) 1 else 2;
+                self.current[@backingInt(Slot.modifiers)] = true;
+                packet.entries[@backingInt(Slot.modifiers)].value |= if (id == 35) 1 else 2;
             },
-            37...40 => self.set(packet, @enumFromInt(@as(u5, @intCast(id - 18))), true, 1, full),
-            41...44 => self.set(packet, @enumFromInt(@as(u5, @intCast(id - 17))), true, 1, full),
+            37...40 => self.set(packet, @fromBackingInt(@intCast(@as(u5, @intCast(id - 18)))), true, 1, full),
+            41...44 => self.set(packet, @fromBackingInt(@intCast(@as(u5, @intCast(id - 17)))), true, 1, full),
             45 => self.set(packet, .chat, true, 0, full),
             46 => self.set(packet, .lobby, true, 1, full),
             47...56 => self.set(packet, .chat, true, id - 46, full),
@@ -349,7 +349,7 @@ pub const State = struct {
             .{ .mask = .{ .middle = true }, .slot = .forward, .repeat = true, .value = 0x1400 },
             .{ .mask = .{ .right = true }, .slot = .reload, .repeat = false, .value = 1 },
         }) |binding| {
-            const entry = &packet.entries[@intFromEnum(binding.slot)];
+            const entry = &packet.entries[@backingInt(binding.slot)];
             const was = bits.any(self.mouse_previous, binding.mask);
 
             if (bits.any(buttons, binding.mask)) {
@@ -364,7 +364,7 @@ pub const State = struct {
 
         self.mouse_previous = buttons;
 
-        const turn = &packet.entries[@intFromEnum(Slot.turn)];
+        const turn = &packet.entries[@backingInt(Slot.turn)];
         const yaw = input.dx *% 16 *% 10;
 
         if (yaw != 0) {
@@ -375,14 +375,14 @@ pub const State = struct {
 
         if (!self.mouse_started) turn.flags.pressed = true;
 
-        const pitch = &packet.entries[@intFromEnum(Slot.mouse_pitch)];
+        const pitch = &packet.entries[@backingInt(Slot.mouse_pitch)];
         const delta = @divTrunc((-%input.dy) *% 16, 6);
 
         pitch.flags.unscaled = true;
         pitch.flags.absolute = false;
         pitch.value = @intCast(std.math.clamp(delta, -0x8000, 0x7fff));
 
-        if (!self.mouse_started) packet.entries[@intFromEnum(Slot.look_yaw)].flags.pressed = true;
+        if (!self.mouse_started) packet.entries[@backingInt(Slot.look_yaw)].flags.pressed = true;
 
         self.mouse_started = true;
     }

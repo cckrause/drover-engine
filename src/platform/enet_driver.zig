@@ -21,9 +21,7 @@ const Address = message.Address;
 const testing = std.testing;
 const c_memory = @import("c_memory.zig");
 
-pub const c = @cImport({
-    @cInclude("enet.h");
-});
+pub const c = @import("enet_c");
 
 const protocol: u32 = 0x4f4c_0001;
 

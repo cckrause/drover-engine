@@ -60,54 +60,56 @@ test "enemy templates and weapon descriptors match the reference" {
         );
 
         defer item.deinit();
-        const actual = try Config.load(a, &.{ object, weapon }, &item, @as(Difficulty, @enumFromInt(difficulty)));
+        const actual = try Config.load(a, &.{ object, weapon }, &item, @as(Difficulty, @fromBackingInt(@intCast(difficulty))));
         const expected = row.object.get("template").?.object;
 
-        inline for (std.meta.fields(Config)) |field| {
+        const config_info = @typeInfo(Config).@"struct";
+
+        inline for (config_info.field_names, config_info.field_types) |field_name, field_type| {
             if (comptime !std.mem.eql(
                 u8,
-                field.name,
+                field_name,
                 "radius",
             ) and !std.mem.eql(
                 u8,
-                field.name,
+                field_name,
                 "height",
-            ) and !std.mem.eql(u8, field.name, "weapon_mode")) {
+            ) and !std.mem.eql(u8, field_name, "weapon_mode")) {
                 errdefer std.debug.print(
                     "reference template {s}/{x} field {s}\n",
-                    .{ name, difficulty, field.name },
+                    .{ name, difficulty, field_name },
                 );
 
-                const value = expected.get(field.name).?;
-                const got = @field(actual, field.name);
+                const value = expected.get(field_name).?;
+                const got = @field(actual, field_name);
 
-                if (comptime field.type == f32) {
+                if (comptime field_type == f32) {
                     try std.testing.expectEqual(
                         @as(u32, @intCast(value.integer)),
                         @as(u32, @bitCast(got)),
                     );
-                } else if (comptime field.type == u32) {
+                } else if (comptime field_type == u32) {
                     try std.testing.expectEqual(@as(u32, @intCast(value.integer)), got);
-                } else if (comptime field.type == i32) {
+                } else if (comptime field_type == i32) {
                     try std.testing.expectEqual(
                         @as(u32, @intCast(value.integer)),
                         @as(u32, @bitCast(got)),
                     );
-                } else if (comptime field.type == i16) {
+                } else if (comptime field_type == i16) {
                     try std.testing.expectEqual(
                         @as(u16, @intCast(value.integer)),
                         @as(u16, @bitCast(got)),
                     );
-                } else if (comptime field.type == bool) {
+                } else if (comptime field_type == bool) {
                     try std.testing.expectEqual(value.bool, got);
-                } else if (comptime field.type == Config.Weapon) {
+                } else if (comptime field_type == Config.Weapon) {
                     try std.testing.expectEqual(
                         @as(u32, @intCast(value.integer)),
-                        @intFromEnum(got),
+                        @backingInt(got),
                     );
-                } else if (comptime field.type == []const u8) {
+                } else if (comptime field_type == []const u8) {
                     try std.testing.expect(std.ascii.eqlIgnoreCase(value.string, got));
-                } else if (comptime field.type == []const []const u8) {
+                } else if (comptime field_type == []const []const u8) {
                     try std.testing.expectEqual(value.array.items.len, got.len);
                     for (value.array.items, got) |entry, sound| try std.testing.expect(
                         std.ascii.eqlIgnoreCase(entry.string, sound),
@@ -118,10 +120,10 @@ test "enemy templates and weapon descriptors match the reference" {
 
         const mode = expected.get("weapon_mode").?.array.items;
 
-        inline for (std.meta.fields(@TypeOf(actual.weapon_mode)), 0..) |field, index| {
+        inline for (@typeInfo(@TypeOf(actual.weapon_mode)).@"struct".field_names, 0..) |field_name, index| {
             try std.testing.expectEqual(
                 @as(u32, @intCast(mode[index].integer)),
-                @as(u32, @bitCast(@field(actual.weapon_mode, field.name))),
+                @as(u32, @bitCast(@field(actual.weapon_mode, field_name))),
             );
         }
     }

@@ -61,7 +61,7 @@ pub fn build(b: *std.Build) void {
 
     run.step.dependOn(b.getInstallStep());
 
-    if (b.args) |args| run.addArgs(args);
+    run.addPassthruArgs();
 
     b.step("run", "Run the game").dependOn(&run.step);
 
@@ -202,8 +202,18 @@ fn addMemoryChecks(
     ).dependOn(&b.addRunArtifact(report).step);
 }
 
+/// Links SDL2 and gives `module` its translated headers as `sdl_c`.
 fn addSdl(b: *std.Build, module: *std.Build.Module, prefix: []const u8) void {
-    module.addIncludePath(.{ .cwd_relative = b.fmt("{s}/include/SDL2", .{prefix}) });
+    const include: std.Build.LazyPath = .{ .cwd_relative = b.fmt("{s}/include/SDL2", .{prefix}) };
+    const headers = b.addTranslateC(.{
+        .root_source_file = b.path("src/platform/sdl.h"),
+        .target = module.resolved_target.?,
+        .optimize = module.optimize.?,
+    });
+
+    headers.addIncludePath(include);
+    module.addImport("sdl_c", headers.createModule());
+    module.addIncludePath(include);
     module.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
     module.addRPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
     module.linkSystemLibrary("SDL2", .{ .use_pkg_config = .no });
@@ -212,6 +222,13 @@ fn addSdl(b: *std.Build, module: *std.Build.Module, prefix: []const u8) void {
 /// ENet is compiled into the program rather than linked as a library, so the
 /// network driver has no runtime dependency to install.
 fn addEnet(b: *std.Build, module: *std.Build.Module) void {
+    const headers = b.addTranslateC(.{
+        .root_source_file = b.path("vendor/enet/enet.h"),
+        .target = module.resolved_target.?,
+        .optimize = module.optimize.?,
+    });
+
+    module.addImport("enet_c", headers.createModule());
     module.addIncludePath(b.path("vendor/enet"));
     module.addCSourceFile(.{ .file = b.path("vendor/enet/enet.c") });
 
@@ -255,5 +272,8 @@ fn macosBundle(b: *std.Build, exe: *std.Build.Step.Compile) *std.Build.Step.Run 
 
     b.getInstallStep().dependOn(&b.addInstallFile(plist, contents ++ "/Info.plist").step);
 
-    return b.addSystemCommand(&.{b.getInstallPath(.{ .custom = contents ++ "/MacOS" }, "drover")});
+    return b.addRunFile(.{ .relative = .{
+        .base = .install_prefix,
+        .sub_path = contents ++ "/MacOS/drover",
+    } });
 }

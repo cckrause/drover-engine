@@ -106,7 +106,7 @@ test "portable lamp commits input oil HUD lighting and restart state" {
 
     var selection: input.Packet = .{};
     selection.entries[
-        @intFromEnum(
+        @backingInt(
             input.Slot.weapon,
         )
     ] = .{ .value = 3, .flags = .{ .absolute = true, .pressed = true } };
@@ -132,12 +132,12 @@ test "portable lamp commits input oil HUD lighting and restart state" {
     try session.advance(&pressed, 16);
 
     selection.entries[
-        @intFromEnum(
+        @backingInt(
             input.Slot.weapon,
         )
     ] = .{ .value = 3, .flags = .{ .absolute = true, .pressed = true } };
 
-    selection.entries[@intFromEnum(input.Slot.lamp)] = pressed.get(.lamp);
+    selection.entries[@backingInt(input.Slot.lamp)] = pressed.get(.lamp);
 
     try session.advance(&selection, 16);
 

@@ -68,7 +68,7 @@ const Capture = struct {
         try self.creates.append(
             self.a,
             .{
-                @intFromEnum(descriptor.kind),
+                @backingInt(descriptor.kind),
                 0,
                 @bitCast(descriptor.damage),
                 @bitCast(descriptor.mass),
@@ -293,7 +293,7 @@ test "projectile charged weapon callbacks and release match 400 reference frames
             var packet: input.Packet = .{};
 
             for (frame.messages) |message| packet.entries[
-                @intFromEnum(
+                @backingInt(
                     if (message == 0x69 or message == 0x6a) input.Slot.fire else input.Slot.fire_big,
                 )
             ].flags = if (message & 1 != 0) .{ .pressed = true } else .{ .released = true };

@@ -16,11 +16,7 @@ const display_palette = @import("../render/display_palette.zig");
 
 const window_caption = title.current.name ++ "";
 
-pub const c = @cImport({
-    @cDefine("SDL_MAIN_HANDLED", "1");
-    @cDefine("SDL_DISABLE_ARM_NEON_H", "1");
-    @cInclude("SDL.h");
-});
+pub const c = @import("sdl_c");
 
 pub const Window = struct {
     handle: *c.SDL_Window,

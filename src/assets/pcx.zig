@@ -112,7 +112,7 @@ fn read16(data: []const u8, offset: usize) u16 {
 }
 
 test "row limits discard run excess and ignore bytesPerLine" {
-    var data = [_]u8{0} ** (128 + 4 + 769);
+    var data: [128 + 4 + 769]u8 = @splat(0);
     @memcpy(data[0..4], &[_]u8{ 10, 5, 1, 8 });
 
     std.mem.writeInt(u16, data[8..10], 2, .little);
@@ -134,7 +134,7 @@ test "row limits discard run excess and ignore bytesPerLine" {
 }
 
 test "images larger than the shipped ones or too short to fill are refused first" {
-    var data = [_]u8{0} ** (128 + 4 + 769);
+    var data: [128 + 4 + 769]u8 = @splat(0);
     @memcpy(data[0..4], &[_]u8{ 10, 5, 1, 8 });
     data[65] = 1;
 
@@ -152,7 +152,7 @@ test "images larger than the shipped ones or too short to fill are refused first
 }
 
 test "malformed runs cannot consume palette bytes and unsupported planes fail" {
-    var data = [_]u8{0} ** (128 + 1 + 769);
+    var data: [128 + 1 + 769]u8 = @splat(0);
     @memcpy(data[0..4], &[_]u8{ 10, 5, 1, 8 });
 
     data[65] = 1;

@@ -35,7 +35,7 @@ pub const Number = packed struct(u32) {
     must_arrive: bool = false,
 
     pub fn of(code: MessageCode) Number {
-        return .{ .code = @intCast(@intFromEnum(code)) };
+        return .{ .code = @intCast(@backingInt(code)) };
     }
 };
 
@@ -158,7 +158,7 @@ pub const ModeRules = packed struct(u32) {
 pub const GameRecord = extern struct {
     checksum: u32 = 0,
     flags: StartFlags = .{},
-    game_type: GameType = @enumFromInt(0),
+    game_type: GameType = @fromBackingInt(@intCast(0)),
     mode: u32 = 0,
     parameter: u32 = 0,
     filename: [24]u8 = @splat(0),
@@ -348,7 +348,7 @@ pub fn readHaveServerCreate(bytes: []const u8) !HaveServerCreate {
 
 pub fn damage(own_client: u32, value: Damage) [damage_size]u8 {
     var bytes: [damage_size]u8 = @splat(0);
-    @memcpy(bytes[0..header_size], &objectRequest(@intFromEnum(MessageCode.damage), own_client));
+    @memcpy(bytes[0..header_size], &objectRequest(@backingInt(MessageCode.damage), own_client));
     std.mem.writeInt(u16, bytes[0x10..0x12], @truncate(value.kind), .little);
 
     for ([_]usize{
@@ -453,12 +453,12 @@ pub fn readCorpse(bytes: []const u8) !Corpse {
 
 pub fn impulse(own_client: u32, velocity: [3]f32) [words_size]u8 {
     var bytes = words(
-        @intFromEnum(MessageCode.push),
+        @backingInt(MessageCode.push),
         own_client,
         .{ @bitCast(velocity[0]), @bitCast(velocity[1]), @bitCast(velocity[2]) },
     );
 
-    @memcpy(bytes[0..header_size], &objectRequest(@intFromEnum(MessageCode.push), own_client));
+    @memcpy(bytes[0..header_size], &objectRequest(@backingInt(MessageCode.push), own_client));
 
     return bytes;
 }
@@ -614,7 +614,7 @@ pub fn gameInfo(
 
     set(buffer, 0x10, @bitCast(record.flags));
     set(buffer, 0x14, record.parameter);
-    std.mem.writeInt(u16, buffer[0x18..0x1a], @truncate(@intFromEnum(record.game_type)), .little);
+    std.mem.writeInt(u16, buffer[0x18..0x1a], @truncate(@backingInt(record.game_type)), .little);
     std.mem.writeInt(u16, buffer[0x1a..0x1c], @truncate(record.mode), .little);
 
     @memcpy(buffer[0x1c..][0 .. text + 1], record.filename[0 .. text + 1]);
@@ -635,7 +635,7 @@ pub fn readGameInfo(bytes: []const u8, record: *GameRecord) !void {
 
     record.flags = @bitCast(get(bytes, 0x10));
     record.parameter = get(bytes, 0x14);
-    record.game_type = @enumFromInt(std.mem.readInt(u16, bytes[0x18..0x1a], .little));
+    record.game_type = @fromBackingInt(@intCast(std.mem.readInt(u16, bytes[0x18..0x1a], .little)));
     record.mode = std.mem.readInt(u16, bytes[0x1a..0x1c], .little);
 
     @memcpy(record.filename[0 .. text + 1], bytes[0x1c..][0 .. text + 1]);
@@ -914,7 +914,7 @@ test "corpse and frag delta wire layouts" {
                 .choreography = 0,
                 .sector = 0,
                 .position = @splat(0),
-                .costume = &([_]u8{'A'} ** 0x100),
+                .costume = &@as([0x100]u8, @splat('A')),
             },
         ),
     );
