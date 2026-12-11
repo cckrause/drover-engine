@@ -105,6 +105,8 @@ test {
     _ = @import("script/inf.zig");
     _ = @import("script/inf_geometry.zig");
     _ = @import("script/inf_floor_test.zig");
+    _ = @import("script/inf_slope_test.zig");
+    _ = @import("ui/monitor.zig");
     _ = @import("script/inf_session_test.zig");
     _ = @import("script/runtime.zig");
     _ = @import("script/object_test.zig");

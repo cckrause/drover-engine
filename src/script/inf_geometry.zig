@@ -80,6 +80,8 @@ pub const Mark = union(enum) {
     light: usize,
     floor: usize,
     ceiling: usize,
+    /// A sector's floor or ceiling slope turned.
+    slopes: usize,
     sector_flags: usize,
     wall_flags: WallRef,
     corners: WallRef,

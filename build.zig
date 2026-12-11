@@ -45,6 +45,7 @@ pub fn build(b: *std.Build) void {
     });
 
     addMemoryChecks(b, target, optimize, options, asset_installer);
+    addRenderBench(b, target, options, asset_installer);
     addWeb(b, optimize, options, memory_profile, brew_prefix);
 
     engine.addImport("asset_installer", asset_installer);
@@ -175,6 +176,38 @@ pub fn build(b: *std.Build) void {
     join_tests.root_module.addOptions("build_options", options);
     join_tests.root_module.addImport("asset_installer", asset_installer);
     network_step.dependOn(&b.addRunArtifact(join_tests).step);
+}
+
+/// `zig build bench`: times the software renderer on the spots in
+/// bench/spots.json and checks each frame against its golden snapshot.
+/// Always a release build, whatever -Doptimize says: debug timings mean nothing.
+fn addRenderBench(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    options: *std.Build.Step.Options,
+    asset_installer: *std.Build.Module,
+) void {
+    const engine_parts = b.createModule(.{
+        .root_source_file = b.path("src/bench_parts.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
+
+    engine_parts.addOptions("build_options", options);
+    engine_parts.addImport("asset_installer", asset_installer);
+
+    const bench = b.addExecutable(.{ .name = "render-bench", .root_module = b.createModule(.{
+        .root_source_file = b.path("bench/render_bench.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+        .imports = &.{.{ .name = "drover_parts", .module = engine_parts }},
+    }) });
+
+    const run = b.addRunArtifact(bench);
+
+    run.setCwd(b.path("."));
+    run.addPassthruArgs();
+    b.step("bench", "Time the software renderer and check its frames against golden snapshots").dependOn(&run.step);
 }
 
 fn addMemoryChecks(

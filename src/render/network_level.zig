@@ -343,6 +343,10 @@ pub fn markChange(a: Architecture, value: inf_geometry.Mark) !void {
 
             if (sending) try a.put(a.sectorWord(kind, sector));
         },
+        .slopes => |sector| {
+            a.scene.sectors[sector].runtime_flags.slopes_changed = true;
+            if (sending) if (a.slopes(sector)) |change| try a.put(change);
+        },
         .wall_flags => |at| {
             a.scene.sectors[at.sector].walls[at.index].runtime_flags.flags_changed = true;
             if (sending) try a.put(a.wallFlags(at.sector, at.index));

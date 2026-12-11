@@ -344,7 +344,11 @@ pub const Frame = struct {
 
         self.total_filtered += count;
 
-        var portals = walls.WindowList{ .total_count = &self.total_windows };
+        // Built field by field: a struct literal clears all 60 entries, and
+        // that ran once per drawn room.
+        var portals: walls.WindowList = undefined;
+        portals.count = 0;
+        portals.total_count = &self.total_windows;
         const first_edge = self.edges.count;
 
         self.edges.view_top = window.top;

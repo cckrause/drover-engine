@@ -107,6 +107,13 @@ pub const Slope = struct {
         return make(level, sector_index, plane, angles, normalizeV111);
     }
 
+    /// Tilts the slope to `angle` around its hinge. The height range is left
+    /// as it was at load, as the original does.
+    pub fn tilt(self: *Slope, angle: i16, angles: *const camera.Angles) !void {
+        self.angle = angle;
+        try self.derive(angles, normalize);
+    }
+
     fn make(
         level: *const level_asset.Level,
         sector_index: usize,
@@ -119,14 +126,52 @@ pub const Slope = struct {
         const hinge = hinge_sector.walls[definition.wall];
         const first = hinge_sector.vertices[hinge.v1];
         const last = hinge_sector.vertices[hinge.v2];
-        const origin = Vec3{ .x = last.x, .y = plane.height, .z = last.z };
-        const delta = Vec3{ .x = first.x - last.x, .y = 0, .z = first.z - last.z };
+        var result = Slope{
+            .angle = definition.angle,
+            .hinge_first = .{ .x = first.x, .y = plane.height, .z = first.z },
+            .coeff_x = 0,
+            .coeff_z = 0,
+            .constant = 0,
+            .min_y = 0,
+            .max_y = 0,
+            .origin = .{ .x = last.x, .y = plane.height, .z = last.z },
+            .u_axis = .{ .x = 0, .y = 0, .z = 0 },
+            .v_axis = .{ .x = 0, .y = 0, .z = 0 },
+            .u_offset = 0,
+            .v_offset = 0,
+        };
+
+        try result.derive(angles, unit);
+
+        const vertices = level.sectors[sector_index].vertices;
+
+        result.min_y = result.height(vertices[0]);
+        result.max_y = result.min_y;
+
+        for (vertices[1..]) |vertex| {
+            const y = result.height(vertex);
+            if (y < result.min_y) result.min_y = y;
+            if (result.max_y < y) result.max_y = y;
+        }
+
+        return result;
+    }
+
+    /// The plane and texture axes from the hinge and the angle.
+    fn derive(self: *Slope, angles: *const camera.Angles, comptime unit: fn (Vec3) Vec3) !void {
+        const origin = self.origin;
+        const delta = Vec3{
+            .x = self.hinge_first.x - origin.x,
+            .y = self.hinge_first.y - origin.y,
+            .z = self.hinge_first.z - origin.z,
+        };
+
         const squared = f32store(@as(f64, delta.z) * delta.z + @as(f64, delta.x) * delta.x);
         const distance = f32store(@sqrt(@as(f64, squared)));
         if (distance == 0) return error.DegenerateSlopeHinge;
 
         const projected_x = f32store(-@as(f64, delta.z) + origin.x);
-        const projected_y = f32store(@as(f64, angles.tan(definition.angle)) * distance + origin.y);
+        const projected_y = f32store(@as(f64, angles.tan(self.angle)) * distance + origin.y);
         const perpendicular = Vec3{
             .x = projected_x - origin.x,
             .y = projected_y - origin.y,
@@ -148,35 +193,13 @@ pub const Slope = struct {
             perpendicular.x,
         ) * delta.y - @as(f64, perpendicular.y) * delta.x) * inverse;
 
-        const u_axis = unit(delta);
-        const v_axis = unit(perpendicular);
-        var result = Slope{
-            .angle = definition.angle,
-            .hinge_first = .{ .x = first.x, .y = plane.height, .z = first.z },
-            .coeff_x = f32store(coeff_x),
-            .coeff_z = f32store(coeff_z),
-            .constant = f32store(coeff_z * origin.z + @as(f64, origin.x) * coeff_x + origin.y),
-            .min_y = 0,
-            .max_y = 0,
-            .origin = origin,
-            .u_axis = u_axis,
-            .v_axis = v_axis,
-            .u_offset = dotOrigin(origin, u_axis),
-            .v_offset = dotOrigin(origin, v_axis),
-        };
-
-        const vertices = level.sectors[sector_index].vertices;
-
-        result.min_y = result.height(vertices[0]);
-        result.max_y = result.min_y;
-
-        for (vertices[1..]) |vertex| {
-            const y = result.height(vertex);
-            if (y < result.min_y) result.min_y = y;
-            if (result.max_y < y) result.max_y = y;
-        }
-
-        return result;
+        self.coeff_x = f32store(coeff_x);
+        self.coeff_z = f32store(coeff_z);
+        self.constant = f32store(coeff_z * origin.z + @as(f64, origin.x) * coeff_x + origin.y);
+        self.u_axis = unit(delta);
+        self.v_axis = unit(perpendicular);
+        self.u_offset = dotOrigin(origin, self.u_axis);
+        self.v_offset = dotOrigin(origin, self.v_axis);
     }
 };
 
