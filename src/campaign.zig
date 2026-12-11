@@ -27,6 +27,7 @@ pub const Difficulty = @import("difficulty.zig").Difficulty;
 const LevelRules = @import("player/inventory.zig").LevelRules;
 const fixtures = @import("testing/fixtures.zig");
 const Archive = @import("platform/ResourceStore.zig").Archive;
+const GameFiles = @import("platform/GameFiles.zig");
 
 pub const StartRequest = extern struct {
     reserved: u32 = 0,
@@ -566,7 +567,6 @@ pub const Startup = struct {
     pub fn beginHost(
         self: *Startup,
         allocator: std.mem.Allocator,
-        io: std.Io,
         data_path: []const u8,
         archive: Archive,
     ) !void {
@@ -603,7 +603,7 @@ pub const Startup = struct {
 
         self.recipe_data = try readNetworkRecipe(
             allocator,
-            io,
+            &archive.store.files,
             data_path,
             response.game_info.name(),
         );
@@ -716,7 +716,6 @@ pub const Startup = struct {
     pub fn joinPass(
         self: *Startup,
         allocator: std.mem.Allocator,
-        io: std.Io,
         data_path: []const u8,
         archive: Archive,
         keys: *KeyQueue,
@@ -728,7 +727,7 @@ pub const Startup = struct {
         try host.sound(host.context);
         if (try self.scenarioStep(keys) == .story) return .story;
 
-        try self.drainDatabase(allocator, io, data_path, archive);
+        try self.drainDatabase(allocator, data_path, archive);
         try host.pump(host.context);
 
         return .pass;
@@ -750,7 +749,6 @@ pub const Startup = struct {
     pub fn drainDatabase(
         self: *Startup,
         allocator: std.mem.Allocator,
-        io: std.Io,
         data_path: []const u8,
         archive: Archive,
     ) !void {
@@ -765,7 +763,6 @@ pub const Startup = struct {
         while (try self.database.next(&self.router, false, now)) |request| switch (request) {
             .game_info => |record| try self.loadJoinedGameInfo(
                 allocator,
-                io,
                 data_path,
                 archive,
                 &record,
@@ -1180,14 +1177,13 @@ pub const Startup = struct {
     fn loadJoinedGameInfo(
         self: *Startup,
         allocator: std.mem.Allocator,
-        io: std.Io,
         data_path: []const u8,
         archive: Archive,
         record: *const network_message.GameRecord,
     ) !void {
         if (self.recipe_loaded) return error.SecondGameInfoNotPorted;
 
-        self.recipe_data = try readNetworkRecipe(allocator, io, data_path, record.name());
+        self.recipe_data = try readNetworkRecipe(allocator, &archive.store.files, data_path, record.name());
         errdefer {
             allocator.free(self.recipe_data.?);
             self.recipe_data = null;
@@ -1198,7 +1194,7 @@ pub const Startup = struct {
 
     fn readNetworkRecipe(
         allocator: std.mem.Allocator,
-        io: std.Io,
+        files: *const GameFiles,
         data_path: []const u8,
         filename: []const u8,
     ) ![]u8 {
@@ -1209,10 +1205,11 @@ pub const Startup = struct {
             return error.InvalidMultiplayerRecipeName;
 
         const directory = std.fs.path.dirname(data_path) orelse ".";
-        var dir = try std.Io.Dir.cwd().openDir(io, directory, .{});
-        defer dir.close(io);
+        var path: [std.fs.max_path_bytes]u8 = undefined;
+        const recipe = std.fmt.bufPrint(&path, "{s}/{s}", .{ directory, filename }) catch
+            return error.NameTooLong;
 
-        return dir.readFileAlloc(io, filename, allocator, .limited(64 * 1024));
+        return files.readAlloc(allocator, recipe, 64 * 1024);
     }
 
     fn serverDrain(self: *Startup, allocator: std.mem.Allocator) !void {
@@ -1456,9 +1453,10 @@ test "v1.1.1 host request uses the reference mode table and RCM name" {
 
 test "Dry Gulch multiplayer recipe is loaded beside the game archive" {
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
+    const files = GameFiles.init(std.testing.io);
     const bytes = try Startup.readNetworkRecipe(
         std.testing.allocator,
-        std.testing.io,
+        &files,
         path,
         "DRYGULCH.RCM",
     );
@@ -1472,7 +1470,7 @@ test "Dry Gulch multiplayer recipe is loaded beside the game archive" {
     try std.testing.expectEqualStrings("drygulch", recipe.story[0].name);
     try std.testing.expectError(
         error.InvalidMultiplayerRecipeName,
-        Startup.readNetworkRecipe(std.testing.allocator, std.testing.io, path, "../OTHER.RCM"),
+        Startup.readNetworkRecipe(std.testing.allocator, &files, path, "../OTHER.RCM"),
     );
 }
 
@@ -1518,7 +1516,7 @@ test "host game record opens the Dry Gulch multiplayer story" {
     defer startup.deinit(std.testing.allocator);
 
     startup.router.session_open = true;
-    try startup.beginHost(std.testing.allocator, std.testing.io, path, archive);
+    try startup.beginHost(std.testing.allocator, path, archive);
 
     try std.testing.expectEqual(GameType.hosting, startup.engine.game_type);
     try std.testing.expectEqual(@as(u32, 6), startup.mode);

@@ -1,0 +1,68 @@
+name: Publish web build
+
+# Builds the browser version and publishes it on GitHub Pages, only when
+# something lands on main.
+# One-time setup: Settings > Pages > Source: "GitHub Actions".
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+env:
+  ZIG_VERSION: 0.17.1
+  EMSCRIPTEN_VERSION: 7.0.1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      # Sets EMSDK, which the build reads to find emcc.
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: ${{ env.EMSCRIPTEN_VERSION }}
+          actions-cache-folder: emsdk-cache
+
+      # The build needs emscripten's SDL2 headers, which only exist once its
+      # SDL2 port has been built.
+      - name: Build emscripten's SDL2
+        run: embuilder build sdl2
+
+      - name: Build the web version
+        run: zig build web -Doptimize=small
+
+      - name: Check the output
+        run: |
+          for f in index.html js/page.js drover.js drover.wasm; do
+            test -s "zig-out/web/$f" || { echo "missing zig-out/web/$f"; exit 1; }
+          done
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: zig-out/web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

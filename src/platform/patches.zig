@@ -56,7 +56,7 @@ test "patch levels include the ones before them" {
     try std.testing.expectEqual(Level.@"1.1", try Level.parse("1.1"));
     try std.testing.expectError(error.InvalidPatch, Level.parse("1.2"));
 
-    const store = try ResourceStore.create(std.testing.allocator, std.testing.io, .{
+    const store = try ResourceStore.create(std.testing.allocator, @import("GameFiles.zig").init(std.testing.io), .{
         .cap_bytes = 1024 * 1024,
         .records = 16,
         .run_memory = std.testing.failing_allocator,

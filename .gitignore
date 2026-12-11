@@ -9,6 +9,8 @@ zig-out/
 /patches
 
 *.ppm
+*.pyc
+
 REGISTRY.INI
 /bin
 /draft-issues

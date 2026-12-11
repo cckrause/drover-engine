@@ -7,6 +7,7 @@
 //! a warning and leave the setting as it is, so an unfinished page never
 //! stops the game.
 
+const builtin = @import("builtin");
 const std = @import("std");
 
 const lab = @import("assets/lab.zig");
@@ -27,10 +28,13 @@ const memory_pages = @import("memory/pages.zig");
 const MemoryBudget = @import("platform/MemoryBudget.zig");
 const ResourceStore = @import("platform/ResourceStore.zig");
 const asset_installer = @import("platform/asset_installer.zig");
+const GameFiles = @import("platform/GameFiles.zig");
 const audio_platform = @import("platform/audio.zig");
 const c_memory = @import("platform/c_memory.zig");
 const drivers = @import("platform/drivers.zig");
 const enet_driver = @import("platform/enet_driver.zig");
+/// Browsers allow no plain UDP, so the browser build has no network driver.
+const network_play = builtin.os.tag != .emscripten;
 const memory_hooks = @import("platform/memory_hooks.zig");
 const mission = @import("platform/mission.zig");
 const mission_menu = @import("platform/mission_menu.zig");
@@ -69,7 +73,7 @@ pub fn main(init: std.process.Init) !void {
     // The small heap, for SDL, ENet and `std.Io` only. Everything the game
     // holds lives in the block.
     const capacity = memory_limits.small_heap_bytes;
-    const backing = std.heap.page_allocator;
+    const backing = memory_pages.system;
     const memory = blk: {
         const owner = try backing.create(MemoryBudget);
         errdefer backing.destroy(owner);
@@ -273,11 +277,13 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     if (movie_path) |path| {
         const pixels = try screen_memory.alloc(u8, menu.width * menu.height);
         var palette: [256]u32 = @splat(0);
+        // A movie named on the command line is a file in a folder.
+        const movie_files = GameFiles.init(init.io);
 
         if (headless) {
             palette = try movie_platform.renderFrames(
                 scratch,
-                init.io,
+                &movie_files,
                 path,
                 frame_limit orelse 1,
                 pixels,
@@ -286,16 +292,19 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
             const window = try platform.Window.init(pixels, menu.width, menu.height);
             defer window.deinit();
             var frames: usize = 0;
+            const sound = try audio_platform.Device.open(run_step.allocatorFor("audio device"));
+            defer sound.deinit();
 
             _ = try movie_platform.play(
                 scratch,
-                init.io,
+                &movie_files,
                 path,
                 window,
                 pixels,
                 &palette,
                 &frames,
                 frame_limit,
+                sound,
             );
         }
 
@@ -309,6 +318,11 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     const behind_menu = try screen_memory.alloc(u8, pixels.len);
 
     @memset(pixels, 0);
+
+    // The game's files: from a folder, or from the disc images the installer
+    // recorded, which stay open for the run.
+    var game_files = GameFiles.init(init.io);
+    defer game_files.close();
 
     // Lives in run memory.
     var owned_data_path: ?[]u8 = null;
@@ -332,15 +346,35 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
         if (owned_data_path == null) {
             startup_window = try platform.Window.init(pixels, menu.width, menu.height);
 
-            const work = scratch.borrow();
-            defer work.end();
-            const selected = (try asset_installer.run(
-                init,
-                work.memory(),
-                &startup_window.?,
-            )) orelse return;
+            // The installer works in scratch; its answer moves to the run step
+            // only after scratch is given back, as the run step lies below it.
+            var chosen: [std.fs.max_path_bytes]u8 = undefined;
+            const chosen_len = chosen: {
+                const work = scratch.borrow();
+                defer work.end();
+                const selected = (try asset_installer.run(
+                    init,
+                    work.memory(),
+                    &startup_window.?,
+                )) orelse return;
 
-            owned_data_path = try run_step.allocatorFor("data path").dupe(u8, selected.path);
+                switch (selected) {
+                    .demo => |path| {
+                        if (path.len > chosen.len) return error.NameTooLong;
+
+                        game_files.one_archive = true;
+
+                        @memcpy(chosen[0..path.len], path);
+                        break :chosen path.len;
+                    },
+                    .retail => |discs| {
+                        try game_files.openImages(&discs.list);
+                        break :chosen (try GameFiles.imageDataPath(&chosen)).len;
+                    },
+                }
+            };
+
+            owned_data_path = try run_step.allocatorFor("data path").dupe(u8, chosen[0..chosen_len]);
         }
 
         data_path = owned_data_path.?;
@@ -350,7 +384,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
     // Archive directories; entries go to the steps they belong to.
     const archive_memory = run_step.allocatorFor("archives");
-    const resources = try ResourceStore.create(archive_memory, init.io, .{
+    const resources = try ResourceStore.create(archive_memory, game_files, .{
         .cap_bytes = @intCast(memory_limits.current.resource_bytes),
         .records = memory_limits.current.resource_handles,
         .run_memory = run_step.allocatorFor("archive entries"),
@@ -489,7 +523,8 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     var player_input = platform.PlayerInput{};
     defer player_input.deinit();
     // ENet's memory comes from the small heap.
-    var network_opener: enet_driver.Opener = .{ .allocator = init.gpa };
+    var network_opener: if (network_play) enet_driver.Opener else void =
+        if (network_play) .{ .allocator = init.gpa } else {};
     var join_selection: network_menu_platform.JoinSelection = undefined;
     defer if (shell.startup) |*startup| startup.router.close();
     var persistent_state = Session.PersistentState{ .base_palette = palette };
@@ -569,7 +604,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 try startup.finishLevel();
                 const story_result = try playCampaignMovies(
                     scratch,
-                    init.io,
+                    &game_files,
                     data_path,
                     &mounts,
                     startup,
@@ -620,7 +655,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 try next.bindAudio(audio);
                 try audio.engine.updateListener(next.audioListener());
                 try audio.beginLevel(
-                    init.io,
                     next.arena.allocator(),
                     &next.level,
                     next.geometry_archive,
@@ -694,7 +728,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 shell.startup.?.bindLevel();
                 try audio.engine.updateListener(next.audioListener());
                 try audio.beginLevel(
-                    init.io,
                     next.arena.allocator(),
                     &next.level,
                     next.geometry_archive,
@@ -775,7 +808,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                     shell.startup.?.bindLevel();
                     try audio.engine.updateListener(next.audioListener());
                     try audio.beginLevel(
-                        init.io,
                         next.arena.allocator(),
                         &next.level,
                         next.geometry_archive,
@@ -939,7 +971,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 loaded.automap_input = sample.map_input;
                 var movie_host = trigger_movie.Host{
                     .scratch = scratch,
-                    .io = init.io,
+                    .files = &game_files,
                     .initial_data_path = data_path,
                     .disc = mounts.active,
                     .window = window,
@@ -985,7 +1017,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 _ = try audio.play(effect.sound, loaded.audioWorld(), c.SDL_GetTicks());
             }
 
-            try audio.advanceMusic(init.io, c.SDL_GetTicks());
+            try audio.advanceMusic(c.SDL_GetTicks());
             try audio.advanceAmbient(
                 c.SDL_GetTicks(),
                 loaded.level.sectors[loaded.player.sector].layer,
@@ -1170,7 +1202,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                     .quit, .frame_limit => break :main_loop,
                     .choice => |selected| switch (selected) {
                         .cancel => {},
-                        .host => switch (host: {
+                        .host => if (!network_play) warnNoNetworkPlay() else switch (host: {
                             const network_step = block.open(.menu);
                             defer block.close(network_step);
 
@@ -1204,7 +1236,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                 if (try hostSession(startup, &network_opener)) {
                                     try startup.beginHost(
                                         shell.gameMemory(),
-                                        init.io,
                                         data_path,
                                         archive,
                                     );
@@ -1231,7 +1262,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                     try session.?.bindAudio(audio);
                                     try audio.engine.updateListener(session.?.audioListener());
                                     try audio.beginLevel(
-                                        init.io,
                                         session.?.arena.allocator(),
                                         &session.?.level,
                                         session.?.geometry_archive,
@@ -1279,7 +1309,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                 shell.closeGame();
                             },
                         },
-                        .join => switch (join: {
+                        .join => if (!network_play) warnNoNetworkPlay() else switch (join: {
                             const network_step = block.open(.menu);
                             defer block.close(network_step);
 
@@ -1322,7 +1352,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                     shell.gameMemory(),
                                     block,
                                     scratch,
-                                    init.io,
                                     archive,
                                     data_path,
                                     &mounts,
@@ -1350,7 +1379,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                         try session.?.bindAudio(audio);
                                         try audio.engine.updateListener(session.?.audioListener());
                                         try audio.beginLevel(
-                                            init.io,
                                             session.?.arena.allocator(),
                                             &session.?.level,
                                             session.?.geometry_archive,
@@ -1415,7 +1443,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
 
                 const story_result = try playCampaignMovies(
                     scratch,
-                    init.io,
+                    &game_files,
                     data_path,
                     &mounts,
                     startup,
@@ -1453,7 +1481,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 try session.?.bindAudio(audio);
                 try audio.engine.updateListener(session.?.audioListener());
                 try audio.beginLevel(
-                    init.io,
                     session.?.arena.allocator(),
                     &session.?.level,
                     session.?.geometry_archive,
@@ -1518,7 +1545,7 @@ fn runOptions(
     const memory = options_step.allocatorFor("options");
     const names = drivers.names(
         memory,
-        init.io,
+        &archive.store.files,
         std.fs.path.dirname(data_path) orelse ".",
         "LEC INPUT DRIVER",
     ) catch |err| blk: {
@@ -1547,7 +1574,7 @@ fn runOptions(
 
 fn playCampaignMovies(
     scratch: *Scratch,
-    io: std.Io,
+    files: *const GameFiles,
     initial_data_path: []const u8,
     mounts: *mission.Mounts,
     startup: *campaign.Startup,
@@ -1584,13 +1611,14 @@ fn playCampaignMovies(
 
         const result = try movie_platform.play(
             scratch,
-            io,
+            files,
             path,
             window,
             pixels,
             palette,
             frames,
             limit,
+            device,
         );
 
         if (result == .quit or result == .frame_limit) return result;
@@ -1599,6 +1627,10 @@ fn playCampaignMovies(
     }
 
     return .completed;
+}
+
+fn warnNoNetworkPlay() void {
+    std.log.warn("network play is not in the browser version; staying in the menu", .{});
 }
 
 fn hostSession(startup: *campaign.Startup, opener: *enet_driver.Opener) !bool {
@@ -1748,9 +1780,9 @@ fn restoreGame(
     try audio.engine.updateListener(next.audioListener());
 
     const host_time = c.SDL_GetTicks();
-    try audio.beginLevel(io, next.arena.allocator(), &next.level, next.geometry_archive, host_time);
+    try audio.beginLevel(next.arena.allocator(), &next.level, next.geometry_archive, host_time);
 
-    if (next.saved_music) |music| try audio.restoreMusic(io, music.name, music.cue, host_time);
+    if (next.saved_music) |music| try audio.restoreMusic(music.name, music.cue, host_time);
 
     try audio.beginEmptyAmbient();
     try device.sync(audio);

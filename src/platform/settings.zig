@@ -6,11 +6,12 @@
 
 const std = @import("std");
 const Store = @import("../settings.zig").Store;
+const game_folder = @import("game_folder.zig");
 
 pub const file_name = "REGISTRY.INI";
 
 pub fn path(a: std.mem.Allocator, io: std.Io) ![]u8 {
-    const directory = try std.process.executableDirPathAlloc(io, a);
+    const directory = try game_folder.pathAlloc(io, a);
     defer a.free(directory);
 
     return std.fs.path.join(a, &.{ directory, file_name });
@@ -73,6 +74,7 @@ pub fn save(a: std.mem.Allocator, io: std.Io, store: *Store) !void {
 
     try format(store, &text.writer);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = text.written() });
+    game_folder.written();
 
     store.dirty = false;
 }

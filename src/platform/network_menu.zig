@@ -20,6 +20,7 @@ const Device = @import("audio.zig").Device;
 const c = sdl.c;
 const campaign = @import("../campaign.zig");
 const Archive = @import("ResourceStore.zig").Archive;
+const GameFiles = @import("GameFiles.zig");
 
 pub const Result = union(enum) { choice: network_menu.Choice, quit, frame_limit };
 
@@ -193,7 +194,7 @@ pub fn runHost(
     frames: *usize,
     frame_limit: ?usize,
 ) !HostResult {
-    const found = try locations(a, io, data_path);
+    const found = try locations(a, &archive.store.files, data_path);
     defer freeLocations(a, found);
     if (found.len == 0) return error.NoMultiplayerLocations;
 
@@ -480,10 +481,10 @@ pub fn runJoin(
     return if (selected) |value| .{ .selected = value } else .cancel;
 }
 
-fn locations(a: std.mem.Allocator, io: std.Io, data_path: []const u8) ![]network_menu.Location {
+fn locations(a: std.mem.Allocator, files: *const GameFiles, data_path: []const u8) ![]network_menu.Location {
     const directory = std.fs.path.dirname(data_path) orelse ".";
-    var dir = try std.Io.Dir.cwd().openDir(io, directory, .{ .iterate = true });
-    defer dir.close(io);
+    var folder = try files.openFolder(directory);
+    defer folder.close();
     var found: std.ArrayList(network_menu.Location) = .empty;
     errdefer {
         for (found.items) |location| {
@@ -494,14 +495,17 @@ fn locations(a: std.mem.Allocator, io: std.Io, data_path: []const u8) ![]network
         found.deinit(a);
     }
 
-    var it = dir.iterate();
+    var name: [GameFiles.Folder.max_name_len]u8 = undefined;
 
-    while (try it.next(io)) |file| {
-        if (file.kind != .file or !std.ascii.endsWithIgnoreCase(file.name, ".RCM")) continue;
+    while (try folder.next(&name)) |file| {
+        if (!file.is_file or !std.ascii.endsWithIgnoreCase(file.name, ".RCM")) continue;
 
         if (found.items.len == 100) break;
 
-        const bytes = try dir.readFileAlloc(io, file.name, a, .limited(64 * 1024));
+        var path: [std.fs.max_path_bytes]u8 = undefined;
+        const recipe_path = std.fmt.bufPrint(&path, "{s}/{s}", .{ directory, file.name }) catch
+            return error.NameTooLong;
+        const bytes = try files.readAlloc(a, recipe_path, 64 * 1024);
         defer a.free(bytes);
         const recipe = try rcp.Recipe.parse(a, bytes);
         defer recipe.deinit(a);

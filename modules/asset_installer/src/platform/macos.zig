@@ -2,6 +2,7 @@
 //! the system Objective-C ABI; no Objective-C source or game dependencies.
 const std = @import("std");
 const Store = @import("../store.zig").Store;
+const max_import_files = @import("../store.zig").max_import_files;
 const Kind = @import("../store.zig").Kind;
 const Id = ?*anyopaque;
 
@@ -51,6 +52,8 @@ pub const Host = struct {
     window: *anyopaque,
     context: *anyopaque,
     pump: *const fn (*anyopaque) bool,
+    /// Shown when the screen opens, such as why the game cannot start.
+    notice: []const u8 = "",
 };
 
 const Action = enum { none, choose, demo };
@@ -104,7 +107,7 @@ fn dropped(_: Id, _: *anyopaque, info: Id) callconv(.c) bool {
     ) else urls;
 
     const count = m0(usize, names, "count");
-    if (count == 0 or count + s.files.items.len > 16) return false;
+    if (count == 0 or count + s.files.items.len > max_import_files) return false;
 
     for (0..count) |i| {
         const name = m1(Id, names, "objectAtIndex:", i);
@@ -145,7 +148,7 @@ const Work = struct {
             return;
         }
 
-        for (self.files) |path| self.result = try self.store.importFile(path);
+        self.result = try self.store.importFiles(self.files);
     }
 };
 
@@ -207,7 +210,7 @@ const Screen = struct {
 
         const urls = m0(Id, panel, "URLs");
         const count = m0(usize, urls, "count");
-        if (count > 16) return error.TooManyFiles;
+        if (count > max_import_files) return error.TooManyFiles;
 
         for (0..count) |i| {
             const url = m1(Id, urls, "objectAtIndex:", i);
@@ -379,7 +382,7 @@ pub fn run(a: std.mem.Allocator, store: *Store, host: Host) !?Kind {
 
         if (!initial and !m0(bool, web, "isLoading")) {
             initial = true;
-            try screen.state("");
+            try screen.state(host.notice);
         }
 
         if (screen.worker) |*future| {
@@ -405,8 +408,8 @@ pub fn run(a: std.mem.Allocator, store: *Store, host: Host) !?Kind {
                 if (screen.work.result == .demo) screen.demo = true;
 
                 try screen.state(switch (screen.work.result) {
-                    .need_disc_1 => "Disc 2 installed. Add disc 1 to finish.",
-                    .need_disc_2 => "Disc 1 installed. Add disc 2 to finish.",
+                    .need_disc_1 => "Disc 2 added. Add disc 1 to finish.",
+                    .need_disc_2 => "Disc 1 added. Add disc 2 to finish.",
                     .demo => "Demo installed. Choose Play Demo when you’re ready.",
                     .complete => unreachable,
                 });

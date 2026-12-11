@@ -3,6 +3,7 @@
 
 const std = @import("std");
 
+const GameFiles = @import("../platform/GameFiles.zig");
 const san = @import("san.zig");
 const presentation = @import("smush_present.zig");
 const Workspace = @import("workspace.zig").Workspace;
@@ -10,26 +11,28 @@ const Scratch = @import("../memory/Scratch.zig");
 
 /// The movie file, read a chunk at a time as the movie asks for it.
 pub const MovieFile = struct {
-    file: std.Io.File,
-    io: std.Io,
+    file: GameFiles.File,
+    /// The raw sectors of a read from a disc image pass through here.
+    sectors: [8 * GameFiles.min_read_buffer]u8 = undefined,
 
-    pub fn open(io: std.Io, path: []const u8) !MovieFile {
-        return .{ .file = try std.Io.Dir.cwd().openFile(io, path, .{}), .io = io };
+    pub fn open(files: *const GameFiles, path: []const u8) !MovieFile {
+        return .{ .file = try files.open(path) };
     }
 
-    pub fn close(self: MovieFile) void {
-        self.file.close(self.io);
+    pub fn close(self: *const MovieFile) void {
+        self.file.close();
     }
 
+    /// Reads through `self`, which must stay where it is while the movie plays.
     pub fn input(self: *MovieFile) !san.Input {
         return .{
-            .reader = .{ .context = self, .len = try self.file.length(self.io), .read = read },
+            .reader = .{ .context = self, .len = try self.file.length(), .read = read },
         };
     }
 
     fn read(context: *anyopaque, offset: u64, buffer: []u8) anyerror!void {
         const self: *MovieFile = @ptrCast(@alignCast(context));
-        if (try self.file.readPositionalAll(self.io, buffer, offset) != buffer.len) return error.TruncatedSan;
+        if (try self.file.read(offset, buffer, &self.sectors) != buffer.len) return error.TruncatedSan;
     }
 };
 
@@ -52,7 +55,7 @@ pub fn copy(frame: san.Frame, pixels: []u8) !void {
 /// with its storage borrowed from the scratch step.
 pub fn renderFrames(
     scratch: *Scratch,
-    io: std.Io,
+    files: *const GameFiles,
     path: []const u8,
     count: usize,
     pixels: []u8,
@@ -60,7 +63,7 @@ pub fn renderFrames(
     const work = scratch.borrow();
     defer work.end();
     const workspace = try Workspace.create(work.memory());
-    var file = try MovieFile.open(io, path);
+    var file = try MovieFile.open(files, path);
     defer file.close();
     var movie = try san.Movie.init(workspace, try file.input());
 
