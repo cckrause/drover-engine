@@ -16,3 +16,4 @@ REGISTRY.INI
 /draft-issues
 /wasm
 __pycache__/
+NOTES.md

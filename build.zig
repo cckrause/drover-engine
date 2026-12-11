@@ -46,7 +46,7 @@ pub fn build(b: *std.Build) void {
 
     addMemoryChecks(b, target, optimize, options, asset_installer);
     addRenderBench(b, target, options, asset_installer);
-    addWeb(b, optimize, options, memory_profile);
+    addWeb(b, optimize, options, memory_profile, brew_prefix);
 
     engine.addImport("asset_installer", asset_installer);
 
@@ -254,22 +254,35 @@ fn addWeb(
     optimize: std.builtin.OptimizeMode,
     options: *std.Build.Step.Options,
     memory_profile: memory_profiles.Profile,
+    brew_prefix: []const u8,
 ) void {
-    const web_step = b.step("web", "Build the browser version (needs emscripten; see -Demscripten)");
-    const emscripten = b.option(
-        []const u8,
-        "emscripten",
-        "emscripten folder holding emcc and cache/sysroot (default: $EMSDK/upstream/emscripten)",
-    ) orelse if (b.graph.environ_map.get("EMSDK")) |emsdk|
-        b.pathJoin(&.{ emsdk, "upstream", "emscripten" })
-    else {
-        web_step.dependOn(&b.addFail("web needs emscripten: set EMSDK or pass -Demscripten=<folder with emcc>").step);
+    const web_step = b.step(
+        "web",
+        "Build the browser version (needs emscripten; see -Demscripten)",
+    );
+
+    const serve_step = b.step(
+        "run-wasm-dev",
+        "Build the browser version and serve it on http://127.0.0.1:8000",
+    );
+
+    serve_step.dependOn(web_step);
+
+    const emscripten = findEmscripten(b, brew_prefix) orelse {
+        web_step.dependOn(&b.addFail(
+            "web needs emscripten: install it with Homebrew, set EMSDK or pass -Demscripten=<folder with emcc>",
+        ).step);
+
         return;
     };
+
     const limits = memory_profiles.get(memory_profile);
 
     if (limits.setting != .fixed) {
-        web_step.dependOn(&b.addFail("web needs a fixed memory profile; the browser page does not grow").step);
+        web_step.dependOn(
+            &b.addFail("web needs a fixed memory profile; the browser page does not grow").step,
+        );
+
         return;
     }
 
@@ -327,13 +340,47 @@ fn addWeb(
 
     const script = link.addOutputFileArg("drover.js");
 
+    // The finished page in one folder, so it can be installed and served.
+    const site = b.addWriteFiles();
+
+    _ = site.addCopyDirectory(script.dirname(), "", .{});
+    _ = site.addCopyFile(b.path("web/index.html"), "index.html");
+    _ = site.addCopyFile(b.path("web/js/page.js"), "js/page.js");
+
     web_step.dependOn(&b.addInstallDirectory(.{
-        .source_dir = script.dirname(),
+        .source_dir = site.getDirectory(),
         .install_dir = .prefix,
         .install_subdir = "web",
     }).step);
-    web_step.dependOn(&b.addInstallFile(b.path("web/index.html"), "web/index.html").step);
-    web_step.dependOn(&b.addInstallFile(b.path("web/js/page.js"), "web/js/page.js").step);
+
+    addWebServer(b, serve_step, site.getDirectory());
+}
+
+/// The emscripten folder: -Demscripten, else the one under $EMSDK, else
+/// Homebrew's when it is installed.
+fn findEmscripten(b: *std.Build, brew_prefix: []const u8) ?[]const u8 {
+    if (b.option(
+        []const u8,
+        "emscripten",
+        "emscripten folder holding emcc and cache/sysroot (default: $EMSDK/upstream/emscripten, then Homebrew's)",
+    )) |folder| return folder;
+
+    if (b.graph.environ_map.get("EMSDK")) |emsdk| return b.pathJoin(&.{ emsdk, "upstream", "emscripten" });
+    const brew = b.pathJoin(&.{ brew_prefix, "opt", "emscripten", "libexec" });
+
+    std.Io.Dir.cwd().access(b.graph.io, b.pathJoin(&.{ brew, "emcc" }), .{}) catch return null;
+    return brew;
+}
+
+/// Serves the page on this machine only, until stopped with Ctrl+C.
+fn addWebServer(b: *std.Build, serve_step: *std.Build.Step, site: std.Build.LazyPath) void {
+    const serve = b.addSystemCommand(&.{
+        "python3", "-m",        "http.server", "8000",
+        "--bind",  "127.0.0.1", "--directory",
+    });
+
+    serve.addDirectoryArg(site);
+    serve_step.dependOn(&serve.step);
 }
 
 /// The browser's stack for the game's main loop, the same as a macOS main
