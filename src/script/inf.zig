@@ -873,16 +873,14 @@ pub const Runtime = struct {
     /// Copies the classes and what they hold into `a`, each list at its
     /// exact length. The base vertices and the message and effect lists stay
     /// where they are: a runtime to keep gets them from
-    /// `prepareGeometryKept`. Returns the memory the runtime used until now,
-    /// which no longer holds anything it reads, for the caller to free or,
-    /// in scratch, to leave for the next rewind.
-    pub fn keep(self: *Runtime, a: std.mem.Allocator) !std.heap.ArenaAllocator {
-        const used = self.arena.?;
+    /// `prepareGeometryKept`. The memory the runtime used until now holds
+    /// nothing it reads any more. It is the caller's scratch, so it is not
+    /// freed here: it goes when the caller gives the scratch back.
+    pub fn keep(self: *Runtime, a: std.mem.Allocator) !void {
+        std.debug.assert(self.arena != null);
 
         try self.keepClasses(a);
         self.arena = null;
-
-        return used;
     }
 
     /// Copies the classes and what they hold into `a`, each list at its

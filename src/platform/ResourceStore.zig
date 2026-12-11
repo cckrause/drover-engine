@@ -271,6 +271,14 @@ fn items(self: *ResourceStore) !*item_module.Store {
     return &self.run_items.?;
 }
 
+/// Tells apart item records of the archive in `slot`: a remounted slot holds
+/// another file, so its mount count is part of it.
+fn holderOf(self: *const ResourceStore, slot: Slot) item_module.Store.Holder {
+    const generation = self.mounts[@intFromEnum(slot)].generation;
+
+    return (@as(item_module.Store.Holder, generation) << 8) | @intFromEnum(slot);
+}
+
 pub fn levelOpen(self: *const ResourceStore) bool {
     return self.level_memory != null;
 }
@@ -534,18 +542,20 @@ pub const Archive = struct {
 
     /// The parsed item file `name`, or null when this archive and its
     /// patches lack it. Each file is parsed once per level; the record lasts
-    /// until the level ends. Within one install a name always means the
-    /// same file, so a record parsed for another archive is the same one.
+    /// until the level ends. Records are kept by the archive that holds the
+    /// file as well as its name, so two archives with a file of the same name
+    /// each get their own, whichever is asked for first.
     pub fn item(self: Archive, name: []const u8, resource_type: u32) !?*const item_module.Item {
-        if (!try self.contains(name, resource_type)) return null;
+        const found = try self.store.search(self.slot, name, resource_type) orelse return null;
+        const holder = self.store.holderOf(found.slot);
 
         const records = try self.store.items();
-        if (records.get(name)) |record| return record;
+        if (records.get(holder, name)) |record| return record;
 
         const raw = try self.borrow(name, resource_type);
         defer raw.release();
 
-        return records.add(name, raw.bytes) catch |err| {
+        return records.add(holder, name, raw.bytes) catch |err| {
             std.log.err("cannot parse item file {s}: {s}", .{ name, @errorName(err) });
             return err;
         };
@@ -871,4 +881,46 @@ test "remounting a slot keeps old bytes and finds the new file's entries" {
 
         break :blk system.keep("a.txt", 0, .run);
     });
+}
+
+test "item files of the same name in two archives each get their own record" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var t: TestStore = .{};
+    try t.init(&tmp, 256);
+    defer t.deinit();
+
+    try writeTestArchive(
+        tmp.dir,
+        "first.lab",
+        .{ .entries = &.{.{ .name = "x.itm", .bytes = "ITEM 1.0\nNAME FIRST\n" }} },
+    );
+    try writeTestArchive(
+        tmp.dir,
+        "second.lab",
+        .{ .entries = &.{.{ .name = "X.ITM", .bytes = "ITEM 1.0\nNAME SECOND\n" }} },
+    );
+
+    const store = t.store;
+    var path: [std.fs.max_path_bytes]u8 = undefined;
+    try store.mount(.objects, try tmpPath(&tmp, &path, "first.lab"));
+    try store.mount(.weapons, try tmpPath(&tmp, &path, "second.lab"));
+
+    const objects = store.archive(.objects);
+    const weapons = store.archive(.weapons);
+    const second = (try weapons.item("x.itm", 0)).?;
+    const first = (try objects.item("X.ITM", 0)).?;
+
+    try std.testing.expectEqualStrings("SECOND", second.name);
+    try std.testing.expectEqualStrings("FIRST", first.name);
+    try std.testing.expectEqual(first, (try objects.item("x.itm", 0)).?);
+    try std.testing.expectEqual(second, (try weapons.item("x.itm", 0)).?);
+    try std.testing.expectEqual(
+        @as(?*const item_module.Item, null),
+        try store.archive(.system_1).item("x.itm", 0),
+    );
+
+    // A remounted slot holds another file, so its old record is not reused.
+    try store.mount(.objects, try tmpPath(&tmp, &path, "second.lab"));
+    try std.testing.expectEqualStrings("SECOND", (try objects.item("x.itm", 0)).?.name);
 }

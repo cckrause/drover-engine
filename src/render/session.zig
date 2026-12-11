@@ -3250,7 +3250,7 @@ pub const Session = struct {
 
         if (!restoring and !loads_objects) {
             self.inf = try inf_module.Runtime.fromGeometry(now, geometry_classes);
-            _ = try self.inf.keep(script_memory);
+            try self.inf.keep(script_memory);
             self.inf.router = self.router;
             self.inf.marks = self.networkMarks();
 
@@ -3271,7 +3271,7 @@ pub const Session = struct {
             );
         } else if (restoring) {
             self.inf = try inf_module.Runtime.fromGeometry(now, geometry_classes);
-            _ = try self.inf.keep(script_memory);
+            try self.inf.keep(script_memory);
             self.inf.router = self.router;
             self.inf.marks = self.networkMarks();
 
@@ -3324,7 +3324,7 @@ pub const Session = struct {
                     ) & 0x7fffffff == 0) 1 else self.frame_seconds,
                 },
             );
-            _ = try self.inf.keep(script_memory);
+            try self.inf.keep(script_memory);
 
             self.inf.router = self.router;
             self.inf.marks = self.networkMarks();

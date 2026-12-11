@@ -104,8 +104,16 @@ pub const Item = struct {
 pub const Store = struct {
     allocator: std.mem.Allocator,
     strings: Strings,
-    /// Each file's record, by the place of its upper-case name in `strings`.
-    records: []?*Item,
+    /// The records of each file name, by the place of its upper-case name in
+    /// `strings`. Files of the same name from different archives get one
+    /// record each, told apart by their holder.
+    records: []?*Record,
+
+    /// Which file a record was parsed from: the caller's number for the
+    /// archive that holds it.
+    pub const Holder = u64;
+
+    const Record = struct { holder: Holder, item: Item, next: ?*Record };
 
     /// Every shipped item file at once holds 1,741 different names and
     /// texts in 18 KiB, file names included.
@@ -116,32 +124,49 @@ pub const Store = struct {
         var strings = try Strings.init(allocator, max_strings, max_text);
         errdefer strings.deinit(allocator);
 
-        const records = try allocator.alloc(?*Item, max_strings);
+        const records = try allocator.alloc(?*Record, max_strings);
         @memset(records, null);
 
         return .{ .allocator = allocator, .strings = strings, .records = records };
     }
 
-    /// The record of file `name`, if it was added.
-    pub fn get(self: *const Store, name: []const u8) ?*const Item {
+    /// The record of file `name` from `holder`, if it was added.
+    pub fn get(self: *const Store, holder: Holder, name: []const u8) ?*const Item {
         var buffer: [max_line]u8 = undefined;
         const key = upperInto(&buffer, name) catch return null;
         const index = self.strings.find(key) orelse return null;
 
-        return self.records[index];
+        return self.recordOf(holder, index);
     }
 
-    /// Parses file `name` from `bytes`, which may be gone afterwards, unless
-    /// it was added before. Keeps its record until the level closes.
-    pub fn add(self: *Store, name: []const u8, bytes: []const u8) !*const Item {
+    /// Parses file `name` of `holder` from `bytes`, which may be gone
+    /// afterwards, unless it was added before. Keeps its record until the
+    /// level closes.
+    pub fn add(self: *Store, holder: Holder, name: []const u8, bytes: []const u8) !*const Item {
         const index = try self.strings.keep(name, .upper);
-        if (self.records[index]) |existing| return existing;
+        if (self.recordOf(holder, index)) |existing| return existing;
 
-        const record = try self.allocator.create(Item);
-        record.* = try parseInto(self.allocator, &self.strings, bytes);
+        const record = try self.allocator.create(Record);
+        errdefer self.allocator.destroy(record);
+
+        record.* = .{
+            .holder = holder,
+            .item = try parseInto(self.allocator, &self.strings, bytes),
+            .next = self.records[index],
+        };
         self.records[index] = record;
 
-        return record;
+        return &record.item;
+    }
+
+    fn recordOf(self: *const Store, holder: Holder, index: u16) ?*const Item {
+        var next = self.records[index];
+
+        while (next) |record| : (next = record.next) {
+            if (record.holder == holder) return &record.item;
+        }
+
+        return null;
     }
 };
 
