@@ -9,9 +9,9 @@
 const std = @import("std");
 
 const level_asset = @import("../assets/level.zig");
-const camera = @import("backends/software/camera.zig");
-const bits = @import("../util/bits.zig");
 const fixtures = @import("../testing/fixtures.zig");
+const bits = @import("../util/bits.zig");
+const camera = @import("backends/software/camera.zig");
 pub const Vec2 = level_asset.Vec2;
 pub const Vec3 = level_asset.Vec3;
 pub const SectorFlags = level_asset.SectorFlags;
@@ -108,10 +108,15 @@ pub const Slope = struct {
     }
 
     /// Tilts the slope to `angle` around its hinge. The height range is left
-    /// as it was at load, as the original does.
+    /// as it was at load, as the original does. On failure the slope is left
+    /// exactly as it was.
     pub fn tilt(self: *Slope, angle: i16, angles: *const camera.Angles) !void {
-        self.angle = angle;
-        try self.derive(angles, normalize);
+        var tilted = self.*;
+
+        tilted.angle = angle;
+        try tilted.derive(angles, normalize);
+
+        self.* = tilted;
     }
 
     fn make(
@@ -290,7 +295,10 @@ pub const Scene = struct {
                 .original_velocity = source.velocity,
                 .velocity_present = source.velocity.x != 0 or source.velocity.y != 0 or source.velocity.z != 0,
                 .flags = source.flags,
-                .runtime_flags = bits.with(bits.from(SectorRuntimeFlags, source.flags2), .{ .changed = true }),
+                .runtime_flags = bits.with(
+                    bits.from(SectorRuntimeFlags, source.flags2),
+                    .{ .changed = true },
+                ),
                 .floor_slope = null,
                 .ceiling_slope = null,
                 .walls = try a.alloc(WallState, source.walls.len),
@@ -656,6 +664,7 @@ fn swapFlags(level: *level_asset.Level, sector: usize, wall: ?usize, value: u32)
 
     const flags = &level.sectors[sector].flags;
     defer flags.* = bits.from(SectorFlags, value);
+
     return bits.word(flags.*);
 }
 
@@ -676,7 +685,11 @@ test "CD1 scene prepares every slope and first-sector portal wall" {
     defer scene.deinit();
 
     try std.testing.expectEqual(@as(usize, 416), scene.sectors.len);
-    try std.testing.expectEqual(WallParts{ .double_adjoin = true }, scene.sectors[410].walls[1].render_flags);
+    try std.testing.expectEqual(
+        WallParts{ .double_adjoin = true },
+        scene.sectors[410].walls[1].render_flags,
+    );
+
     try std.testing.expectEqual(@as(f32, 0), scene.sectors[410].walls[1].top_height);
 
     for (level.sectors, scene.sectors) |source, state| {
@@ -843,7 +856,10 @@ test "all shipped slope hinges match loader normalization and planes" {
                     if (plane.slope != null) {
                         discarded += 1;
                         try std.testing.expectEqual(
-                            bits.only(bits.from(SectorRuntimeFlags, expected.runtime), slope_dropped),
+                            bits.only(
+                                bits.from(SectorRuntimeFlags, expected.runtime),
+                                slope_dropped,
+                            ),
                             bits.only(state.runtime_flags, slope_dropped),
                         );
                     }
@@ -907,7 +923,12 @@ test "CD1 loader flags and runtime slope changes match the reference" {
         const saved = try a.alloc(u32, case.changes.len);
         defer a.free(saved);
 
-        for (case.changes, saved) |change, *original| original.* = swapFlags(&level, change.sector, change.wall, change.flags);
+        for (case.changes, saved) |change, *original| original.* = swapFlags(
+            &level,
+            change.sector,
+            change.wall,
+            change.flags,
+        );
 
         defer for (case.changes, saved) |change, original| {
             _ = swapFlags(&level, change.sector, change.wall, original);
@@ -986,7 +1007,9 @@ test "CD1 loader flags and runtime slope changes match the reference" {
 
     for ([_]bool{ true, false }) |floor| {
         state.flags = flags;
+
         if (floor) state.flags.sloped_floor = true else state.flags.sloped_ceiling = true;
+
         const point = level.sectors[invalid.sector].vertices[0];
 
         if (floor)
@@ -1018,4 +1041,29 @@ test "collision check number goes up by one and wraps at the 32-bit limit" {
     collision_check = std.math.maxInt(u32);
     scene.startCollisionCheck();
     try std.testing.expectEqual(@as(u32, 0), collision_check);
+}
+
+test "a failed tilt leaves the slope as it was" {
+    const angles = camera.Angles.init();
+    // Both hinge ends at one point: there is no line to tilt around.
+    const point = Vec3{ .x = 10, .y = 2, .z = -4 };
+    var slope = Slope{
+        .angle = 123,
+        .hinge_first = point,
+        .coeff_x = 0.25,
+        .coeff_z = -0.5,
+        .constant = 3,
+        .min_y = 1,
+        .max_y = 5,
+        .origin = point,
+        .u_axis = .{ .x = 1, .y = 0, .z = 0 },
+        .v_axis = .{ .x = 0, .y = 0, .z = 1 },
+        .u_offset = 7,
+        .v_offset = 9,
+    };
+
+    const before = slope;
+
+    try std.testing.expectError(error.DegenerateSlopeHinge, slope.tilt(456, &angles));
+    try std.testing.expectEqual(before, slope);
 }

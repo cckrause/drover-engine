@@ -111,7 +111,8 @@ pub const Monitor = struct {
         memory: Memory,
     ) !void {
         if (!self.enabled) return;
-        if (pixels.len < stride * height) return error.InvalidSurface;
+
+        try checkSurface(pixels.len, stride, height);
 
         const s = self.shown;
         var buffers: [6][64]u8 = undefined;
@@ -218,6 +219,19 @@ pub const Monitor = struct {
     }
 };
 
+/// Fails unless `length` bytes hold `height` rows of `stride` pixels, with
+/// both sizes above zero and small enough for the font's `i32` positions.
+fn checkSurface(length: usize, stride: usize, height: usize) error{InvalidSurface}!void {
+    const limit: usize = std.math.maxInt(i32);
+
+    if (stride == 0 or height == 0) return error.InvalidSurface;
+    if (stride > limit or height > limit) return error.InvalidSurface;
+
+    const needed = std.math.mul(usize, stride, height) catch return error.InvalidSurface;
+
+    if (length < needed) return error.InvalidSurface;
+}
+
 fn milliseconds(nanoseconds: u64) f64 {
     return @as(f64, @floatFromInt(nanoseconds)) / std.time.ns_per_ms;
 }
@@ -270,4 +284,41 @@ test "monitor puts back what its box covered" {
 
     monitor.restore(&pixels, 640);
     try std.testing.expectEqualSlices(u8, &before, &pixels);
+}
+
+test "monitor refuses a screen it cannot draw on and leaves it alone" {
+    // Never read: every case fails its size check before any text is laid out.
+    const font = Font{
+        .height = 8,
+        .baseline = 6,
+        .first_character = 0,
+        .last_character = 0,
+        .character_map = &.{},
+        .glyph_records = &.{},
+        .bitmap = &.{},
+    };
+
+    const max = std.math.maxInt(usize);
+    var pixels: [64]u8 = @splat(7);
+    const cases = [_]struct { length: usize, stride: usize, height: usize }{
+        .{ .length = 64, .stride = max, .height = 2 },
+        .{ .length = 64, .stride = 2, .height = max },
+        .{ .length = 64, .stride = 0, .height = 8 },
+        .{ .length = 64, .stride = 8, .height = 0 },
+        .{ .length = 63, .stride = 8, .height = 8 },
+        .{ .length = 64, .stride = @as(usize, std.math.maxInt(i32)) + 1, .height = 1 },
+    };
+
+    for (cases) |case| {
+        var monitor: Monitor = .{ .enabled = true };
+
+        try std.testing.expectError(
+            error.InvalidSurface,
+            monitor.draw(pixels[0..case.length], case.stride, case.height, font, std.mem.zeroes(Memory)),
+        );
+
+        try std.testing.expectEqual(@as(usize, 0), monitor.saved.width);
+    }
+
+    for (pixels) |pixel| try std.testing.expectEqual(@as(u8, 7), pixel);
 }

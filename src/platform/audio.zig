@@ -346,7 +346,7 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
     try std.testing.expect(chunks > 1);
 
     const loop = (try runtime.play(
-        .{ .basename = "DOOR3", .source = 7, .mode = .loop, .flags = 1 },
+        .{ .basename = "DOOR3", .source = 7, .mode = .loop, .flags = .{ .loop = true } },
         null,
         2,
     )).?;
@@ -408,7 +408,7 @@ test "effects reach SDL PCM and completed buffers release engine voices" {
 
     const music_cursor = device.music.consumed;
     const effect = (try runtime.play(
-        .{ .basename = "DOOR3", .source = 8, .mode = .loop, .flags = 1 },
+        .{ .basename = "DOOR3", .source = 8, .mode = .loop, .flags = .{ .loop = true } },
         null,
         4,
     )).?;

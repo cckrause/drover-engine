@@ -11,6 +11,8 @@ const std = @import("std");
 const item_asset = @import("../assets/item.zig");
 const level_asset = @import("../assets/level.zig");
 const scene_module = @import("scene.zig");
+const inf = @import("../script/inf.zig");
+const camera = @import("backends/software/camera.zig");
 const fixtures = @import("../testing/fixtures.zig");
 
 pub const PlayerEye = struct {
@@ -47,7 +49,7 @@ pub const PlayerEye = struct {
 };
 
 pub const InfStartup = struct {
-    runtime: @import("../script/inf.zig").Runtime,
+    runtime: inf.Runtime,
 
     pub fn apply(
         allocator: std.mem.Allocator,
@@ -55,8 +57,27 @@ pub const InfStartup = struct {
         bytes: []const u8,
     ) !InfStartup {
         return .{
-            .runtime = try @import("../script/inf.zig").Runtime.load(allocator, level, bytes),
+            .runtime = try inf.Runtime.load(allocator, level, bytes),
         };
+    }
+
+    /// Loads the INF against `scene`, the scene the level is then drawn
+    /// with, so what the starting stops do to it stays: a tilting lift's
+    /// first angle, for one. `apply` works on a scene of its own, which a
+    /// scene built afterwards from the level does not see.
+    pub fn applyWithScene(
+        allocator: std.mem.Allocator,
+        level: *level_asset.Level,
+        bytes: []const u8,
+        scene: *scene_module.Scene,
+        angles: *const camera.Angles,
+    ) !InfStartup {
+        var random: u32 = 0x742389ac;
+        const runtime = try inf.Runtime.loadWithScene(allocator, level, bytes, &random, scene, angles);
+
+        runtime.applyScene(level, scene);
+
+        return .{ .runtime = runtime };
     }
 
     pub fn applyScene(
@@ -105,4 +126,33 @@ test "Hideout INF initial stops modify geometry before rendering" {
         "c3b3e0cdc4fa5483b6d354243df149d2565e3afe98ecba792006daf13d3459c3",
         &std.fmt.bytesToHex(digest, .lower),
     );
+}
+
+test "a tilting floor's first stop stays in the scene the level is drawn with" {
+    const a = std.testing.allocator;
+    const archive = try fixtures.archive("inputs/OUTLAWS_CD2/OUTLAWS/OLGEO.LAB");
+    var level = try level_asset.Level.parse(a, try archive.find("SHGULCH.LVB", 0));
+    defer level.deinit();
+    const angles = camera.Angles.init();
+    var scene = try scene_module.Scene.init(a, &level, &angles);
+    defer scene.deinit();
+
+    const sloped = for (level.sectors, 0..) |sector, index| {
+        if (sector.floor.slope != null and sector.name.len != 0) break index;
+    } else return error.TestExpectedSlopedSector;
+
+    const text = try std.fmt.allocPrint(
+        a,
+        "INF 1.0\nITEMS 1\nITEM: SECTOR NAME: {s}\nSEQ\nCLASS: ELEVATOR SLOPE_FLOOR\n" ++
+            "STOP: 45 HOLD\nSTOP: 0 HOLD\nSEQEND\n",
+        .{level.sectors[sloped].name},
+    );
+
+    defer a.free(text);
+
+    var startup = try InfStartup.applyWithScene(a, &level, text, &scene, &angles);
+    defer startup.deinit();
+
+    // A quarter of a half turn: 45 degrees in the 16384-step circle.
+    try std.testing.expectEqual(@as(i16, 2048), scene.sectors[sloped].floor_slope.?.angle);
 }

@@ -107,6 +107,8 @@ test {
     _ = @import("script/inf_floor_test.zig");
     _ = @import("script/inf_slope_test.zig");
     _ = @import("ui/monitor.zig");
+    _ = @import("command_line.zig");
+    _ = @import("render/initial_state.zig");
     _ = @import("script/inf_session_test.zig");
     _ = @import("script/runtime.zig");
     _ = @import("script/object_test.zig");
@@ -129,6 +131,7 @@ test {
     _ = @import("assets/item.zig");
     _ = @import("assets/nwx.zig");
     _ = @import("render/scene.zig");
+    _ = @import("render/backends/software/raster.zig");
     _ = @import("render/backends/software/walls.zig");
     _ = @import("render/backends/software/world.zig");
     _ = @import("render/session.zig");

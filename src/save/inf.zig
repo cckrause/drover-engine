@@ -6,18 +6,19 @@
 //! lists.
 
 const std = @import("std");
+
 const bits = @import("../util/bits.zig");
 const ActorKind = @import("../actor_flags.zig").ActorKind;
 
+const atx = @import("../assets/atx.zig");
 const level_module = @import("../assets/level.zig");
 const audio_module = @import("../audio/runtime.zig");
 const scene_module = @import("../render/scene.zig");
 const texture = @import("../render/texture_animation.zig");
-const atx = @import("../assets/atx.zig");
 const inf = @import("../script/inf.zig");
+const fixtures = @import("../testing/fixtures.zig");
 const sound = @import("sound.zig");
 const stream = @import("stream.zig");
-const fixtures = @import("../testing/fixtures.zig");
 
 pub const References = struct {
     actor_ids: []const u32 = &.{},
@@ -127,10 +128,10 @@ pub fn readElevator(
     level: *const level_module.Level,
     refs: References,
 ) !inf.Elevator {
-    const raw = try r.integer(u32);
-    if (raw > 16 or (raw > 9 and raw < 14)) return error.InvalidSavedElevatorKind;
+    // Only the kinds the engine knows: 10 and 13 are gaps in the numbering.
+    const kind = std.enums.fromInt(inf.Kind, try r.integer(u32)) orelse
+        return error.InvalidSavedElevatorKind;
 
-    const kind: inf.Kind = @fromBackingInt(@intCast(raw));
     const mode = try r.integer(i32);
     const sector = try r.integer(u32);
     if (sector >= level.sectors.len) return error.InvalidSavedSector;
@@ -241,8 +242,14 @@ pub fn readTrigger(
     level: *const level_module.Level,
     refs: References,
 ) !inf.Trigger {
-    var t: inf.Trigger = .{ .target = target, .flags = bits.from(inf.TriggerFlags, try r.integer(u32)) };
-    if (@backingInt(t.flags.kind) < @backingInt(inf.TriggerKind.wall)) return error.InvalidSavedTriggerKind;
+    var t: inf.Trigger = .{
+        .target = target,
+        .flags = bits.from(inf.TriggerFlags, try r.integer(u32)),
+    };
+
+    if (@backingInt(t.flags.kind) < @backingInt(
+        inf.TriggerKind.wall,
+    )) return error.InvalidSavedTriggerKind;
 
     const clients = try count(r);
 
@@ -380,6 +387,7 @@ pub fn readClasses(
     runtime.classes = classes.items;
     runtime.restored_links = links.items;
     runtime.sound_names = sound_names.names.items;
+
     try runtime.keepClasses(memory.kept);
     animations.instances = try memory.kept.dupe(texture.Instance, instances.items);
 
@@ -776,7 +784,11 @@ test "trigger movie filename preserves save bytes" {
             .movie = "RAM.SAN",
         };
 
-        try trigger.clients.append(a, .{ .target = .{ .sector = 21 }, .mask = .{ .nudge_front = true, .nudge_back = true } });
+        try trigger.clients.append(
+            a,
+            .{ .target = .{ .sector = 21 }, .mask = .{ .nudge_front = true, .nudge_back = true } },
+        );
+
         var writer = stream.Writer{ .allocator = a };
         try writeTrigger(&writer, trigger, &.{}, .{});
         const saved = try writer.finish();
@@ -790,6 +802,66 @@ test "trigger movie filename preserves save bytes" {
 
         try std.testing.expectEqualStrings("RAM.SAN", restored.movie.?);
         try std.testing.expectEqual(@as(?[]const u8, null), restored.next_level);
+    }
+}
+
+test "tilting floor and ceiling lifts come back from a save" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sectors: [3]level_module.Sector = @splat(std.mem.zeroes(level_module.Sector));
+    var level: level_module.Level = undefined;
+
+    level.sectors = &sectors;
+
+    for ([_]inf.Kind{ .slope_floor, .slope_ceiling }) |kind| {
+        var elevator: inf.Elevator = .{ .sector = 1, .kind = kind, .speed = 1024, .value = 2048 };
+
+        try elevator.stops.append(a, .{ .value = 0, .delay = -1 });
+        try elevator.stops.append(a, .{ .value = 2048, .delay = -1 });
+        try elevator.slaves.append(a, .{ .sector = 2, .angle = 0 });
+
+        elevator.target = 1;
+
+        var writer = stream.Writer{ .allocator = a };
+
+        try writeElevator(&writer, elevator, &.{}, .{});
+
+        var reader = stream.Reader{ .bytes = try writer.finish() };
+        var sound_names: inf.SoundNames = .{};
+        const restored = try readElevator(&reader, a, &sound_names, &level, .{});
+
+        try reader.end();
+
+        try std.testing.expectEqual(kind, restored.kind);
+        try std.testing.expectEqual(@as(usize, 1), restored.sector);
+        try std.testing.expectEqual(@as(f32, 1024), restored.speed);
+        try std.testing.expectEqual(@as(f32, 2048), restored.value);
+        try std.testing.expectEqual(@as(?usize, 1), restored.target);
+        try std.testing.expectEqual(@as(usize, 2), restored.stops.items.len);
+        try std.testing.expectEqual(@as(f32, 2048), restored.stops.items[1].value);
+        try std.testing.expectEqual(@as(usize, 2), restored.slaves.items[0].sector);
+    }
+}
+
+test "a saved lift of an unknown kind is refused" {
+    var sectors: [1]level_module.Sector = @splat(std.mem.zeroes(level_module.Sector));
+    var level: level_module.Level = undefined;
+
+    level.sectors = &sectors;
+
+    for ([_]u32{ 10, 13, 17 }) |raw| {
+        var bytes: [4]u8 = undefined;
+
+        std.mem.writeInt(u32, &bytes, raw, .little);
+
+        var reader = stream.Reader{ .bytes = &bytes };
+        var sound_names: inf.SoundNames = .{};
+
+        try std.testing.expectError(
+            error.InvalidSavedElevatorKind,
+            readElevator(&reader, std.testing.allocator, &sound_names, &level, .{}),
+        );
     }
 }
 
@@ -897,7 +969,11 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
             .excluded_object = b[11],
         };
 
-        try t.clients.append(a, .{ .target = .{ .sector = 21 }, .mask = .{ .nudge_front = true, .nudge_back = true } });
+        try t.clients.append(
+            a,
+            .{ .target = .{ .sector = 21 }, .mask = .{ .nudge_front = true, .nudge_back = true } },
+        );
+
         var w = stream.Writer{ .allocator = a };
         try writeTrigger(&w, t, &.{}, .{});
         const bytes = try w.finish();
@@ -1000,6 +1076,7 @@ test "INF and ATX saves match the reference on shipped geometry and scripts" {
             .work = a,
             .kept = native.arena.?.allocator(),
         });
+
         try r.end();
 
         try std.testing.expectEqual(@as(u32, 2), native.triggers[0].object_id);

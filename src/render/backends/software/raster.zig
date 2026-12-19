@@ -325,6 +325,41 @@ test "scalar span masks its first texel by the texture size" {
     try std.testing.expectEqualSlices(u8, &.{ 193, 4161 % 251 }, &pixels);
 }
 
+test "span edge cases: no pixels, one pixel and a too-small texture" {
+    var texels: [4224]u8 = undefined;
+
+    for (&texels, 0..) |*value, i| value.* = @intCast(i % 251);
+
+    const coords = SpanCoordinates{ .u = 0x00010040, .v = 0x00030000, .du = 0, .dv = 0 };
+
+    for ([_]SpanArithmetic{ .scalar, .mmx }) |arithmetic| {
+        // Nothing to draw is not an error.
+        var empty: [0]u8 = .{};
+
+        try span64(&empty, &texels, coords, arithmetic, null);
+
+        // A one-pixel span is all first texel: only the scalar one masks it
+        // by the texture size.
+        var one = [1]u8{0xee};
+
+        try span64(&one, &texels, coords, arithmetic, null);
+        try std.testing.expectEqual(
+            @as(u8, if (arithmetic == .scalar) 4161 % 251 else 193),
+            one[0],
+        );
+
+        // One byte short of 64x64 is refused before anything is drawn.
+        var kept = [3]u8{ 1, 2, 3 };
+
+        try std.testing.expectError(
+            error.UnsupportedSpanTextureSize,
+            span64(&kept, texels[0 .. 64 * 64 - 1], coords, arithmetic, null),
+        );
+
+        try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, &kept);
+    }
+}
+
 test "column kernels match isolated reference at all three strides" {
     const allocator = std.testing.allocator;
     const bytes = std.Io.Dir.cwd().readFileAlloc(

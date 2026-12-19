@@ -5487,3 +5487,68 @@ test "Office SPAWN_LEVEL triggers keep the level name and target" {
 
     try std.testing.expectEqual(expected.len, found);
 }
+
+test "SPAWN_LEVEL refuses a missing name or an unknown sector" {
+    var sectors: [2]level_module.Sector = @splat(std.mem.zeroes(level_module.Sector));
+    var level: level_module.Level = undefined;
+
+    sectors[1].name = "PORCH1D";
+    level.sectors = &sectors;
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var sound_names: SoundNames = .{};
+    const cases = [_]struct { text: []const u8, err: anyerror }{
+        .{ .text = "SPAWN_LEVEL", .err = error.MissingInfSpawnLevel },
+        .{ .text = "SPAWN_LEVEL SHFORT NOWHERE", .err = error.UnknownInfSector },
+    };
+
+    for (cases) |case| {
+        var trigger: Trigger = .{ .target = .{ .sector = 0 }, .flags = .init(.sector) };
+        var words = std.mem.tokenizeAny(u8, case.text, " \t\r");
+
+        try std.testing.expectError(
+            case.err,
+            parseTrigger(a, &sound_names, &level, &trigger, "MESSAGE:", &words),
+        );
+
+        try std.testing.expect(trigger.spawn == null);
+    }
+
+    var trigger: Trigger = .{ .target = .{ .sector = 0 }, .flags = .init(.sector) };
+    var words = std.mem.tokenizeAny(u8, "SPAWN_LEVEL SHFORT porch1d", " \t\r");
+
+    try parseTrigger(a, &sound_names, &level, &trigger, "MESSAGE:", &words);
+    try std.testing.expectEqualStrings("SHFORT", trigger.next_level.?);
+    try std.testing.expectEqual(@as(?usize, 1), trigger.spawn.?.sector);
+}
+
+test "SPAWN_LEVEL reports running out of memory for its name" {
+    var sectors: [1]level_module.Sector = @splat(std.mem.zeroes(level_module.Sector));
+    var level: level_module.Level = undefined;
+
+    level.sectors = &sectors;
+
+    var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    var sound_names: SoundNames = .{};
+    var trigger: Trigger = .{ .target = .{ .sector = 0 }, .flags = .init(.sector) };
+    var words = std.mem.tokenizeAny(u8, "SPAWN_LEVEL SHFORT", " \t\r");
+
+    try std.testing.expectError(
+        error.OutOfMemory,
+        parseTrigger(failing.allocator(), &sound_names, &level, &trigger, "MESSAGE:", &words),
+    );
+
+    try std.testing.expectEqual(@as(?[]const u8, null), trigger.next_level);
+}
+
+test "a tilting lift needs a sloped plane" {
+    var sectors: [1]level_module.Sector = @splat(std.mem.zeroes(level_module.Sector));
+    var level: level_module.Level = undefined;
+
+    level.sectors = &sectors;
+
+    try std.testing.expectError(error.MissingInfSlope, construct(&level, 0, "SLOPE_FLOOR"));
+    try std.testing.expectError(error.MissingInfSlope, construct(&level, 0, "SLOPE_CEILING"));
+}

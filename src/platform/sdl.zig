@@ -18,20 +18,27 @@ const window_caption = title.current.name ++ "";
 
 pub const c = @import("sdl_c");
 
-/// The window shows the game's 8-bit picture through the graphics card:
-/// each frame the picture is turned into colours here and uploaded as one
-/// texture, and the card scales and shows it.
+/// The window shows the game's 8-bit picture. With a graphics card, each
+/// frame is turned into colours here and uploaded as one texture, and the
+/// card scales and shows it. Without one, the picture is copied straight
+/// into the window's own surface, as SDL's software renderer would need a
+/// second full-size copy and the small heap has room for only one.
 pub const Window = struct {
     handle: *c.SDL_Window,
-    renderer: *c.SDL_Renderer,
-    texture: *c.SDL_Texture,
+    output: Output,
     pixels: []const u8,
     width: usize,
     height: usize,
     display: ?*const display_palette.Display = null,
 
+    const Output = union(enum) {
+        texture: struct { renderer: *c.SDL_Renderer, texture: *c.SDL_Texture },
+        /// An 8-bit view of `pixels`, blitted into the window surface.
+        surface: *c.SDL_Surface,
+    };
+
     pub fn init(pixels: []u8, width: usize, height: usize) !Window {
-        if (pixels.len != width * height) return error.InvalidFramebuffer;
+        try checkFramebuffer(pixels.len, width, height);
 
         c.SDL_SetMainReady();
         if (c.SDL_Init(c.SDL_INIT_VIDEO | c.SDL_INIT_TIMER) != 0) return fail();
@@ -53,23 +60,9 @@ pub const Window = struct {
         // letter and accent popup while keys are held. The game reads raw keys.
         c.SDL_StopTextInput();
 
-        // No waiting for the screen here: frames are paced by
-        // `waitForNextFrame`.
-        const renderer = c.SDL_CreateRenderer(window, -1, 0) orelse return fail();
-        errdefer c.SDL_DestroyRenderer(renderer);
-
-        const texture = c.SDL_CreateTexture(
-            renderer,
-            c.SDL_PIXELFORMAT_ARGB8888,
-            c.SDL_TEXTUREACCESS_STREAMING,
-            @intCast(width),
-            @intCast(height),
-        ) orelse return fail();
-
         return .{
             .handle = window,
-            .renderer = renderer,
-            .texture = texture,
+            .output = try openOutput(window, pixels, width, height),
             .pixels = pixels,
             .width = width,
             .height = height,
@@ -77,28 +70,53 @@ pub const Window = struct {
     }
 
     pub fn deinit(self: Window) void {
-        c.SDL_DestroyTexture(self.texture);
-        c.SDL_DestroyRenderer(self.renderer);
+        switch (self.output) {
+            .texture => |output| {
+                c.SDL_DestroyTexture(output.texture);
+                c.SDL_DestroyRenderer(output.renderer);
+            },
+            .surface => |surface| c.SDL_FreeSurface(surface),
+        }
+
         c.SDL_DestroyWindow(self.handle);
         c.SDL_Quit();
     }
 
     pub fn present(self: Window, raw: *const [256]u32) !void {
         const converted = if (self.display) |display| display.convert(raw) else raw.*;
+
+        switch (self.output) {
+            .texture => |output| try self.presentTexture(output.renderer, output.texture, &converted),
+            .surface => |surface| try self.presentSurface(surface, &converted),
+        }
+
+        // In the browser a shown frame also lets the page run, so no loop
+        // that shows pictures holds the tab.
+        if (builtin.os.tag == .emscripten) c.SDL_Delay(0);
+    }
+
+    fn presentTexture(
+        self: Window,
+        renderer: *c.SDL_Renderer,
+        texture: *c.SDL_Texture,
+        palette: *const [256]u32,
+    ) !void {
         var colors: [256]u32 = undefined;
 
         // Palette words hold red in the low byte; the texture wants
         // 0xAARRGGBB.
-        for (&converted, &colors) |rgb, *color| color.* = 0xff000000 |
+        for (palette, &colors) |rgb, *color| color.* = 0xff000000 |
             (rgb & 0xff) << 16 | (rgb & 0xff00) | (rgb >> 16 & 0xff);
 
         var locked: ?*anyopaque = null;
         var pitch: c_int = 0;
 
-        if (c.SDL_LockTexture(self.texture, null, &locked, &pitch) != 0) return fail();
+        if (c.SDL_LockTexture(texture, null, &locked, &pitch) != 0) return fail();
 
         const rows: [*]u8 = @ptrCast(locked orelse return fail());
         const row_bytes: usize = @intCast(pitch);
+
+        std.debug.assert(row_bytes >= self.width * 4);
 
         for (0..self.height) |y| {
             const source = self.pixels[y * self.width ..][0..self.width];
@@ -107,16 +125,89 @@ pub const Window = struct {
             for (source, 0..) |index, x| target[x] = colors[index];
         }
 
-        c.SDL_UnlockTexture(self.texture);
+        c.SDL_UnlockTexture(texture);
 
-        if (c.SDL_RenderCopy(self.renderer, self.texture, null, null) != 0) return fail();
-        c.SDL_RenderPresent(self.renderer);
+        if (c.SDL_RenderCopy(renderer, texture, null, null) != 0) return fail();
+        c.SDL_RenderPresent(renderer);
+    }
 
-        // In the browser a shown frame also lets the page run, so no loop
-        // that shows pictures holds the tab.
-        if (builtin.os.tag == .emscripten) c.SDL_Delay(0);
+    fn presentSurface(self: Window, surface: *c.SDL_Surface, palette: *const [256]u32) !void {
+        var colors: [256]c.SDL_Color = undefined;
+
+        for (palette, &colors) |rgb, *color| color.* = .{
+            .r = @truncate(rgb),
+            .g = @truncate(rgb >> 8),
+            .b = @truncate(rgb >> 16),
+            .a = 255,
+        };
+
+        if (c.SDL_SetPaletteColors(surface.format.*.palette, &colors, 0, 256) != 0) return fail();
+
+        const destination = c.SDL_GetWindowSurface(self.handle) orelse return fail();
+
+        if (c.SDL_BlitSurface(surface, null, destination, null) != 0) return fail();
+        if (c.SDL_UpdateWindowSurface(self.handle) != 0) return fail();
     }
 };
+
+/// Fails unless `length` bytes are exactly a `width` by `height` picture
+/// that SDL can take: nothing empty, nothing past its `int` sizes, and no
+/// size whose bytes would not fit in memory.
+pub fn checkFramebuffer(length: usize, width: usize, height: usize) error{InvalidFramebuffer}!void {
+    const limit: usize = std.math.maxInt(c_int);
+
+    if (width == 0 or height == 0) return error.InvalidFramebuffer;
+    // A texture row takes four bytes a pixel, and SDL keeps its length in an `int`.
+    if (width > limit / 4 or height > limit) return error.InvalidFramebuffer;
+
+    const needed = std.math.mul(usize, width, height) catch return error.InvalidFramebuffer;
+
+    if (length != needed) return error.InvalidFramebuffer;
+}
+
+/// Picks how frames reach the screen. The renderer SDL picks is kept only
+/// when it uses the graphics card: its texture then lives with the card.
+fn openOutput(window: *c.SDL_Window, pixels: []u8, width: usize, height: usize) !Window.Output {
+    // No waiting for the screen here: frames are paced by
+    // `waitForNextFrame`.
+    const renderer = c.SDL_CreateRenderer(window, -1, 0) orelse return fail();
+    var info: c.SDL_RendererInfo = undefined;
+
+    if (c.SDL_GetRendererInfo(renderer, &info) != 0) {
+        c.SDL_DestroyRenderer(renderer);
+        return fail();
+    }
+
+    if (info.flags & c.SDL_RENDERER_SOFTWARE != 0) {
+        c.SDL_DestroyRenderer(renderer);
+
+        const surface = c.SDL_CreateRGBSurfaceFrom(
+            pixels.ptr,
+            @intCast(width),
+            @intCast(height),
+            8,
+            @intCast(width),
+            0,
+            0,
+            0,
+            0,
+        ) orelse return fail();
+
+        return .{ .surface = surface };
+    }
+
+    errdefer c.SDL_DestroyRenderer(renderer);
+
+    const texture = c.SDL_CreateTexture(
+        renderer,
+        c.SDL_PIXELFORMAT_ARGB8888,
+        c.SDL_TEXTUREACCESS_STREAMING,
+        @intCast(width),
+        @intCast(height),
+    ) orelse return fail();
+
+    return .{ .texture = .{ .renderer = renderer, .texture = texture } };
+}
 
 /// How long one frame lasts: 60 frames a second.
 const frame_period_ns = std.time.ns_per_s / 60;
@@ -482,7 +573,7 @@ test "mission popup propagates releases and shift while retaining gameplay input
 
     try std.testing.expect(host.state.keys[42].down);
     try std.testing.expectEqualSlices(bool, &previous, &host.state.previous);
-    try std.testing.expectEqual(@as(u3, 1), host.state.mouse_previous);
+    try std.testing.expectEqual(MouseButtons{ .left = true }, host.state.mouse_previous);
     try std.testing.expectEqual(@as(u32, 1000), host.state.previous_time);
     try std.testing.expectEqual(@as(u32, 1000), host.last_sample);
 
@@ -523,4 +614,33 @@ pub fn mouseButtons(mask: u32) MouseButtons {
         .back = mask & c.SDL_BUTTON_X1MASK != 0,
         .forward = mask & c.SDL_BUTTON_X2MASK != 0,
     };
+}
+
+test "window refuses a picture buffer that does not match its size" {
+    const max = std.math.maxInt(usize);
+    const too_wide: usize = std.math.maxInt(c_int) / 4 + 1;
+    const too_tall: usize = @as(usize, std.math.maxInt(c_int)) + 1;
+    const cases = [_]struct { length: usize, width: usize, height: usize }{
+        .{ .length = 640 * 480, .width = max, .height = 2 },
+        .{ .length = 640 * 480, .width = 2, .height = max },
+        .{ .length = 0, .width = 0, .height = 480 },
+        .{ .length = 0, .width = 640, .height = 0 },
+        .{ .length = 640 * 480 - 1, .width = 640, .height = 480 },
+        .{ .length = 640 * 480 + 1, .width = 640, .height = 480 },
+        .{ .length = too_wide, .width = too_wide, .height = 1 },
+        .{ .length = too_tall, .width = 1, .height = too_tall },
+    };
+
+    for (cases) |case| try std.testing.expectError(
+        error.InvalidFramebuffer,
+        checkFramebuffer(case.length, case.width, case.height),
+    );
+
+    try checkFramebuffer(640 * 480, 640, 480);
+
+    // A wrong buffer is refused before SDL starts.
+    var pixels: [4]u8 = undefined;
+
+    try std.testing.expectError(error.InvalidFramebuffer, Window.init(&pixels, max, 2));
+    try std.testing.expectEqual(@as(u32, 0), c.SDL_WasInit(0));
 }

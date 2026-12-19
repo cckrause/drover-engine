@@ -3,11 +3,15 @@
 //! renderer made (`bench/golden.py`), and times it.
 //!
 //!     zig build bench -- [--frames N] [--warmup N] [--only NAME] [--compare FILE]
+//!                         [--allow-missing-golden]
 //!
 //! A frame that differs from its golden snapshot by even one pixel fails the
 //! run; its picture and a picture of the differing pixels go to
-//! `testdata/bench/`. Each run's timings are saved to `testdata/bench/last.json`
-//! so a later run can `--compare` against a copy of it.
+//! `testdata/bench/`. So does a spot with no golden snapshot, unless
+//! `--allow-missing-golden` is given, and an `--only` that names no spot.
+//! Each run's timings are saved to `testdata/bench/last.json` so a later run
+//! can `--compare` against a copy of it; the total's change is over the spots
+//! both runs have.
 
 const std = @import("std");
 
@@ -30,9 +34,17 @@ const Spot = struct {
     sector: usize,
 };
 
+/// One entry of the golden manifest; golden.py writes more fields, which
+/// the bench does not need.
 const Golden = struct {
     sha256: []const u8,
-    starting_state: bool,
+    starting_state: bool = true,
+};
+
+/// One spot's timing from an earlier run's `last.json`.
+const Previous = struct {
+    name: []const u8,
+    median_ns: u64,
 };
 
 const Pixels = enum { same, different, no_golden, failed };
@@ -48,11 +60,13 @@ const Result = struct {
     failure: ?[]const u8 = null,
 };
 
+/// Strings are copies in the arena, so they outlive the argument iterator.
 const Options = struct {
     frames: usize = 50,
     warmup: usize = 3,
     only: ?[]const u8 = null,
     compare: ?[]const u8 = null,
+    allow_missing_golden: bool = false,
 };
 
 var block_storage: [64 * 1024 * 1024]u8 align(std.heap.page_size_min) = undefined;
@@ -62,9 +76,17 @@ pub fn main(init: std.process.Init) !void {
     var arena_state = std.heap.ArenaAllocator.init(init.gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const options = try readOptions(init.minimal.args);
+    const options = try readOptions(arena, init.minimal.args);
 
     const spots = try readSpots(arena, io);
+
+    checkOnly(spots, options.only) catch |err| {
+        std.debug.print("No spot named {s} in bench/spots.json.\n", .{options.only.?});
+        return err;
+    };
+
+    // Read before any drawing, so a bad baseline fails at once.
+    const previous = if (options.compare) |path| try readPrevious(arena, io, path) else &.{};
     const manifest = readManifest(arena, io) catch |err| switch (err) {
         error.FileNotFound => {
             std.debug.print(
@@ -179,11 +201,19 @@ pub fn main(init: std.process.Init) !void {
         try results.append(arena, result);
     }
 
-    const previous = if (options.compare) |path| try readPrevious(arena, io, path) else null;
-    const failed = report(results.items, previous);
+    const failed = report(results.items, previous, options.allow_missing_golden);
 
     try saveResults(arena, io, results.items);
     if (failed) return error.FramesDifferFromGolden;
+}
+
+/// An `--only` that names no spot would check nothing and pass.
+fn checkOnly(spots: []const Spot, only: ?[]const u8) !void {
+    const name = only orelse return;
+
+    for (spots) |spot| if (std.mem.eql(u8, spot.name, name)) return;
+
+    return error.UnknownSpot;
 }
 
 fn failedResult(spot: Spot, what: []const u8, err: anyerror) Result {
@@ -204,8 +234,8 @@ const Loaded = struct {
     disc: u8,
     starting_state: bool,
     level: parts.level.Level,
-    inf: ?parts.initial_state.InfStartup,
     scene: parts.scene.Scene,
+    inf: ?parts.initial_state.InfStartup,
     textures: []parts.texture.Texture,
     color_map: []u8,
     depth_map: [128]u8,
@@ -217,8 +247,9 @@ const Loaded = struct {
     }
 
     // Loads the level the way the session does: binary level file, the INF
-    // starting positions when the golden snapshot has them, the first color
-    // map, and DEFAULT.PCX for a missing texture.
+    // starting positions when the golden snapshot has them, run against the
+    // scene that is drawn so a lift's first tilt stays, the first color map,
+    // and DEFAULT.PCX for a missing texture.
     fn open(
         allocator: std.mem.Allocator,
         store: *parts.ResourceStore,
@@ -249,7 +280,10 @@ const Loaded = struct {
 
         errdefer level.deinit();
 
-        var inf = if (starting_state) try parts.initial_state.InfStartup.apply(
+        var scene = try parts.scene.Scene.init(allocator, &level, angles);
+        errdefer scene.deinit();
+
+        var inf = if (starting_state) try parts.initial_state.InfStartup.applyWithScene(
             allocator,
             &level,
             try geometry.keep(
@@ -257,14 +291,11 @@ const Loaded = struct {
                 0,
                 .run,
             ),
+            &scene,
+            angles,
         ) else null;
 
         errdefer if (inf) |*state| state.deinit();
-
-        var scene = try parts.scene.Scene.init(allocator, &level, angles);
-        errdefer scene.deinit();
-
-        if (inf) |*state| state.applyScene(&level, &scene);
 
         const textures = try allocator.alloc(parts.texture.Texture, level.textures.len);
         var count: usize = 0;
@@ -304,8 +335,8 @@ const Loaded = struct {
             .disc = spot.disc,
             .starting_state = starting_state,
             .level = level,
-            .inf = inf,
             .scene = scene,
+            .inf = inf,
             .textures = textures,
             .color_map = color_map,
             .depth_map = parts.texture.defaultDepthMap(),
@@ -348,10 +379,10 @@ const Loaded = struct {
         for (self.textures) |texture| texture.deinit(allocator);
 
         allocator.free(self.textures);
-        self.scene.deinit();
 
         if (self.inf) |*state| state.deinit();
 
+        self.scene.deinit();
         self.level.deinit();
         self.* = undefined;
     }
@@ -487,38 +518,64 @@ fn writePicture(
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
 }
 
-fn report(results: []const Result, previous: ?std.json.Value) bool {
-    var failed = false;
-    var total: u64 = 0;
-    var previous_total: u64 = 0;
-    var same: usize = 0;
+/// The run's totals. The change is over the spots the baseline also has,
+/// so a baseline with fewer spots still compares like with like.
+const Summary = struct {
+    total_ns: u64 = 0,
+    /// This run's and the baseline's medians, over the spots both have.
+    matched_ns: u64 = 0,
+    matched_before_ns: u64 = 0,
+    matched: usize = 0,
+    same: usize = 0,
+    failed: bool = false,
+};
 
+fn summarize(results: []const Result, previous: []const Previous, allow_missing_golden: bool) Summary {
+    // Nothing checked is no pass.
+    var summary = Summary{ .failed = results.len == 0 };
+
+    for (results) |result| {
+        summary.total_ns += result.median_ns;
+
+        if (previousMedian(previous, result.name)) |before| {
+            summary.matched += 1;
+            summary.matched_ns += result.median_ns;
+            summary.matched_before_ns += before;
+        }
+
+        switch (result.pixels) {
+            .same => summary.same += 1,
+            .different, .failed => summary.failed = true,
+            .no_golden => if (!allow_missing_golden) {
+                summary.failed = true;
+            },
+        }
+    }
+
+    std.debug.assert(summary.same <= results.len and summary.matched <= results.len);
+
+    return summary;
+}
+
+fn report(results: []const Result, previous: []const Previous, allow_missing_golden: bool) bool {
     std.debug.print(
         "\n{s:<28} {s:>9} {s:>9} {s:>7} {s:>8}  {s}\n",
         .{ "spot", "median", "slowest", "rooms", "change", "pixels" },
     );
 
     for (results) |result| {
-        total += result.median_ns;
-
         var change: [16]u8 = undefined;
-        var change_text: []const u8 = "";
-
-        if (previousMedian(previous, result.name)) |before| {
-            previous_total += before;
-            change_text = percent(&change, result.median_ns, before);
-        }
+        const change_text = if (previousMedian(previous, result.name)) |before|
+            percent(&change, result.median_ns, before)
+        else
+            "";
 
         const pixels: []const u8 = switch (result.pixels) {
             .same => "same as original",
             .different => "DIFFERENT",
-            .no_golden => "no golden snapshot",
+            .no_golden => if (allow_missing_golden) "no golden snapshot" else "NO GOLDEN SNAPSHOT",
             .failed => "FAILED",
         };
-
-        if (result.pixels == .same) same += 1;
-
-        if (result.pixels == .different or result.pixels == .failed) failed = true;
 
         std.debug.print("{s:<28} {d:>6.2} ms {d:>6.2} ms {d:>7} {s:>8}  {s}\n", .{
             result.name,
@@ -530,25 +587,37 @@ fn report(results: []const Result, previous: ?std.json.Value) bool {
         });
     }
 
+    const summary = summarize(results, previous, allow_missing_golden);
     var change: [16]u8 = undefined;
-    std.debug.print("{s:<28} {d:>6.2} ms {s:>9} {s:>7} {s:>8}  {d}/{d} same\n\n", .{
+
+    std.debug.print("{s:<28} {d:>6.2} ms {s:>9} {s:>7} {s:>8}  {d}/{d} same\n", .{
         "total",
-        milliseconds(total),
+        milliseconds(summary.total_ns),
         "",
         "",
-        if (previous_total != 0) percent(&change, total, previous_total) else "",
-        same,
+        if (summary.matched != 0) percent(&change, summary.matched_ns, summary.matched_before_ns) else "",
+        summary.same,
         results.len,
     });
 
-    return failed;
+    if (summary.matched != 0 and summary.matched != results.len) std.debug.print(
+        "The total's change is over the {d} spots the baseline also has.\n",
+        .{summary.matched},
+    );
+
+    std.debug.print("\n", .{});
+
+    return summary.failed;
 }
 
 fn milliseconds(nanoseconds: u64) f64 {
     return @as(f64, @floatFromInt(nanoseconds)) / 1_000_000.0;
 }
 
+/// `before` is above zero: baselines are checked when read.
 fn percent(buffer: []u8, now: u64, before: u64) []const u8 {
+    std.debug.assert(before > 0);
+
     const change = (@as(f64, @floatFromInt(now)) / @as(f64, @floatFromInt(before)) - 1.0) * 100.0;
 
     const sign: []const u8 = if (change >= 0) "+" else "-";
@@ -556,16 +625,8 @@ fn percent(buffer: []u8, now: u64, before: u64) []const u8 {
     return std.fmt.bufPrint(buffer, "{s}{d:.0}%", .{ sign, @abs(change) }) catch "";
 }
 
-fn previousMedian(previous: ?std.json.Value, name: []const u8) ?u64 {
-    const root = previous orelse return null;
-    const results = root.object.get("results") orelse return null;
-
-    for (results.array.items) |item| {
-        const entry_name = item.object.get("name") orelse continue;
-        if (!std.mem.eql(u8, entry_name.string, name)) continue;
-        const median = item.object.get("median_ns") orelse return null;
-        return @intCast(median.integer);
-    }
+fn previousMedian(previous: []const Previous, name: []const u8) ?u64 {
+    for (previous) |entry| if (std.mem.eql(u8, entry.name, name)) return entry.median_ns;
 
     return null;
 }
@@ -583,13 +644,38 @@ fn saveResults(arena: std.mem.Allocator, io: std.Io, results: []const Result) !v
     );
 }
 
-fn readPrevious(arena: std.mem.Allocator, io: std.Io, path: []const u8) !std.json.Value {
+fn readPrevious(arena: std.mem.Allocator, io: std.Io, path: []const u8) ![]const Previous {
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 * 1024 * 1024));
 
-    return std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{});
+    return parsePrevious(arena, bytes) catch |err| {
+        std.debug.print("{s} is not a bench result file: {s}\n", .{ path, @errorName(err) });
+        return error.InvalidBaseline;
+    };
 }
 
-fn readManifest(arena: std.mem.Allocator, io: std.Io) !std.StringHashMapUnmanaged(Golden) {
+/// An earlier run's `last.json`: every spot named once, with a median above
+/// zero, so a change can be worked out from it.
+fn parsePrevious(arena: std.mem.Allocator, bytes: []const u8) ![]const Previous {
+    const File = struct { results: []const Previous };
+    const file = try std.json.parseFromSliceLeaky(
+        File,
+        arena,
+        bytes,
+        .{ .ignore_unknown_fields = true },
+    );
+
+    for (file.results, 0..) |entry, index| {
+        if (entry.median_ns == 0) return error.InvalidBaselineTiming;
+
+        for (file.results[0..index]) |earlier| {
+            if (std.mem.eql(u8, earlier.name, entry.name)) return error.DuplicateBaselineSpot;
+        }
+    }
+
+    return file.results;
+}
+
+fn readManifest(arena: std.mem.Allocator, io: std.Io) !std.StringArrayHashMapUnmanaged(Golden) {
     const bytes = try std.Io.Dir.cwd().readFileAlloc(
         io,
         golden_directory ++ "/manifest.json",
@@ -597,19 +683,36 @@ fn readManifest(arena: std.mem.Allocator, io: std.Io) !std.StringHashMapUnmanage
         .limited(16 * 1024 * 1024),
     );
 
-    const value = try std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{});
-    var result: std.StringHashMapUnmanaged(Golden) = .empty;
-    var entries = value.object.iterator();
-
-    while (entries.next()) |entry| {
-        const object = entry.value_ptr.object;
-        try result.put(arena, entry.key_ptr.*, .{
-            .sha256 = (object.get("sha256") orelse return error.InvalidManifest).string,
-            .starting_state = if (object.get("starting_state")) |s| s.bool else true,
+    return parseManifest(arena, bytes) catch |err| {
+        std.debug.print("{s}/manifest.json is not a golden manifest: {s}\n", .{
+            golden_directory,
+            @errorName(err),
         });
+
+        return error.InvalidManifest;
+    };
+}
+
+/// The golden manifest: an object from spot name to its snapshot, each with
+/// a 64-digit SHA-256.
+fn parseManifest(arena: std.mem.Allocator, bytes: []const u8) !std.StringArrayHashMapUnmanaged(Golden) {
+    const parsed = try std.json.parseFromSliceLeaky(
+        std.json.ArrayHashMap(Golden),
+        arena,
+        bytes,
+        .{ .ignore_unknown_fields = true },
+    );
+
+    for (parsed.map.values()) |golden| {
+        if (golden.sha256.len != 64) return error.InvalidGoldenHash;
+
+        for (golden.sha256) |digit| switch (digit) {
+            '0'...'9', 'a'...'f' => {},
+            else => return error.InvalidGoldenHash,
+        };
     }
 
-    return result;
+    return parsed.map;
 }
 
 fn readSpots(arena: std.mem.Allocator, io: std.Io) ![]const Spot {
@@ -631,17 +734,27 @@ fn readSpots(arena: std.mem.Allocator, io: std.Io) ![]const Spot {
     return parsed.spots;
 }
 
-fn readOptions(args: std.process.Args) !Options {
-    var options = Options{};
-    var iterator = std.process.Args.Iterator.init(args);
+/// Reads the options through an iterator that also works where the
+/// arguments have to be decoded first, as on Windows.
+fn readOptions(arena: std.mem.Allocator, args: std.process.Args) !Options {
+    var iterator = try std.process.Args.Iterator.initAllocator(args, arena);
+    defer iterator.deinit();
 
     _ = iterator.skip();
 
-    while (iterator.next()) |arg| {
+    return parseOptions(arena, &iterator);
+}
+
+/// `args` gives the arguments after the program name through `next`. The
+/// strings kept are copied into `arena`.
+fn parseOptions(arena: std.mem.Allocator, args: anytype) !Options {
+    var options = Options{};
+
+    while (args.next()) |arg| {
         if (std.mem.eql(u8, arg, "--frames")) {
             options.frames = try std.fmt.parseInt(
                 usize,
-                iterator.next() orelse return error.MissingFrameCount,
+                args.next() orelse return error.MissingFrameCount,
                 10,
             );
 
@@ -649,13 +762,15 @@ fn readOptions(args: std.process.Args) !Options {
         } else if (std.mem.eql(u8, arg, "--warmup")) {
             options.warmup = try std.fmt.parseInt(
                 usize,
-                iterator.next() orelse return error.MissingWarmupCount,
+                args.next() orelse return error.MissingWarmupCount,
                 10,
             );
         } else if (std.mem.eql(u8, arg, "--only")) {
-            options.only = iterator.next() orelse return error.MissingSpotName;
+            options.only = try arena.dupe(u8, args.next() orelse return error.MissingSpotName);
         } else if (std.mem.eql(u8, arg, "--compare")) {
-            options.compare = iterator.next() orelse return error.MissingCompareFile;
+            options.compare = try arena.dupe(u8, args.next() orelse return error.MissingCompareFile);
+        } else if (std.mem.eql(u8, arg, "--allow-missing-golden")) {
+            options.allow_missing_golden = true;
         } else {
             std.debug.print("Unknown option {s}\n", .{arg});
             return error.UnknownOption;
@@ -663,4 +778,171 @@ fn readOptions(args: std.process.Args) !Options {
     }
 
     return options;
+}
+
+fn testResult(name: []const u8, median_ns: u64, pixels: Pixels) Result {
+    return .{
+        .name = name,
+        .median_ns = median_ns,
+        .slowest_ns = median_ns,
+        .sector_visits = 1,
+        .pixels = pixels,
+    };
+}
+
+test "nothing checked or a spot without a golden snapshot fails the run" {
+    try std.testing.expect(summarize(&.{}, &.{}, false).failed);
+    try std.testing.expect(summarize(&.{}, &.{}, true).failed);
+
+    const missing = [_]Result{testResult("a", 10, .no_golden)};
+
+    try std.testing.expect(summarize(&missing, &.{}, false).failed);
+    try std.testing.expect(!summarize(&missing, &.{}, true).failed);
+
+    const same = [_]Result{testResult("a", 10, .same)};
+    const summary = summarize(&same, &.{}, false);
+
+    try std.testing.expect(!summary.failed);
+    try std.testing.expectEqual(@as(usize, 1), summary.same);
+}
+
+test "an --only that names no spot is refused" {
+    const spots = [_]Spot{.{
+        .name = "canyon-start",
+        .level = "canyon",
+        .disc = 1,
+        .x = 0,
+        .y = 0,
+        .z = 0,
+        .yaw = 0,
+        .pitch = 0,
+        .sector = 0,
+    }};
+
+    try checkOnly(&spots, null);
+    try checkOnly(&spots, "canyon-start");
+    try std.testing.expectError(error.UnknownSpot, checkOnly(&spots, "canyon-nowhere"));
+}
+
+test "the total's change is over the spots the baseline also has" {
+    const results = [_]Result{
+        testResult("a", 104, .same),
+        testResult("b", 5000, .same),
+        testResult("c", 5000, .same),
+    };
+
+    const previous = [_]Previous{.{ .name = "a", .median_ns = 100 }};
+    const summary = summarize(&results, &previous, false);
+
+    try std.testing.expectEqual(@as(u64, 10104), summary.total_ns);
+    try std.testing.expectEqual(@as(usize, 1), summary.matched);
+    try std.testing.expectEqual(@as(u64, 104), summary.matched_ns);
+    try std.testing.expectEqual(@as(u64, 100), summary.matched_before_ns);
+
+    var buffer: [16]u8 = undefined;
+
+    try std.testing.expectEqualStrings(
+        "+4%",
+        percent(&buffer, summary.matched_ns, summary.matched_before_ns),
+    );
+}
+
+test "a malformed baseline is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    for ([_][]const u8{
+        "[]",
+        "{\"results\": {}}",
+        "{\"results\": [{\"name\": \"a\", \"median_ns\": \"fast\"}]}",
+        "{\"results\": [{\"name\": \"a\", \"median_ns\": -5}]}",
+        "{\"results\": [{\"name\": \"a\"}]}",
+    }) |bytes| {
+        if (parsePrevious(a, bytes)) |_| return error.TestExpectedError else |_| {}
+    }
+
+    try std.testing.expectError(
+        error.InvalidBaselineTiming,
+        parsePrevious(a, "{\"results\": [{\"name\": \"a\", \"median_ns\": 0}]}"),
+    );
+
+    try std.testing.expectError(error.DuplicateBaselineSpot, parsePrevious(
+        a,
+        "{\"results\": [{\"name\": \"a\", \"median_ns\": 1}, {\"name\": \"a\", \"median_ns\": 2}]}",
+    ));
+
+    const good = try parsePrevious(
+        a,
+        "{\"results\": [{\"name\": \"a\", \"median_ns\": 7, \"pixels\": \"same\"}]}",
+    );
+
+    try std.testing.expectEqual(@as(?u64, 7), previousMedian(good, "a"));
+}
+
+test "a malformed golden manifest is refused" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hash = "759ffa203135eb00afb472d5f089a09f63a580a166266ac82492abb98601b6c0";
+
+    for ([_][]const u8{
+        "[]",
+        "[{\"sha256\": \"" ++ hash ++ "\"}]",
+        "{\"a\": []}",
+        "{\"a\": {\"starting_state\": true}}",
+        "{\"a\": {\"sha256\": 5}}",
+    }) |bytes| {
+        if (parseManifest(a, bytes)) |_| return error.TestExpectedError else |_| {}
+    }
+
+    try std.testing.expectError(error.InvalidGoldenHash, parseManifest(a, "{\"a\": {\"sha256\": \"abc\"}}"));
+    try std.testing.expectError(
+        error.InvalidGoldenHash,
+        parseManifest(a, "{\"a\": {\"sha256\": \"GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG\"}}"),
+    );
+
+    const manifest = try parseManifest(
+        a,
+        "{\"a\": {\"sha256\": \"" ++ hash ++ "\", \"spot\": {\"x\": 1}, \"starting_state\": false}," ++
+            " \"b\": {\"sha256\": \"" ++ hash ++ "\"}}",
+    );
+
+    try std.testing.expect(!manifest.get("a").?.starting_state);
+    try std.testing.expect(manifest.get("b").?.starting_state);
+}
+
+test "options keep their strings after the arguments are gone" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
+    const List = struct {
+        items: [][]u8,
+        index: usize = 0,
+
+        fn next(self: *@This()) ?[]const u8 {
+            if (self.index == self.items.len) return null;
+
+            defer self.index += 1;
+
+            return self.items[self.index];
+        }
+    };
+
+    var only = "--only".*;
+    var name = "canyon-start".*;
+    var compare = "--compare".*;
+    var path = "before.json".*;
+    var allow = "--allow-missing-golden".*;
+    var items = [_][]u8{ &only, &name, &compare, &path, &allow };
+    var list = List{ .items = &items };
+    const options = try parseOptions(arena.allocator(), &list);
+
+    // The iterator's own copies go away with it.
+    @memset(&name, 'x');
+    @memset(&path, 'x');
+
+    try std.testing.expectEqualStrings("canyon-start", options.only.?);
+    try std.testing.expectEqualStrings("before.json", options.compare.?);
+    try std.testing.expect(options.allow_missing_golden);
 }

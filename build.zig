@@ -45,7 +45,7 @@ pub fn build(b: *std.Build) void {
     });
 
     addMemoryChecks(b, target, optimize, options, asset_installer);
-    addRenderBench(b, target, options, asset_installer);
+    const bench_tests = addRenderBench(b, target, options, asset_installer);
     addWeb(b, optimize, options, memory_profile, brew_prefix);
 
     engine.addImport("asset_installer", asset_installer);
@@ -89,6 +89,7 @@ pub fn build(b: *std.Build) void {
     tests.root_module.addOptions("build_options", options);
     tests.root_module.addImport("asset_installer", asset_installer);
     test_step.dependOn(&b.addRunArtifact(tests).step);
+    test_step.dependOn(bench_tests);
 
     const installer_tests = b.addTest(.{ .root_module = asset_installer });
     const run_installer_tests = b.addRunArtifact(installer_tests);
@@ -144,6 +145,26 @@ pub fn build(b: *std.Build) void {
         "Play game audio through SDL's dummy device",
     ).dependOn(&b.addRunArtifact(audio_tests).step);
 
+    // The window in the small heap, through SDL's dummy video driver. Its own
+    // program, as SDL keeps the heap's hooks in place until it exits; the
+    // filter leaves out the tests of the files it imports.
+    const window_tests = b.addTest(.{ .filters = b.dupeStrings(&.{
+        test_filter orelse "within the small heap",
+    }), .root_module = b.createModule(.{
+        .root_source_file = b.path("src/window_host_tests.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    }) });
+
+    addSdl(b, window_tests.root_module, sdl_prefix);
+    window_tests.root_module.addOptions("build_options", options);
+    window_tests.root_module.addImport("asset_installer", asset_installer);
+    b.step(
+        "test-window",
+        "Start the window within the small heap through SDL's dummy video driver",
+    ).dependOn(&b.addRunArtifact(window_tests).step);
+
     const network_step = b.step(
         "test-network",
         "Run two sessions against each other (opens local UDP ports)",
@@ -181,12 +202,13 @@ pub fn build(b: *std.Build) void {
 /// `zig build bench`: times the software renderer on the spots in
 /// bench/spots.json and checks each frame against its golden snapshot.
 /// Always a release build, whatever -Doptimize says: debug timings mean nothing.
+/// Returns the step that runs the bench's own tests, for `zig build test`.
 fn addRenderBench(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     options: *std.Build.Step.Options,
     asset_installer: *std.Build.Module,
-) void {
+) *std.Build.Step {
     const engine_parts = b.createModule(.{
         .root_source_file = b.path("src/bench_parts.zig"),
         .target = target,
@@ -208,6 +230,19 @@ fn addRenderBench(
     run.setCwd(b.path("."));
     run.addPassthruArgs();
     b.step("bench", "Time the software renderer and check its frames against golden snapshots").dependOn(&run.step);
+
+    // The bench's own checks: options, manifest, baseline and verdict.
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("bench/render_bench.zig"),
+        .target = target,
+        .imports = &.{.{ .name = "drover_parts", .module = engine_parts }},
+    }) });
+
+    const run_tests = b.addRunArtifact(tests);
+
+    b.step("test-bench", "Test the render bench's options, manifest and baseline checks").dependOn(&run_tests.step);
+
+    return &run_tests.step;
 }
 
 fn addMemoryChecks(
@@ -365,10 +400,14 @@ fn findEmscripten(b: *std.Build, brew_prefix: []const u8) ?[]const u8 {
         "emscripten folder holding emcc and cache/sysroot (default: $EMSDK/upstream/emscripten, then Homebrew's)",
     )) |folder| return folder;
 
-    if (b.graph.environ_map.get("EMSDK")) |emsdk| return b.pathJoin(&.{ emsdk, "upstream", "emscripten" });
+    if (b.graph.environ_map.get(
+        "EMSDK",
+    )) |emsdk| return b.pathJoin(&.{ emsdk, "upstream", "emscripten" });
+
     const brew = b.pathJoin(&.{ brew_prefix, "opt", "emscripten", "libexec" });
 
     std.Io.Dir.cwd().access(b.graph.io, b.pathJoin(&.{ brew, "emcc" }), .{}) catch return null;
+
     return brew;
 }
 

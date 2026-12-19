@@ -15,6 +15,7 @@ const title = @import("game/title.zig");
 const menu = @import("ui/menu.zig");
 const Shell = @import("ui/shell.zig").Shell;
 const Monitor = @import("ui/monitor.zig").Monitor;
+const command_line = @import("command_line.zig");
 const campaign = @import("campaign.zig");
 const Session = @import("render/session.zig").Session;
 const build_options = @import("build_options");
@@ -212,9 +213,12 @@ fn memoryNow(block: *const Block, memory: *MemoryBudget, resources: *const Resou
 }
 
 /// Draws the level `count` more times and prints how long a frame took.
+/// The command line has already held `count` to 1 to `max_timed_frames`.
 fn timeFrames(session: *Session, pixels: []u8, count: usize) !void {
-    var times: [1024]u64 = undefined;
-    const used = @min(count, times.len);
+    var times: [command_line.max_timed_frames]u64 = undefined;
+    const used = count;
+
+    std.debug.assert(used >= 1 and used <= times.len);
 
     for (times[0..used], 0..) |*time, index| {
         const start = platform.nanoseconds();
@@ -239,82 +243,36 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     var args = std.process.Args.Iterator.init(init.minimal.args);
     _ = args.skip();
 
-    var data_path: []const u8 = title.current.default_data_path;
-    var snapshot: ?[]const u8 = null;
-    var headless = false;
-    var frame_limit: ?usize = null;
-    var initial_menu: menu.Kind = .main;
-    var diagnostic_start: ?campaign.Difficulty = null;
-    var movie_path: ?[]const u8 = null;
-    var patch: patches.Level = .latest;
-    var explicit_patch = false;
-    var installer_requested = false;
-    var monitor_requested = false;
-    var time_frames: ?usize = null;
+    const options = try command_line.parse(&args);
 
-    while (args.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--data")) {
-            data_path = args.next() orelse return error.MissingDataPath;
-        } else if (std.mem.eql(u8, arg, "--snapshot")) {
-            snapshot = args.next() orelse return error.MissingSnapshotPath;
-        } else if (std.mem.eql(u8, arg, "--headless")) {
-            headless = true;
-        } else if (std.mem.eql(u8, arg, "--menu")) {
-            initial_menu = std.meta.stringToEnum(
-                menu.Kind,
-                args.next() orelse return error.MissingMenu,
-            ) orelse return error.InvalidMenu;
-        } else if (std.mem.eql(u8, arg, "--start")) {
-            diagnostic_start = std.meta.stringToEnum(
-                campaign.Difficulty,
-                args.next() orelse return error.MissingDifficulty,
-            ) orelse return error.InvalidDifficulty;
-        } else if (std.mem.eql(u8, arg, "--frames")) {
-            frame_limit = try std.fmt.parseInt(
-                usize,
-                args.next() orelse return error.MissingFrameCount,
-                10,
-            );
+    if (options.help) {
+        std.debug.print("drover [--data DATA.LAB] [--patch none|1.1|2.0] [--snapshot frame.ppm] [--frames N]\n" ++
+            "        [--menu main|difficulty] [--headless [--start good|bad|ugly]]\n" ++
+            "        [--movie FILE.SAN [--headless --frames N]] [--installer] [--monitor]\n" ++
+            "        [--headless --start good|bad|ugly --time-frames N]\n" ++
+            "--monitor shows frames per second and memory in a level; F12 turns it on and off\n" ++
+            "--time-frames draws the started level N more times (1 to {d}) and prints how long a frame took\n" ++
+            "memory profile: {s}, {d} MiB heap (selected at build time)\n", .{
+            command_line.max_timed_frames,
+            @tagName(memory_limits.profile),
+            memory_limits.heap_bytes / (1024 * 1024),
+        });
 
-            if (frame_limit.? == 0) return error.InvalidFrameCount;
-        } else if (std.mem.eql(u8, arg, "--movie")) {
-            movie_path = args.next() orelse return error.MissingMoviePath;
-        } else if (std.mem.eql(u8, arg, "--patch")) {
-            patch = try patches.Level.parse(args.next() orelse return error.MissingPatch);
-            explicit_patch = true;
-        } else if (std.mem.eql(u8, arg, "--installer")) {
-            installer_requested = true;
-        } else if (std.mem.eql(u8, arg, "--monitor")) {
-            monitor_requested = true;
-        } else if (std.mem.eql(u8, arg, "--time-frames")) {
-            time_frames = try std.fmt.parseInt(
-                usize,
-                args.next() orelse return error.MissingFrameCount,
-                10,
-            );
-
-            if (time_frames.? == 0) return error.InvalidFrameCount;
-        } else if (std.mem.eql(u8, arg, "--help")) {
-            std.debug.print("drover [--data DATA.LAB] [--patch none|1.1|2.0] [--snapshot frame.ppm] [--frames N]\n" ++
-                "        [--menu main|difficulty] [--headless [--start good|bad|ugly]]\n" ++
-                "        [--movie FILE.SAN [--headless --frames N]] [--installer] [--monitor]\n" ++
-                "        [--headless --start good|bad|ugly --time-frames N]\n" ++
-                "--monitor shows frames per second and memory in a level; F12 turns it on and off\n" ++
-                "--time-frames draws the started level N more times and prints how long a frame took\n" ++
-                "memory profile: {s}, {d} MiB heap (selected at build time)\n", .{
-                @tagName(memory_limits.profile), memory_limits.heap_bytes / (1024 * 1024),
-            });
-
-            return;
-        } else {
-            std.log.err("unknown argument: {s}", .{arg});
-            return error.UnknownArgument;
-        }
+        return;
     }
 
-    if (diagnostic_start != null and (!headless or initial_menu != .main)) return error.StartRequiresHeadlessMain;
-
-    if (movie_path != null and (diagnostic_start != null or initial_menu != .main)) return error.IncompatibleMovieArguments;
+    var data_path = options.data_path;
+    const snapshot = options.snapshot;
+    const headless = options.headless;
+    const frame_limit = options.frame_limit;
+    const initial_menu = options.initial_menu;
+    const diagnostic_start = options.diagnostic_start;
+    const movie_path = options.movie_path;
+    var patch = options.patch;
+    const explicit_patch = options.explicit_patch;
+    const installer_requested = options.installer_requested;
+    const monitor_requested = options.monitor_requested;
+    const time_frames = options.time_frames;
 
     // Everything that lasts the whole run, taken before any game opens on top.
     const run_step = block.open(.run);
