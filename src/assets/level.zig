@@ -721,7 +721,7 @@ pub fn coordinateHundredths(value: f32) error{InvalidLevelCoordinate}!i32 {
     if (!std.math.isFinite(value)) return error.InvalidLevelCoordinate;
 
     const scaled = @as(f64, value) * 100.0 + 0.5;
-    if (scaled < -0x1.0p31 or scaled >= 0x1.0p31) return error.InvalidLevelCoordinate;
+    if (!inI32Range(scaled)) return error.InvalidLevelCoordinate;
 
     return @intFromFloat(scaled);
 }
@@ -929,9 +929,24 @@ fn readWallTexture(reader: *Tokens) !TextureRef {
     return .{ .texture = texture, .offset = .{ .x = raw.x * 8.0, .z = raw.z * 8.0 } };
 }
 
+fn inI32Range(value: f64) bool {
+    const lower: f64 = std.math.minInt(i32);
+    const upper_exclusive: f64 = std.math.maxInt(i32) + 1;
+    return value >= lower and value < upper_exclusive;
+}
+
+test "level conversions check the signed range before truncating fractions" {
+    const lower: f64 = std.math.minInt(i32);
+    const upper: f64 = std.math.maxInt(i32);
+    try std.testing.expect(!inI32Range(lower - 0.5));
+    try std.testing.expect(inI32Range(lower));
+    try std.testing.expect(inI32Range(upper + 0.5));
+    try std.testing.expect(!inI32Range(upper + 1));
+    try std.testing.expect(!inI32Range(std.math.nan(f64)));
+}
+
 fn truncateAngle(value: f64) !i16 {
-    if (!std.math.isFinite(value) or value < -2147483648.0 or value >= 2147483648.0)
-        return error.InvalidLevelAngle;
+    if (!inI32Range(value)) return error.InvalidLevelAngle;
     const integer: i32 = @intFromFloat(value);
 
     return @truncate(integer);

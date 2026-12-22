@@ -4531,11 +4531,25 @@ test "refused network create messages leave the level as it was" {
     var not_finite = base;
     not_finite.position[1] = @bitCast(std.math.inf(f32));
     var no_costume = base;
-    no_costume.entity = 0x10;
+    no_costume.entity = bits.word(ActorKind{ .player = true });
+    var player = no_costume;
+    player.costume = "JAMES.NWX";
+    var long_name = player;
+    long_name.costume = &@as([message.actor_text_capacity]u8, @splat('x'));
+    var bad_eye = player;
+    bad_eye.word_74 = @bitCast(std.math.inf(f32));
+    var bad_velocity = player;
+    bad_velocity.words_7c[1] = @bitCast(std.math.nan(f32));
+    var bad_rotation = player;
+    bad_rotation.words_7c[5] = @bitCast(-std.math.inf(f32));
+    var bad_transform = player;
+    bad_transform.words_40[2] = @bitCast(std.math.nan(f32));
     var no_item = base;
     no_item.item = "NOSUCHITEM";
 
-    for ([_]message.ActorCreate{ not_finite, no_costume }) |value| try std.testing.expectError(
+    for ([_]message.ActorCreate{
+        not_finite, no_costume, long_name, bad_eye, bad_velocity, bad_rotation, bad_transform,
+    }) |value| try std.testing.expectError(
         error.MalformedNetworkMessage,
         network_actors.receiveActorCreate(session, value),
     );

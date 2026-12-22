@@ -99,7 +99,10 @@ pub const names = [_][]const u8{
     "ResetCTFGame",              "Explosion",               "ShatterWall",          "ServerCritical",
 };
 
-pub const actor_create_capacity = 0x68 + 3 * 0x100;
+pub const actor_text_capacity = 0x100;
+const actor_create_header_size = 0x68;
+const actor_text_count = 3; // Costume, logic and item.
+pub const actor_create_capacity = actor_create_header_size + actor_text_count * actor_text_capacity;
 
 pub const Queue = struct {
     pub const database: u4 = 0;
@@ -779,14 +782,14 @@ pub fn name(number: u32, buffer: *[16]u8) []const u8 {
 
 pub fn actorCreate(buffer: *[actor_create_capacity]u8, own_client: u32, value: ActorCreate) ![]u8 {
     for ([_][]const u8{ value.costume, value.logic, value.item }) |text| {
-        if (text.len >= 0x100 or std.mem.indexOfScalar(
+        if (text.len >= actor_text_capacity or std.mem.indexOfScalar(
             u8,
             text,
             0,
         ) != null) return error.MalformedNetworkMessage;
     }
 
-    @memset(buffer[0..0x68], 0);
+    @memset(buffer[0..actor_create_header_size], 0);
     @memcpy(buffer[0..header_size], &objectRequest(0x3fd, own_client));
 
     std.mem.writeInt(u16, buffer[0x10..0x12], value.sector, .little);
@@ -816,7 +819,7 @@ pub fn actorCreate(buffer: *[actor_create_capacity]u8, own_client: u32, value: A
     for (value.words_40, 0..) |word, index| set(buffer, 0x58 + 4 * index, word);
 
     set(buffer, 0x64, value.entity);
-    var length: usize = 0x68;
+    var length: usize = actor_create_header_size;
 
     for ([_][]const u8{ value.costume, value.logic, value.item }) |text| {
         @memcpy(buffer[length..][0..text.len], text);
@@ -828,15 +831,15 @@ pub fn actorCreate(buffer: *[actor_create_capacity]u8, own_client: u32, value: A
 }
 
 pub fn readActorCreate(bytes: []const u8) !ActorCreate {
-    if (bytes.len < 0x68) return error.MalformedNetworkMessage;
+    if (bytes.len < actor_create_header_size) return error.MalformedNetworkMessage;
 
-    var texts: [3][]const u8 = undefined;
-    var offset: usize = 0x68;
+    var texts: [actor_text_count][]const u8 = undefined;
+    var offset: usize = actor_create_header_size;
 
     for (&texts) |*text| {
         const end = std.mem.indexOfScalarPos(
             u8,
-            bytes,
+            bytes[0..@min(bytes.len, offset + actor_text_capacity)],
             offset,
             0,
         ) orelse return error.MalformedNetworkMessage;
@@ -873,6 +876,21 @@ pub fn readActorCreate(bytes: []const u8) !ActorCreate {
     for (&value.words_7c, 0..) |*word, index| word.* = get(bytes, 0x38 + 4 * index);
 
     return value;
+}
+
+test "actor creation allows 255 bytes plus a terminator per name" {
+    const max_name_len = actor_text_capacity - 1; // Reserve the terminator.
+    for (0..actor_text_count) |field| {
+        var bytes: [actor_create_capacity]u8 = @splat(0);
+        const text_start = actor_create_header_size + field;
+        @memset(bytes[text_start..][0..max_name_len], 'x');
+        const value = try readActorCreate(&bytes);
+        const texts = [_][]const u8{ value.costume, value.logic, value.item };
+        try std.testing.expectEqual(max_name_len, texts[field].len);
+
+        bytes[text_start + max_name_len] = 'x';
+        try std.testing.expectError(error.MalformedNetworkMessage, readActorCreate(&bytes));
+    }
 }
 
 test "corpse and frag delta wire layouts" {
