@@ -134,22 +134,32 @@ pub const Config = struct {
             mode.damage = item.floatValue(try field(&buffer, "DAMAGE", i)) orelse 0;
         }
 
-        if (result.multiples < 0 or result.multiples > 1024) return error.InvalidWeaponShotCount;
-
-        if (!std.math.isFinite(result.kick)) return error.InvalidWeaponFloat;
-
-        const kick_angle = @trunc(@as(f64, result.kick) * @as(f32, 5.0) * @as(f64, 45.5112));
-        if (kick_angle < std.math.minInt(
-            i32,
-        ) or kick_angle > std.math.maxInt(i32)) return error.InvalidWeaponKick;
-
-        for (result.modes) |mode| inline for (@typeInfo(Mode).@"struct".field_names) |name| {
-            if (!std.math.isFinite(@field(mode, name))) return error.InvalidWeaponFloat;
-        };
+        try check(result.modes, result.kick, result.multiples);
 
         return result;
     }
 };
+
+/// The limits on a weapon's numbers, for a definition from the data files
+/// and for one restored from a saved game alike.
+pub fn check(modes: [3]Mode, kick: f32, multiples: i32) error{
+    InvalidWeaponShotCount,
+    InvalidWeaponFloat,
+    InvalidWeaponKick,
+}!void {
+    if (multiples < 0 or multiples > 1024) return error.InvalidWeaponShotCount;
+
+    if (!std.math.isFinite(kick)) return error.InvalidWeaponFloat;
+
+    const kick_angle = @trunc(@as(f64, kick) * @as(f32, 5.0) * @as(f64, 45.5112));
+    if (kick_angle < std.math.minInt(
+        i32,
+    ) or kick_angle > std.math.maxInt(i32)) return error.InvalidWeaponKick;
+
+    for (modes) |mode| inline for (@typeInfo(Mode).@"struct".field_names) |name| {
+        if (!std.math.isFinite(@field(mode, name))) return error.InvalidWeaponFloat;
+    };
+}
 
 const single_strings = .{ "scope_item", "reload_sound", "extra_sound", "projectile" };
 const mode_strings = .{ "fire_sound", "empty_sound", "action_sound" };

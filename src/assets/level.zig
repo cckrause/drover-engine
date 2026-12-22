@@ -688,12 +688,8 @@ const Tokens = struct {
 
     fn float(self: *Tokens) !f32 {
         const value: f32 = @bitCast(std.mem.readInt(u32, (try self.take(4))[0..4], .little));
-        if (!std.math.isFinite(value)) return error.InvalidLevelCoordinate;
 
-        const scaled = @as(f64, value) * 100.0 + 0.5;
-        if (scaled < -0x1.0p31 or scaled >= 0x1.0p31) return error.InvalidLevelCoordinate;
-
-        self.checksum +%= @bitCast(@as(i32, @intFromFloat(scaled)));
+        self.checksum +%= @bitCast(try coordinateHundredths(value));
 
         return value;
     }
@@ -718,6 +714,17 @@ const Tokens = struct {
         return tail[0..length];
     }
 };
+
+/// A level coordinate in hundredths, rounded as the level checksum counts
+/// it. A coordinate that is not a real number or does not fit is refused.
+pub fn coordinateHundredths(value: f32) error{InvalidLevelCoordinate}!i32 {
+    if (!std.math.isFinite(value)) return error.InvalidLevelCoordinate;
+
+    const scaled = @as(f64, value) * 100.0 + 0.5;
+    if (scaled < -0x1.0p31 or scaled >= 0x1.0p31) return error.InvalidLevelCoordinate;
+
+    return @intFromFloat(scaled);
+}
 
 pub fn angleFromDegrees(degrees: f32) !i16 {
     return truncateAngle(@as(f64, degrees) * 45.5112);

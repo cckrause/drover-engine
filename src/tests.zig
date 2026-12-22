@@ -73,6 +73,7 @@ test {
     _ = @import("platform/audio_mix.zig");
     _ = @import("platform/mission.zig");
     _ = @import("platform/saved_game.zig");
+    _ = @import("platform/game_folder.zig");
     _ = @import("video/san.zig");
     _ = @import("video/audio_stream.zig");
     _ = @import("video/playback.zig");

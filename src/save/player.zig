@@ -160,6 +160,7 @@ pub const Weapon = struct {
         result.multiples = try reader.integer(i32);
         result.projectile = try readString(reader, a, 31);
         result.ammo = try readString(reader, a, 31);
+        try weapon_config.check(result.modes, result.kick, result.multiples);
 
         return result;
     }
@@ -726,5 +727,74 @@ test "player and inventory save payloads match the reference" {
         defer a.free(encoded);
 
         try std.testing.expectEqualSlices(u8, raw, encoded);
+    }
+}
+
+test "a saved weapon is held to the limits its data file is" {
+    const a = std.testing.allocator;
+    const good: Weapon = .{
+        .native_88 = "Weapon_PistolHandler",
+        .costume_name = "",
+        .native_e8 = "Weapon_PistolWaxLogic",
+        .scope_item = "",
+        .has_scope = false,
+        .scope_x = 0,
+        .scope_y = 0,
+        .rest = 0,
+        .fire = @splat(0),
+        .empty = @splat(0),
+        .reload = 0,
+        .extra = 0,
+        .scope_rest = 0,
+        .scope_fire = @splat(0),
+        .scope_empty = @splat(0),
+        .fire_sound = @splat(null),
+        .empty_sound = @splat(null),
+        .action_sound = @splat(null),
+        .reload_sound = null,
+        .extra_sound = null,
+        .modes = @splat(.{}),
+        .flash = 0,
+        .kick = 0.2,
+        .infinite = false,
+        .auto_reload = false,
+        .loaded = 6,
+        .capacity = 6,
+        .multiples = 1,
+        .projectile = "",
+        .ammo = "",
+    };
+
+    var cases: [4]Weapon = @splat(good);
+    cases[0].modes[1].damage = std.math.nan(f32);
+    cases[1].kick = std.math.inf(f32);
+    cases[2].kick = std.math.floatMax(f32);
+    cases[3].multiples = 1025;
+    const expected = [_]anyerror{
+        error.InvalidWeaponFloat,
+        error.InvalidWeaponFloat,
+        error.InvalidWeaponKick,
+        error.InvalidWeaponShotCount,
+    };
+
+    for ([_]Weapon{good} ++ cases, 0..) |case, index| {
+        var writer: stream.Writer = .{ .allocator = a };
+        defer writer.deinit();
+
+        try case.write(&writer);
+
+        const encoded = try writer.finish();
+        defer a.free(encoded);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        var reader: stream.Reader = .{ .bytes = encoded };
+
+        if (index == 0) {
+            _ = try Weapon.read(&reader, arena.allocator());
+            try reader.end();
+            continue;
+        }
+
+        try std.testing.expectError(expected[index - 1], Weapon.read(&reader, arena.allocator()));
     }
 }

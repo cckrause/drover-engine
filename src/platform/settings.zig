@@ -73,8 +73,7 @@ pub fn save(a: std.mem.Allocator, io: std.Io, store: *Store) !void {
     defer text.deinit();
 
     try format(store, &text.writer);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = file, .data = text.written() });
-    game_folder.written();
+    try game_folder.replaceFile(io, std.Io.Dir.cwd(), file, text.written());
 
     store.dirty = false;
 }

@@ -10,7 +10,8 @@ const std = @import("std");
 const lab = @import("../assets/lab.zig");
 const costume = @import("costume.zig");
 const stream = @import("stream.zig");
-const Vec3 = @import("../assets/level.zig").Vec3;
+const level_asset = @import("../assets/level.zig");
+const Vec3 = level_asset.Vec3;
 const Actor = @import("../render/objects.zig").Actor;
 const model_asset = @import("../assets/model.zig");
 const nwx = @import("../assets/nwx.zig");
@@ -254,6 +255,8 @@ pub fn hydrate(session: anytype, record: Record) !Actor {
     const sector = record.sector orelse return error.UnsupportedSavedDetachedActor;
     if (sector >= session.level.sectors.len) return error.InvalidSavedActorSector;
 
+    try checkNumbers(record);
+
     var sprite: ?*const nwx.Costume = null;
     var model: ?*const model_asset.Model = null;
 
@@ -314,6 +317,44 @@ pub fn hydrate(session: anytype, record: Record) !Actor {
         .angle_offset = if (playback) |value| value.angle_offset else 0,
         .playback = playback,
     };
+}
+
+/// A restored actor's numbers go straight into collision and drawing, so
+/// they must be real numbers, and its position must fit the range a level
+/// file's coordinates are held to.
+fn checkNumbers(record: Record) error{InvalidSavedActorNumber}!void {
+    for ([_]f32{
+        record.position.x,
+        record.position.y,
+        record.position.z,
+    }) |value| _ = level_asset.coordinateHundredths(value) catch return error.InvalidSavedActorNumber;
+
+    for ([_]f32{
+        record.height,
+        record.velocity.x,
+        record.velocity.y,
+        record.velocity.z,
+        record.scale_x,
+        record.scale_y,
+        record.eye_height,
+        record.vector_7c.x,
+        record.vector_7c.y,
+        record.vector_7c.z,
+        record.vector_88.x,
+        record.vector_88.y,
+        record.vector_88.z,
+        record.radius,
+    }) |value| if (!std.math.isFinite(value)) return error.InvalidSavedActorNumber;
+
+    const model = record.model orelse return;
+
+    for (model.matrix) |value| if (!std.math.isFinite(value)) return error.InvalidSavedActorNumber;
+
+    for ([_]u32{
+        model.flags,
+        model.value_2c,
+        model.value_34,
+    }) |word| if (!std.math.isFinite(@as(f32, @bitCast(word)))) return error.InvalidSavedActorNumber;
 }
 
 fn resourceName(map: anytype, pointer: anytype) ![]const u8 {
@@ -446,5 +487,63 @@ test "Actor WAX Model and nested records match the reference" {
         defer a.free(encoded);
 
         try std.testing.expectEqualSlices(u8, raw, encoded);
+    }
+}
+
+test "a saved actor with numbers that are not real is refused" {
+    const a = std.testing.allocator;
+    const good: Record = .{
+        .id = 1,
+        .object_id = 2,
+        .flags = 0,
+        .position = .{ .x = 1, .y = 2, .z = 3 },
+        .angles = .{ 0, 0, 0 },
+        .sector = 0,
+        .height = 5,
+        .velocity = .{ .x = 0, .y = 0, .z = 0 },
+        .last_time = 0,
+        .kind = 0,
+        .child = null,
+        .resource = "",
+        .scale_x = 1,
+        .scale_y = 1,
+        .angle_70 = 0,
+        .head_yaw = 0,
+        .eye_height = 4,
+        .secondary_flags = 0,
+        .vector_7c = .{ .x = 0, .y = 0, .z = 0 },
+        .vector_88 = .{ .x = 0, .y = 0, .z = 0 },
+        .radius = 1,
+        .next_update = 0,
+        .native = "",
+    };
+
+    const nan = std.math.nan(f32);
+    const inf = std.math.inf(f32);
+
+    var cases: [5]Record = @splat(good);
+    cases[0].position.x = nan;
+    cases[1].position.z = 3.0e7;
+    cases[2].velocity.y = inf;
+    cases[3].radius = nan;
+    cases[4].scale_y = -inf;
+
+    try checkNumbers(good);
+
+    for (cases) |case| {
+        var writer: stream.Writer = .{ .allocator = a };
+        defer writer.deinit();
+
+        try case.write(&writer);
+
+        const encoded = try writer.finish();
+        defer a.free(encoded);
+        var arena = std.heap.ArenaAllocator.init(a);
+        defer arena.deinit();
+        var reader: stream.Reader = .{ .bytes = encoded };
+        const restored = try Record.read(&reader, arena.allocator());
+
+        try reader.end();
+        try std.testing.expectError(error.InvalidSavedActorNumber, checkNumbers(restored));
     }
 }
