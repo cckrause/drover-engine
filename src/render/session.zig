@@ -4438,6 +4438,136 @@ test "Death Match host receives a Dry Gulch start from its server" {
     try std.testing.expectEqual(@as(u32, 0), startup.router.rejected);
 }
 
+test "refused network create messages leave the level as it was" {
+    const a = std.testing.allocator;
+    const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
+    const message = @import("../network/message.zig");
+
+    const system = try fixtures.archive(path);
+    var startup = try campaign.Startup.initHost(
+        a,
+        .{
+            .basename = "DRYGULCH",
+            .location = "Dry Gulch",
+            .mode = 6,
+            .mode_name = "Death Match",
+            .game_name = "Outlaws",
+        },
+    );
+
+    defer startup.deinit(a);
+
+    startup.bindRouterParts(try system.find("LOCAL.MSG", 0));
+
+    const reference = @import("../network/reference_driver.zig");
+    var driver: reference.Driver = .{ .allocator = a };
+    defer driver.deinit();
+    var notes: reference.Game = .{ .allocator = a };
+    defer notes.deinit();
+    var opener: reference.Opener = .{ .driver = &driver, .game = &notes, .address = @splat(0x11) };
+
+    try std.testing.expect(try startup.connectHost(opener.provider()));
+    try startup.beginHost(a, path, system);
+
+    // Dry Gulch names a few objects that have no files; their warnings are expected.
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    const opened = Session.open(
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
+        path,
+        system,
+        &startup,
+    );
+
+    std.testing.log_level = log_level;
+
+    const session = try opened;
+    defer session.deinit();
+
+    const outside: u16 = @intCast(session.level.sectors.len);
+    const slot_count = session.actor_slots.len;
+
+    try std.testing.expectError(error.MalformedNetworkMessage, network_actors.createRequested(session, .{
+        .sector = outside,
+        .position = @splat(0),
+        .kind = 0,
+        .name = "GCANTEEN.ITM",
+    }));
+
+    try std.testing.expectEqual(slot_count, session.actor_slots.len);
+
+    // A pickup from this machine's own numbers, which each refused
+    // replacement below names.
+    const number: u32 = 1 << 11 | 0x700;
+    const base: message.ActorCreate = .{
+        .sector = 0,
+        .animation = 0,
+        .number = number,
+        .flags = 0,
+        .position = @splat(0),
+        .angles = @splat(0),
+        .kind = 0,
+        .short_70 = 0,
+        .short_72 = 0,
+        .word_74 = 0,
+        .words_7c = @splat(0),
+        .word_3c = 0,
+        .word_94 = 0,
+        .words_40 = @splat(0),
+        .entity = 0,
+        .costume = "",
+        .logic = "",
+        .item = "GCANTEEN",
+    };
+
+    try network_actors.receiveActorCreate(session, base);
+
+    const kept = switch (startup.database.find(number) orelse return error.TestUnexpectedResult) {
+        .actor => |index| index,
+        else => return error.TestUnexpectedResult,
+    };
+
+    var not_finite = base;
+    not_finite.position[1] = @bitCast(std.math.inf(f32));
+    var no_costume = base;
+    no_costume.entity = bits.word(ActorKind{ .player = true });
+    var player = no_costume;
+    player.costume = "JAMES.NWX";
+    var long_name = player;
+    long_name.costume = &@as([message.actor_text_capacity]u8, @splat('x'));
+    var bad_eye = player;
+    bad_eye.word_74 = @bitCast(std.math.inf(f32));
+    var bad_velocity = player;
+    bad_velocity.words_7c[1] = @bitCast(std.math.nan(f32));
+    var bad_rotation = player;
+    bad_rotation.words_7c[5] = @bitCast(-std.math.inf(f32));
+    var bad_transform = player;
+    bad_transform.words_40[2] = @bitCast(std.math.nan(f32));
+    var no_item = base;
+    no_item.item = "NOSUCHITEM";
+
+    for ([_]message.ActorCreate{
+        not_finite, no_costume, long_name, bad_eye, bad_velocity, bad_rotation, bad_transform,
+    }) |value| try std.testing.expectError(
+        error.MalformedNetworkMessage,
+        network_actors.receiveActorCreate(session, value),
+    );
+
+    try std.testing.expectError(
+        error.NetworkActorWithoutItemNotPorted,
+        network_actors.receiveActorCreate(session, no_item),
+    );
+
+    try std.testing.expect(!session.removed_actors[kept]);
+    try std.testing.expect(session.actor_slots[kept] != null);
+    try std.testing.expectEqual(number, session.actor_numbers[kept]);
+    try std.testing.expectEqual(
+        @as(?network_database.Object, .{ .actor = kept }),
+        startup.database.find(number),
+    );
+}
+
 test "mission restart restores the current level with retained globals and constructor clocks" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
@@ -5118,14 +5248,14 @@ test "queued sounds precede handcar admission and retain their captured listener
 
     try std.testing.expectEqual(fixture.value.active.len, active);
     try enemy_session.preload(session, a);
+
+    // The noise must reach only the victim, so nothing may be loaded after
+    // the other enemies are switched off.
+    for (session.loaded_actor_sectors) |loaded| try std.testing.expect(loaded);
+
     const victim = for (session.targets, 0..) |target, source| {
         if (target) |value| if (!value.sanchez and value.config.die_sound.len != 0) break source;
     } else return error.MissingOriginalEnemyPlacement;
-
-    for (session.actor_slots, 0..) |*slot, source| if (slot.*) |*actor| {
-        if (source != victim) actor.secondary_flags.enemy = false;
-        session.syncActor(source);
-    };
 
     session.player.sector = session.actor_slots[victim].?.sector;
     session.player.position = session.actor_slots[victim].?.position;
@@ -5142,6 +5272,9 @@ test "queued sounds precede handcar admission and retain their captured listener
         sound.stopAll();
         effects.clearRetainingCapacity();
         try effects.append(.{ .sound = .{ .basename = "thunk.wav", .priority = 64 } });
+
+        // Again each round: the first round may have made new actors.
+        keepOnlyEnemy(session, victim);
 
         const next_id = sound.engine.next_id;
         const target = &session.targets[victim].?;
@@ -5167,6 +5300,15 @@ test "queued sounds precede handcar admission and retain their captured listener
 
         try std.testing.expectEqual(next_id + 2, sound.engine.next_id);
     }
+}
+
+fn keepOnlyEnemy(session: *Session, victim: usize) void {
+    std.debug.assert(session.targets[victim] != null);
+
+    for (session.actor_slots, 0..) |*slot, source| if (slot.*) |*actor| {
+        if (source != victim) actor.secondary_flags.enemy = false;
+        session.syncActor(source);
+    };
 }
 
 test "live vertical tasks retain double-mirror wall heights" {

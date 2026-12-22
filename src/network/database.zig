@@ -767,15 +767,14 @@ pub const Database = struct {
     ) !void {
         if (value.client >= router_module.client_slots) return error.MalformedNetworkMessage;
 
+        const team_scores = value.team != 0xffffffff and context.mode != 1;
+        if (team_scores and value.team >= router.team_points.len) return error.MalformedNetworkMessage;
+
         const points: i16 = @bitCast(@as(u16, @truncate(value.points)));
         const score = &router.scores[value.client];
 
         score.points +%= points;
-
-        if (value.team != 0xffffffff and context.mode != 1) {
-            if (value.team >= router.team_points.len) return error.MalformedNetworkMessage;
-            router.team_points[value.team] +%= points;
-        }
+        if (team_scores) router.team_points[value.team] +%= points;
 
         try self.rebuildPlayers(router, context.mode, context.game_type, context.now);
     }
@@ -1431,6 +1430,10 @@ test "PostFragDelta adds to the client and, outside mode 1, to its team" {
         error.MalformedNetworkMessage,
         database.applyFragDelta(&router, .{ .client = 3, .team = 3, .points = 1 }, context),
     );
+
+    // A refused delta changes no score at all.
+    try std.testing.expectEqual(@as(i16, 4), router.scores[3].points);
+    try std.testing.expectEqual([3]i16{ 0, 0, 2 }, router.team_points);
 
     try std.testing.expectError(
         error.MalformedNetworkMessage,

@@ -63,10 +63,13 @@ pub const Writer = struct {
         try self.integer(u8, @intFromBool(value));
     }
 
+    /// The length is stored in one byte, so a longer text is refused
+    /// rather than cut.
     pub fn string(self: *Writer, value: []const u8) !void {
-        const count: u8 = @truncate(value.len);
-        try self.integer(u8, count);
-        try self.write(value[0..count]);
+        if (value.len > std.math.maxInt(u8)) return error.SaveStringTooLong;
+
+        try self.integer(u8, @intCast(value.len));
+        try self.write(value);
     }
 
     pub fn marker(self: *Writer, tag: u32, major: u32, minor: u32) !void {
@@ -280,4 +283,15 @@ test "save stream rejects truncated packets and unconsumed data" {
     var trailing = Reader{ .bytes = "\x82A", .compressed = true };
     _ = try trailing.integer(u8);
     try std.testing.expectError(error.TrailingSaveData, trailing.end());
+}
+
+test "save strings longer than one length byte are refused" {
+    const a = std.testing.allocator;
+    var writer = Writer{ .allocator = a };
+    defer writer.deinit();
+
+    try writer.string(&@as([255]u8, @splat('A')));
+    try std.testing.expectEqual(@as(usize, 256), writer.bytes.items.len);
+    try std.testing.expectError(error.SaveStringTooLong, writer.string(&@as([256]u8, @splat('A'))));
+    try std.testing.expectEqual(@as(usize, 256), writer.bytes.items.len);
 }

@@ -91,8 +91,7 @@ pub const Catalog = struct {
         var path_buffer: [std.fs.max_path_bytes]u8 = undefined;
         const path = try self.filenameInto(&path_buffer, slot);
         try std.Io.Dir.cwd().createDirPath(io, self.directory);
-        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = bytes });
-        game_folder.written();
+        try game_folder.replaceFile(io, std.Io.Dir.cwd(), path, bytes);
     }
 
     fn filenameInto(

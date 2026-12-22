@@ -111,7 +111,7 @@ pub fn sendActor(session: anytype, source: usize, destination: u32) !void {
 
     if (actor.secondary_flags.player or actor.secondary_flags.projectile) return error.NetworkPlayerActorNotPorted;
 
-    var costume_buffer: [0x100]u8 = undefined;
+    var costume_buffer: [message.actor_text_capacity]u8 = undefined;
     if (record.resource.len >= costume_buffer.len) return error.MalformedNetworkMessage;
 
     const costume = std.ascii.upperString(costume_buffer[0..record.resource.len], record.resource);
@@ -203,13 +203,6 @@ pub fn actorMessage(session: anytype, index: usize, bytes: []u8) !void {
 pub fn deleteActor(session: anytype, index: usize) !void {
     if (index >= session.actor_slots.len or session.removed_actors[index] or session.actor_slots[index] == null) return error.MissingNetworkActor;
 
-    const number = session.actor_numbers[index];
-
-    if (number != 0) {
-        session.database.free(number, session.animation_time);
-        session.actor_numbers[index] = 0;
-    }
-
     const logic = session.actor_slots[index].?.logic_name;
     if (session.targets[index] != null) return error.NetworkActorDeleteNotPorted;
 
@@ -221,6 +214,13 @@ pub fn deleteActor(session: anytype, index: usize) !void {
         .object, .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .projectile_dispatch, .explosive_projectile_dispatch => {},
         else => return error.NetworkActorDeleteNotPorted,
     };
+
+    const number = session.actor_numbers[index];
+
+    if (number != 0) {
+        session.database.free(number, session.animation_time);
+        session.actor_numbers[index] = 0;
+    }
 
     try enemy_session.removeActor(session, index);
 
@@ -267,6 +267,8 @@ pub fn createItem(
 }
 
 pub fn createRequested(session: anytype, value: message.HaveServerCreate) !void {
+    if (value.sector >= session.level.sectors.len) return error.MalformedNetworkMessage;
+
     const position: level_module.Vec3 = .{
         .x = @bitCast(value.position[0]),
         .y = @bitCast(value.position[1]),
@@ -330,16 +332,8 @@ pub fn remoteWax(actor: Actor) bool {
 }
 
 pub fn receiveActorCreate(session: anytype, value: message.ActorCreate) !void {
+    // Validate the packet before removing an actor with the same number.
     if (value.sector >= session.level.sectors.len) return error.MalformedNetworkMessage;
-
-    if (session.database.find(value.number)) |object| switch (object) {
-        .actor => |index| try deleteActor(session, index),
-        else => return error.NetworkActorOverOtherObject,
-    };
-
-    if (value.entity & 0x10 != 0) return createPlayer(session, value);
-
-    if (value.entity & 0x20 != 0) return error.NetworkModelActorNotPorted;
 
     const position: level_module.Vec3 = .{
         .x = @bitCast(value.position[0]),
@@ -352,6 +346,19 @@ pub fn receiveActorCreate(session: anytype, value: message.ActorCreate) !void {
         position.y,
         position.z,
     }) |coordinate| if (!std.math.isFinite(coordinate)) return error.MalformedNetworkMessage;
+
+    const player_body = if (bits.from(ActorKind, value.entity).player) try remoteBody(value) else null;
+    if (player_body == null) {
+        if (value.entity & 0x20 != 0) return error.NetworkModelActorNotPorted;
+        if (value.item.len != 0) try item_spawn.checkNumbered(session, value.item);
+    }
+
+    if (session.database.find(value.number)) |object| switch (object) {
+        .actor => |index| try deleteActor(session, index),
+        else => return error.NetworkActorOverOtherObject,
+    };
+
+    if (player_body) |body| return createPlayer(session, value, position, body);
 
     if (value.item.len == 0) return;
 
@@ -568,11 +575,17 @@ fn remoteOf(session: anytype, index: usize) ?*RemotePlayer {
     return null;
 }
 
-/// A remote player's height and collision radius come from the sender, and
-/// path checks divide by the radius, so both have to be real numbers.
-fn remoteBody(
-    value: message.ActorCreate,
-) error{MalformedNetworkMessage}!struct { height: f32, radius: f32 } {
+const RemoteBody = struct { height: f32, radius: f32 };
+
+fn remoteBody(value: message.ActorCreate) error{MalformedNetworkMessage}!RemoteBody {
+    if (value.costume.len == 0 or value.costume.len >= message.actor_text_capacity)
+        return error.MalformedNetworkMessage;
+
+    // Eye height, linear and angular velocity, and transformed coordinates.
+    for ([_]u32{value.word_74} ++ value.words_7c ++ value.words_40) |word| {
+        if (!std.math.isFinite(@as(f32, @bitCast(word)))) return error.MalformedNetworkMessage;
+    }
+
     const height: f32 = @bitCast(value.word_3c);
     const radius = @abs(@as(f32, @bitCast(value.word_94)));
     if (!std.math.isFinite(
@@ -582,7 +595,12 @@ fn remoteBody(
     return .{ .height = height, .radius = radius };
 }
 
-fn createPlayer(session: anytype, value: message.ActorCreate) !void {
+fn createPlayer(
+    session: anytype,
+    value: message.ActorCreate,
+    position_value: level_module.Vec3,
+    body: RemoteBody,
+) !void {
     const router = session.router;
     const client = message.client(value.number);
     var position: usize = 0;
@@ -607,21 +625,6 @@ fn createPlayer(session: anytype, value: message.ActorCreate) !void {
         .has_logic = true,
     });
 
-    const position_value: level_module.Vec3 = .{
-        .x = @bitCast(value.position[0]),
-        .y = @bitCast(value.position[1]),
-        .z = @bitCast(value.position[2]),
-    };
-
-    for ([_]f32{
-        position_value.x,
-        position_value.y,
-        position_value.z,
-    }) |coordinate| if (!std.math.isFinite(coordinate)) return error.MalformedNetworkMessage;
-
-    if (value.costume.len == 0) return error.MalformedNetworkMessage;
-
-    const body = try remoteBody(value);
     var actor: Actor = .{
         .sector = value.sector,
         .position = position_value,
@@ -681,7 +684,7 @@ fn createPlayer(session: anytype, value: message.ActorCreate) !void {
 
         var playback: nwx.Playback = .{ .last_time = session.animation_time };
 
-        if (value.entity & 0x10 != 0) actor.wax_binding = remote_logic;
+        if (bits.from(ActorKind, value.entity).player) actor.wax_binding = remote_logic;
 
         var context: RemoteWax = .{};
         try playback.select(sprite, value.animation, session.animation_time, &context);

@@ -717,6 +717,9 @@ pub fn listSessions(
     if (c.enet_socket_set_option(socket, c.ENET_SOCKOPT_NONBLOCK, 1) != 0 or
         c.enet_socket_set_option(socket, c.ENET_SOCKOPT_BROADCAST, 1) != 0) return error.CannotOpen;
 
+    var loopback = std.mem.zeroes(c.ENetAddress);
+    if (c.enet_address_set_host(&loopback, "127.0.0.1") != 0) return error.CannotOpen;
+
     const request = c.ENetBuffer{ .data = @ptrCast(@constCast("OLD1")), .dataLength = 4 };
 
     for ([_][:0]const u8{ "127.0.0.1", "255.255.255.255" }) |target| {
@@ -753,6 +756,10 @@ pub fn listSessions(
 
         if (std.mem.indexOfScalar(u8, info.name[0..length], 0) != null) continue;
 
+        // A host on this machine also hears the broadcast and answers it from
+        // this machine's network address; list it once, under loopback.
+        if (isThisMachine(&from)) from.host = loopback.host;
+
         if (c.enet_address_get_host_ip(&from, &info.host, info.host.len) != 0) continue;
 
         var duplicate = false;
@@ -775,6 +782,18 @@ pub fn listSessions(
     std.debug.assert(count <= found.len);
 
     return found[0..count];
+}
+
+/// Only an address of this machine takes a socket bound to it.
+fn isThisMachine(address: *const c.ENetAddress) bool {
+    const probe = c.enet_socket_create(c.ENET_SOCKET_TYPE_DATAGRAM);
+    if (probe == c.ENET_SOCKET_NULL) return false;
+
+    defer c.enet_socket_destroy(probe);
+    var where = address.*;
+    where.port = 0;
+
+    return c.enet_socket_bind(probe, &where) == 0;
 }
 
 fn start() OpenError!void {
@@ -977,6 +996,17 @@ test "ListSessions finds an ENet host on local UDP and keeps its versioned name"
     try testing.expectEqual(@as(usize, 1), found.len);
     try testing.expectEqualStrings(" (1.1) Dry Gulch", found[0].sessionName());
     try testing.expect(found[0].hostName().len != 0);
+}
+
+test "only this machine's addresses count as this machine" {
+    try start();
+    defer stop();
+    var address = std.mem.zeroes(c.ENetAddress);
+
+    try testing.expectEqual(0, c.enet_address_set_host(&address, "127.0.0.1"));
+    try testing.expect(isThisMachine(&address));
+    try testing.expectEqual(0, c.enet_address_set_host(&address, "192.0.2.1"));
+    try testing.expect(!isThisMachine(&address));
 }
 
 test "addresses name players and nothing else" {

@@ -688,12 +688,8 @@ const Tokens = struct {
 
     fn float(self: *Tokens) !f32 {
         const value: f32 = @bitCast(std.mem.readInt(u32, (try self.take(4))[0..4], .little));
-        if (!std.math.isFinite(value)) return error.InvalidLevelCoordinate;
 
-        const scaled = @as(f64, value) * 100.0 + 0.5;
-        if (scaled < -0x1.0p31 or scaled >= 0x1.0p31) return error.InvalidLevelCoordinate;
-
-        self.checksum +%= @bitCast(@as(i32, @intFromFloat(scaled)));
+        self.checksum +%= @bitCast(try coordinateHundredths(value));
 
         return value;
     }
@@ -718,6 +714,17 @@ const Tokens = struct {
         return tail[0..length];
     }
 };
+
+/// A level coordinate in hundredths, rounded as the level checksum counts
+/// it. A coordinate that is not a real number or does not fit is refused.
+pub fn coordinateHundredths(value: f32) error{InvalidLevelCoordinate}!i32 {
+    if (!std.math.isFinite(value)) return error.InvalidLevelCoordinate;
+
+    const scaled = @as(f64, value) * 100.0 + 0.5;
+    if (!inI32Range(scaled)) return error.InvalidLevelCoordinate;
+
+    return @intFromFloat(scaled);
+}
 
 pub fn angleFromDegrees(degrees: f32) !i16 {
     return truncateAngle(@as(f64, degrees) * 45.5112);
@@ -922,9 +929,24 @@ fn readWallTexture(reader: *Tokens) !TextureRef {
     return .{ .texture = texture, .offset = .{ .x = raw.x * 8.0, .z = raw.z * 8.0 } };
 }
 
+fn inI32Range(value: f64) bool {
+    const lower: f64 = std.math.minInt(i32);
+    const upper_exclusive: f64 = std.math.maxInt(i32) + 1;
+    return value >= lower and value < upper_exclusive;
+}
+
+test "level conversions check the signed range before truncating fractions" {
+    const lower: f64 = std.math.minInt(i32);
+    const upper: f64 = std.math.maxInt(i32);
+    try std.testing.expect(!inI32Range(lower - 0.5));
+    try std.testing.expect(inI32Range(lower));
+    try std.testing.expect(inI32Range(upper + 0.5));
+    try std.testing.expect(!inI32Range(upper + 1));
+    try std.testing.expect(!inI32Range(std.math.nan(f64)));
+}
+
 fn truncateAngle(value: f64) !i16 {
-    if (!std.math.isFinite(value) or value < -2147483648.0 or value >= 2147483648.0)
-        return error.InvalidLevelAngle;
+    if (!inI32Range(value)) return error.InvalidLevelAngle;
     const integer: i32 = @intFromFloat(value);
 
     return @truncate(integer);
