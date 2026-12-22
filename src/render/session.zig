@@ -5234,14 +5234,14 @@ test "queued sounds precede handcar admission and retain their captured listener
 
     try std.testing.expectEqual(fixture.value.active.len, active);
     try enemy_session.preload(session, a);
+
+    // The noise must reach only the victim, so nothing may be loaded after
+    // the other enemies are switched off.
+    for (session.loaded_actor_sectors) |loaded| try std.testing.expect(loaded);
+
     const victim = for (session.targets, 0..) |target, source| {
         if (target) |value| if (!value.sanchez and value.config.die_sound.len != 0) break source;
     } else return error.MissingOriginalEnemyPlacement;
-
-    for (session.actor_slots, 0..) |*slot, source| if (slot.*) |*actor| {
-        if (source != victim) actor.secondary_flags.enemy = false;
-        session.syncActor(source);
-    };
 
     session.player.sector = session.actor_slots[victim].?.sector;
     session.player.position = session.actor_slots[victim].?.position;
@@ -5258,6 +5258,9 @@ test "queued sounds precede handcar admission and retain their captured listener
         sound.stopAll();
         effects.clearRetainingCapacity();
         try effects.append(.{ .sound = .{ .basename = "thunk.wav", .priority = 64 } });
+
+        // Again each round: the first round may have made new actors.
+        keepOnlyEnemy(session, victim);
 
         const next_id = sound.engine.next_id;
         const target = &session.targets[victim].?;
@@ -5283,6 +5286,15 @@ test "queued sounds precede handcar admission and retain their captured listener
 
         try std.testing.expectEqual(next_id + 2, sound.engine.next_id);
     }
+}
+
+fn keepOnlyEnemy(session: *Session, victim: usize) void {
+    std.debug.assert(session.targets[victim] != null);
+
+    for (session.actor_slots, 0..) |*slot, source| if (slot.*) |*actor| {
+        if (source != victim) actor.secondary_flags.enemy = false;
+        session.syncActor(source);
+    };
 }
 
 test "live vertical tasks retain double-mirror wall heights" {
