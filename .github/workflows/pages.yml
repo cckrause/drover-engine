@@ -31,7 +31,7 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
 
-      # Sets EMSDK, which the build reads to find emcc.
+      # Sets EMSDK to the SDK installed for this run.
       - uses: mymindstorm/setup-emsdk@v14
         with:
           version: ${{ env.EMSCRIPTEN_VERSION }}
@@ -43,7 +43,9 @@ jobs:
         run: embuilder build sdl2
 
       - name: Build the web version
-        run: zig build web -Doptimize=small
+        # Include the SDK path in the build options so the cached build graph
+        # cannot retain the previous runner's temporary SDK directory.
+        run: zig build web -Doptimize=small -Demscripten="$EMSDK/upstream/emscripten"
 
       - name: Check the output
         run: |
