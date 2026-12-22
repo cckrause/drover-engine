@@ -4438,6 +4438,122 @@ test "Death Match host receives a Dry Gulch start from its server" {
     try std.testing.expectEqual(@as(u32, 0), startup.router.rejected);
 }
 
+test "refused network create messages leave the level as it was" {
+    const a = std.testing.allocator;
+    const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";
+    const message = @import("../network/message.zig");
+
+    const system = try fixtures.archive(path);
+    var startup = try campaign.Startup.initHost(
+        a,
+        .{
+            .basename = "DRYGULCH",
+            .location = "Dry Gulch",
+            .mode = 6,
+            .mode_name = "Death Match",
+            .game_name = "Outlaws",
+        },
+    );
+
+    defer startup.deinit(a);
+
+    startup.bindRouterParts(try system.find("LOCAL.MSG", 0));
+
+    const reference = @import("../network/reference_driver.zig");
+    var driver: reference.Driver = .{ .allocator = a };
+    defer driver.deinit();
+    var notes: reference.Game = .{ .allocator = a };
+    defer notes.deinit();
+    var opener: reference.Opener = .{ .driver = &driver, .game = &notes, .address = @splat(0x11) };
+
+    try std.testing.expect(try startup.connectHost(opener.provider()));
+    try startup.beginHost(a, path, system);
+
+    // Dry Gulch names a few objects that have no files; their warnings are expected.
+    const log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    const opened = Session.open(
+        @import("test_memory.zig").block(),
+        @import("test_memory.zig").scratch(),
+        path,
+        system,
+        &startup,
+    );
+
+    std.testing.log_level = log_level;
+
+    const session = try opened;
+    defer session.deinit();
+
+    const outside: u16 = @intCast(session.level.sectors.len);
+    const slot_count = session.actor_slots.len;
+
+    try std.testing.expectError(error.MalformedNetworkMessage, network_actors.createRequested(session, .{
+        .sector = outside,
+        .position = @splat(0),
+        .kind = 0,
+        .name = "GCANTEEN.ITM",
+    }));
+
+    try std.testing.expectEqual(slot_count, session.actor_slots.len);
+
+    // A pickup from this machine's own numbers, which each refused
+    // replacement below names.
+    const number: u32 = 1 << 11 | 0x700;
+    const base: message.ActorCreate = .{
+        .sector = 0,
+        .animation = 0,
+        .number = number,
+        .flags = 0,
+        .position = @splat(0),
+        .angles = @splat(0),
+        .kind = 0,
+        .short_70 = 0,
+        .short_72 = 0,
+        .word_74 = 0,
+        .words_7c = @splat(0),
+        .word_3c = 0,
+        .word_94 = 0,
+        .words_40 = @splat(0),
+        .entity = 0,
+        .costume = "",
+        .logic = "",
+        .item = "GCANTEEN",
+    };
+
+    try network_actors.receiveActorCreate(session, base);
+
+    const kept = switch (startup.database.find(number) orelse return error.TestUnexpectedResult) {
+        .actor => |index| index,
+        else => return error.TestUnexpectedResult,
+    };
+
+    var not_finite = base;
+    not_finite.position[1] = @bitCast(std.math.inf(f32));
+    var no_costume = base;
+    no_costume.entity = 0x10;
+    var no_item = base;
+    no_item.item = "NOSUCHITEM";
+
+    for ([_]message.ActorCreate{ not_finite, no_costume }) |value| try std.testing.expectError(
+        error.MalformedNetworkMessage,
+        network_actors.receiveActorCreate(session, value),
+    );
+
+    try std.testing.expectError(
+        error.NetworkActorWithoutItemNotPorted,
+        network_actors.receiveActorCreate(session, no_item),
+    );
+
+    try std.testing.expect(!session.removed_actors[kept]);
+    try std.testing.expect(session.actor_slots[kept] != null);
+    try std.testing.expectEqual(number, session.actor_numbers[kept]);
+    try std.testing.expectEqual(
+        @as(?network_database.Object, .{ .actor = kept }),
+        startup.database.find(number),
+    );
+}
+
 test "mission restart restores the current level with retained globals and constructor clocks" {
     const a = std.testing.allocator;
     const path = "inputs/OUTLAWS_CD1/OUTLAWS/OUTLAWS.LAB";

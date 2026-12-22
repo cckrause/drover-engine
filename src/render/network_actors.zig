@@ -203,13 +203,6 @@ pub fn actorMessage(session: anytype, index: usize, bytes: []u8) !void {
 pub fn deleteActor(session: anytype, index: usize) !void {
     if (index >= session.actor_slots.len or session.removed_actors[index] or session.actor_slots[index] == null) return error.MissingNetworkActor;
 
-    const number = session.actor_numbers[index];
-
-    if (number != 0) {
-        session.database.free(number, session.animation_time);
-        session.actor_numbers[index] = 0;
-    }
-
     const logic = session.actor_slots[index].?.logic_name;
     if (session.targets[index] != null) return error.NetworkActorDeleteNotPorted;
 
@@ -221,6 +214,13 @@ pub fn deleteActor(session: anytype, index: usize) !void {
         .object, .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .projectile_dispatch, .explosive_projectile_dispatch => {},
         else => return error.NetworkActorDeleteNotPorted,
     };
+
+    const number = session.actor_numbers[index];
+
+    if (number != 0) {
+        session.database.free(number, session.animation_time);
+        session.actor_numbers[index] = 0;
+    }
 
     try enemy_session.removeActor(session, index);
 
@@ -267,6 +267,8 @@ pub fn createItem(
 }
 
 pub fn createRequested(session: anytype, value: message.HaveServerCreate) !void {
+    if (value.sector >= session.level.sectors.len) return error.MalformedNetworkMessage;
+
     const position: level_module.Vec3 = .{
         .x = @bitCast(value.position[0]),
         .y = @bitCast(value.position[1]),
@@ -330,16 +332,9 @@ pub fn remoteWax(actor: Actor) bool {
 }
 
 pub fn receiveActorCreate(session: anytype, value: message.ActorCreate) !void {
+    // Everything that can refuse the message is checked before an actor with
+    // the same number is removed, so a refused copy leaves the old one alone.
     if (value.sector >= session.level.sectors.len) return error.MalformedNetworkMessage;
-
-    if (session.database.find(value.number)) |object| switch (object) {
-        .actor => |index| try deleteActor(session, index),
-        else => return error.NetworkActorOverOtherObject,
-    };
-
-    if (value.entity & 0x10 != 0) return createPlayer(session, value);
-
-    if (value.entity & 0x20 != 0) return error.NetworkModelActorNotPorted;
 
     const position: level_module.Vec3 = .{
         .x = @bitCast(value.position[0]),
@@ -352,6 +347,21 @@ pub fn receiveActorCreate(session: anytype, value: message.ActorCreate) !void {
         position.y,
         position.z,
     }) |coordinate| if (!std.math.isFinite(coordinate)) return error.MalformedNetworkMessage;
+
+    if (value.entity & 0x10 != 0) {
+        if (value.costume.len == 0) return error.MalformedNetworkMessage;
+        _ = try remoteBody(value);
+    } else {
+        if (value.entity & 0x20 != 0) return error.NetworkModelActorNotPorted;
+        if (value.item.len != 0) try item_spawn.checkNumbered(session, value.item);
+    }
+
+    if (session.database.find(value.number)) |object| switch (object) {
+        .actor => |index| try deleteActor(session, index),
+        else => return error.NetworkActorOverOtherObject,
+    };
+
+    if (value.entity & 0x10 != 0) return createPlayer(session, value);
 
     if (value.item.len == 0) return;
 

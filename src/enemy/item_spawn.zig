@@ -37,6 +37,30 @@ pub fn spawnNumbered(
     return spawnWith(session, name, place, number);
 }
 
+/// Refuses `name` the way `spawnNumbered` would before it changes anything:
+/// a network actor needs an item file whose constructor is ported.
+pub fn checkNumbered(session: anytype, name: []const u8) !void {
+    const basename = std.fs.path.stem(std.fs.path.basename(name));
+    var path_buffer: lab.NameBuffer = undefined;
+    const path = try lab.printName(&path_buffer, "{s}.ITM", .{basename});
+
+    try numberable(try itemFile(session, path));
+}
+
+fn numberable(item: ?*const Item) !void {
+    const value = item orelse return error.NetworkActorWithoutItemNotPorted;
+
+    if (value.function.len == 0 or std.ascii.eqlIgnoreCase(
+        value.function,
+        "Gen_New",
+    ) or std.ascii.eqlIgnoreCase(value.function, "Node_New") or
+        std.ascii.eqlIgnoreCase(
+            value.function,
+            "Sanchez_New",
+        ) or std.ascii.eqlIgnoreCase(value.function, "TwoFeathers_New"))
+        return error.NetworkActorConstructorNotPorted;
+}
+
 /// Borrows `name` from the spawn archives until it is parsed.
 fn borrow(session: anytype, name: []const u8) !ResourceStore.Borrowed {
     for ([_]Archive{
@@ -112,18 +136,7 @@ fn spawnWith(session: anytype, name: []const u8, place: lifecycle.Placement, giv
     const item = try itemFile(session, path);
     const object = descriptor(session, basename, place, .{});
 
-    if (given != null) {
-        const value = item orelse return error.NetworkActorWithoutItemNotPorted;
-        if (value.function.len == 0 or std.ascii.eqlIgnoreCase(
-            value.function,
-            "Gen_New",
-        ) or std.ascii.eqlIgnoreCase(value.function, "Node_New") or
-            std.ascii.eqlIgnoreCase(
-                value.function,
-                "Sanchez_New",
-            ) or std.ascii.eqlIgnoreCase(value.function, "TwoFeathers_New"))
-            return error.NetworkActorConstructorNotPorted;
-    }
+    if (given != null) try numberable(item);
 
     var sanchez_site: ?usize = null;
 
