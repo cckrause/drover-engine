@@ -136,6 +136,8 @@ pub fn span64(
     translation: ?*const [256]u8,
 ) !void {
     if (texels.len < 64 * 64) return error.UnsupportedSpanTextureSize;
+    // Bits above the mask would come from a stale register in the original.
+    if (texels.len > 1 << 28) return error.UnsupportedSpanTextureSize;
 
     var u: u32 = @bitCast(coords.u);
     var v: u32 = @bitCast(coords.v);
@@ -143,14 +145,22 @@ pub fn span64(
     const dv: u32 = @bitCast(coords.dv);
     var packed_uv = ((u << 10) & 0xffff0000) | ((v >> 6) & 0xffff);
     const packed_step = ((du << 10) & 0xffff0000) | ((dv >> 6) & 0xffff);
+    const size_mask: u32 = @intCast(texels.len - 1);
     var remaining = destination.len;
 
     while (remaining != 0) {
         remaining -= 1;
 
+        // The scalar span's first (rightmost) texel is found with a different
+        // bit layout masked by the texture size, not by 64x64. The two agree
+        // only for 4096-byte textures.
+        const first = remaining == destination.len - 1;
         const index = switch (arithmetic) {
             .mmx => ((u >> 16) & 0x3f) + ((v >> 10) & 0xfc0),
-            .scalar => ((packed_uv >> 22) + (packed_uv & 0xfc00)) >> 4,
+            .scalar => if (first)
+                (((packed_uv >> 10) << 6) | (packed_uv >> 26)) & size_mask
+            else
+                ((packed_uv >> 22) + (packed_uv & 0xfc00)) >> 4,
         };
 
         const source = texels[index];
@@ -297,6 +307,57 @@ test "scalar packed plane stepping retains cross-coordinate carry" {
 
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0, 0, 0, 189, 252 }, &mmx);
     try std.testing.expectEqualSlices(u8, &.{ 0, 0, 0, 0, 0, 0, 0, 0, 252 }, &scalar);
+}
+
+test "scalar span masks its first texel by the texture size" {
+    // A 4224-byte texture, as on Hideout's yard floor: mask 4223 keeps a
+    // fraction bit and one row bit, so only the rightmost pixel moves.
+    var texels: [4224]u8 = undefined;
+
+    for (&texels, 0..) |*value, i| value.* = @intCast(i % 251);
+
+    var pixels: [2]u8 = undefined;
+    const coords = SpanCoordinates{ .u = 0x00010040, .v = 0x00030000, .du = 0, .dv = 0 };
+
+    try span64(&pixels, &texels, coords, .scalar, null);
+
+    // Left pixel: texel 1 + 3 * 64 = 193. Rightmost: 1 + 64 + 4096 = 4161.
+    try std.testing.expectEqualSlices(u8, &.{ 193, 4161 % 251 }, &pixels);
+}
+
+test "span edge cases: no pixels, one pixel and a too-small texture" {
+    var texels: [4224]u8 = undefined;
+
+    for (&texels, 0..) |*value, i| value.* = @intCast(i % 251);
+
+    const coords = SpanCoordinates{ .u = 0x00010040, .v = 0x00030000, .du = 0, .dv = 0 };
+
+    for ([_]SpanArithmetic{ .scalar, .mmx }) |arithmetic| {
+        // Nothing to draw is not an error.
+        var empty: [0]u8 = .{};
+
+        try span64(&empty, &texels, coords, arithmetic, null);
+
+        // A one-pixel span is all first texel: only the scalar one masks it
+        // by the texture size.
+        var one = [1]u8{0xee};
+
+        try span64(&one, &texels, coords, arithmetic, null);
+        try std.testing.expectEqual(
+            @as(u8, if (arithmetic == .scalar) 4161 % 251 else 193),
+            one[0],
+        );
+
+        // One byte short of 64x64 is refused before anything is drawn.
+        var kept = [3]u8{ 1, 2, 3 };
+
+        try std.testing.expectError(
+            error.UnsupportedSpanTextureSize,
+            span64(&kept, texels[0 .. 64 * 64 - 1], coords, arithmetic, null),
+        );
+
+        try std.testing.expectEqualSlices(u8, &.{ 1, 2, 3 }, &kept);
+    }
 }
 
 test "column kernels match isolated reference at all three strides" {

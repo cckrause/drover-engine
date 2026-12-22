@@ -11,12 +11,12 @@ const std = @import("std");
 const level = @import("../../../assets/level.zig");
 const WallParts = @import("../../scene.zig").WallParts;
 const texture = @import("../../../assets/texture.zig");
+const fixtures = @import("../../../testing/fixtures.zig");
+const bits = @import("../../../util/bits.zig");
 const camera = @import("camera.zig");
 const math = @import("math.zig");
 const projection = @import("projection.zig");
 const raster = @import("raster.zig");
-const bits = @import("../../../util/bits.zig");
-const fixtures = @import("../../../testing/fixtures.zig");
 
 pub const Edge = extern struct {
     visited: u32 = 0,
@@ -302,6 +302,17 @@ pub const WindowList = struct {
     entries: [60]Portal = undefined,
     count: usize = 0,
     total_count: *usize,
+
+    /// Empties the list in place. Only the count and the total are set: a
+    /// struct literal writes all 60 entries too, which costs about 4% of a
+    /// frame when it runs for every drawn room.
+    pub fn reset(self: *WindowList, total_count: *usize) void {
+        // A new field must be set here too.
+        comptime std.debug.assert(@typeInfo(WindowList).@"struct".field_names.len == 3);
+
+        self.count = 0;
+        self.total_count = total_count;
+    }
 
     pub fn add(
         self: *WindowList,
@@ -873,7 +884,11 @@ pub fn drawOpen(
     if (ctx.window_bottom < math.integer(
         top.raw_first,
     ) and ctx.window_bottom < math.integer(top.last)) {
-        if (!render_flags.lower_opening) @memset(ctx.top_y[range_start..range_end], ctx.window_bottom);
+        if (!render_flags.lower_opening) @memset(
+            ctx.top_y[range_start..range_end],
+            ctx.window_bottom,
+        );
+
         const y = float(ctx.window_bottom + 1);
         try ctx.edges.add(y, 0, y, 0, left, count, render_flags);
         return depthRange(ctx, sector_index, projected);
@@ -890,7 +905,9 @@ pub fn drawOpen(
     if (math.integer(
         bottom.raw_first,
     ) < ctx.window_top and math.integer(bottom.last) < ctx.window_top) {
-        if (!upperOpening(render_flags)) @memset(ctx.bottom_y[range_start..range_end], ctx.window_top);
+        if (!upperOpening(
+            render_flags,
+        )) @memset(ctx.bottom_y[range_start..range_end], ctx.window_top);
 
         if (upperOpening(render_flags) and endpoints.sector_flags.sky_ceiling) @memset(
             ctx.top_y[range_start..range_end],
@@ -1089,7 +1106,9 @@ pub fn drawAdjoin(
 
     if (part != .upper) {
         if (lower_offscreen) {
-            if (!upperOpening(render_flags)) @memset(ctx.bottom_y[start..end], ctx.window_bottom + 1);
+            if (!upperOpening(
+                render_flags,
+            )) @memset(ctx.bottom_y[start..end], ctx.window_bottom + 1);
 
             if (part == .lower) {
                 var y = top.first;
@@ -1522,14 +1541,22 @@ test "wall raster paths match isolated reference routines" {
                 .height = if (generic) 32 else 64,
                 .pixels = texels[0..if (generic) 2048 else 4096],
                 .height_shift = if (generic) 5 else 6,
-                .flags = .{ .width_power_of_two = true, .height_power_of_two = true, .transparent = transparent },
+                .flags = .{
+                    .width_power_of_two = true,
+                    .height_power_of_two = true,
+                    .transparent = transparent,
+                },
             },
             .{
                 .width = 16,
                 .height = if (tall_overlay) 128 else 16,
                 .pixels = overlay_texels[0..if (tall_overlay) 2048 else 256],
                 .height_shift = if (tall_overlay) 7 else 4,
-                .flags = .{ .width_power_of_two = true, .height_power_of_two = true, .transparent = true },
+                .flags = .{
+                    .width_power_of_two = true,
+                    .height_power_of_two = true,
+                    .transparent = true,
+                },
             },
         };
 
@@ -1672,8 +1699,16 @@ test "wall raster paths match isolated reference routines" {
             .neighbor_lower1 = h[3][0],
             .neighbor_lower2 = h[3][1],
             .neighbor_upper_sloped = case.slopes.len != 0,
-            .sector_flags = if (std.mem.endsWith(u8, case.variant, "sky")) .{ .sky_ceiling = true, .sky_floor = true } else .{},
-            .neighbor_flags = if (std.mem.endsWith(u8, case.variant, "sky")) .{ .sky_ceiling_adjoin = true, .sky_floor_adjoin = true } else .{},
+            .sector_flags = if (std.mem.endsWith(
+                u8,
+                case.variant,
+                "sky",
+            )) .{ .sky_ceiling = true, .sky_floor = true } else .{},
+            .neighbor_flags = if (std.mem.endsWith(
+                u8,
+                case.variant,
+                "sky",
+            )) .{ .sky_ceiling_adjoin = true, .sky_floor_adjoin = true } else .{},
         };
 
         for (0..case.repeats) |_| {
@@ -1712,7 +1747,10 @@ test "wall raster paths match isolated reference routines" {
                 u8,
                 case.kind,
                 "open",
-            )) try drawOpen(&ctx, &windows, 0, p, endpoints, bits.from(WallParts, case.render_flags)) else {
+            )) try drawOpen(&ctx, &windows, 0, p, endpoints, bits.from(
+                WallParts,
+                case.render_flags,
+            )) else {
                 const part = std.meta.stringToEnum(AdjoinPart, case.kind).?;
                 drawAdjoin(
                     &ctx,

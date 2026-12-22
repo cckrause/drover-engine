@@ -145,7 +145,9 @@ menus and starts that mission.
 
 Useful flags: `--headless` (no window), `--frames N` (stop after N frames),
 `--snapshot frame.ppm`, `--movie FILE.SAN`, `--patch none|1.1|2.0`,
-`--installer`.
+`--installer`, `--monitor` (frames per second and memory in a level; F12
+turns it on and off), `--time-frames N` (with `--headless --start`: draws
+the level N more times and prints how long a frame took).
 
 To see what the fixed budget reserves, and the deepest stack of memory steps:
 

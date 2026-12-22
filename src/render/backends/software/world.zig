@@ -344,7 +344,10 @@ pub const Frame = struct {
 
         self.total_filtered += count;
 
-        var portals = walls.WindowList{ .total_count = &self.total_windows };
+        var portals: walls.WindowList = undefined;
+
+        portals.reset(&self.total_windows);
+
         const first_edge = self.edges.count;
 
         self.edges.view_top = window.top;
@@ -401,7 +404,15 @@ pub const Frame = struct {
                 }
             } else if (!self.active[sector_index][p.wall_index]) {
                 double_adjoins = true;
-                try self.adjoin(&ctx, &portals, sector_index, wall, p, .{ .double_adjoin = true }, .{ .top = parts.top });
+                try self.adjoin(
+                    &ctx,
+                    &portals,
+                    sector_index,
+                    wall,
+                    p,
+                    .{ .double_adjoin = true },
+                    .{ .top = parts.top },
+                );
 
                 // Between the two openings the mid texture is drawn as the
                 // lower opening's top part, which is always there.
