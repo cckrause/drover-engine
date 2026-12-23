@@ -8,11 +8,11 @@
 //! error here - there is no substitute texture.
 
 const std = @import("std");
-const bits = @import("../util/bits.zig");
 
+const fixtures = @import("../testing/fixtures.zig");
+const bits = @import("../util/bits.zig");
 const lab = @import("lab.zig");
 const texture = @import("texture.zig");
-const fixtures = @import("../testing/fixtures.zig");
 const Archive = @import("../platform/ResourceStore.zig").Archive;
 pub const Vec3 = @import("level.zig").Vec3;
 
@@ -239,14 +239,12 @@ pub const Model = struct {
             vertices[polygon.indices[0]],
         );
 
-        const vertex_normals = try a.alloc(Vec3, if (flags.smooth) vertices.len else 0);
-
-        for (vertex_normals, 0..) |*normal, index| normal.* = vertexNormal(
+        const vertex_normals = if (flags.smooth) try vertexNormals(
+            a,
             vertices,
             polygons,
             normals,
-            index,
-        );
+        ) else try a.alloc(Vec3, 0);
 
         return .{
             .vertices = vertices,
@@ -399,6 +397,26 @@ fn faceNormal(a: Vec3, b: Vec3, c: Vec3) Vec3 {
         .y = f(@as(f64, dy) / length + a.y),
         .z = f(@as(f64, dz) / length + a.z),
     };
+}
+
+/// One normal endpoint per corner, made from the faces that use it, as a
+/// model shaded per corner gets them when it loads.
+pub fn vertexNormals(
+    a: std.mem.Allocator,
+    vertices: []const Vec3,
+    polygons: []const Polygon,
+    face_normals: []const Vec3,
+) ![]Vec3 {
+    const result = try a.alloc(Vec3, vertices.len);
+
+    for (result, 0..) |*normal, index| normal.* = vertexNormal(
+        vertices,
+        polygons,
+        face_normals,
+        index,
+    );
+
+    return result;
 }
 
 fn vertexNormal(

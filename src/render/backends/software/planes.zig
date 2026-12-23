@@ -17,6 +17,7 @@ const math = @import("math.zig");
 const kernels = @import("plane_raster.zig");
 const raster = @import("raster.zig");
 const walls = @import("walls.zig");
+const StepRecorder = @import("StepRecorder.zig");
 
 pub const Side = enum { ceiling, floor };
 
@@ -79,6 +80,10 @@ pub const Context = struct {
     bottom_limit: i32,
     lighting: walls.Lighting,
     arithmetic: raster.SpanArithmetic,
+    /// Where each open floor or ceiling row run started, one per view row.
+    row_starts: []i32,
+    /// Set only by the tool that records the drawing order for docs/render.
+    steps: ?*StepRecorder = null,
 };
 
 const FlatMapping = struct {
@@ -138,123 +143,204 @@ const FlatMapping = struct {
     }
 };
 
-const Spans = struct {
+/// Finds a floor's or ceiling's row runs in one pass across the window's
+/// columns. Each column covers the rows from the window's edge up to a
+/// limit; a row's run opens at the first column that reaches it and closes
+/// at the last one before the plane pulls back past it.
+///
+/// Where a wall's outline crosses a row, the outline's slope decides more
+/// than the column values do. Where the plane grows to the right (an
+/// opening outline), a row once reached stays reached to the outline's end,
+/// the window's last column always counts as reached, a run breaks where the
+/// outline starts, and columns before it count as not reached. Where the
+/// plane shrinks (a closing outline), a row once missed stays missed to the
+/// outline's end, the window's last column never counts, and columns before
+/// it count as reached.
+const Runs = struct {
     ctx: Context,
     side: Side,
-    row: i32,
-    index: usize = 0,
-    cursor: i32,
+    step_kind: StepRecorder.Kind,
+    first_row: i32,
+    last_row: i32,
 
-    fn init(ctx: Context, side: Side, row: i32) Spans {
-        return .{ .ctx = ctx, .side = side, .row = row, .cursor = ctx.window.left };
+    const Outline = enum { opening, closing, level };
+
+    fn init(ctx: Context, side: Side, sloped: bool) Runs {
+        return .{
+            .ctx = ctx,
+            .side = side,
+            .step_kind = switch (side) {
+                .ceiling => if (sloped) .ceiling_slope else .ceiling_flat,
+                .floor => if (sloped) .floor_slope else .floor_flat,
+            },
+            .first_row = if (side == .ceiling) ctx.window.top else ctx.bottom_limit,
+            .last_row = if (side == .ceiling) ctx.top_limit else ctx.window.bottom,
+        };
     }
 
-    fn advance(self: *Spans) void {
-        self.cursor = self.ctx.edges[self.index].right +% 1;
-        self.index += 1;
-    }
+    /// Hands every run, cut back at its ends to the window, to `drawer.span`.
+    fn draw(self: Runs, drawer: anytype) !void {
+        if (self.last_row < self.first_row) return;
 
-    fn column(self: Spans, x: i32) !i32 {
-        const array = if (self.side == .ceiling) self.ctx.top_y else self.ctx.bottom_y;
-        if (x < 0 or x >= array.len) return error.InvalidPlaneEdgeColumn;
+        const count: usize = @intCast(@as(i64, self.last_row) - self.first_row + 1);
+        if (count > self.ctx.row_starts.len) return error.PlaneRowsExceedWorkspace;
 
-        return array[@intCast(x)];
-    }
+        const starts = self.ctx.row_starts[0..count];
+        const edges = self.ctx.edges;
+        var open: usize = 0;
+        var index: usize = 0;
+        // The furthest (opening) or nearest (closing) value of the current
+        // outline's columns so far.
+        var running: i64 = 0;
+        var x = self.ctx.window.left;
 
-    fn next(self: *Spans) !?Span {
-        if (self.index >= self.ctx.edges.len) return null;
+        while (x <= self.ctx.window.right) : (x += 1) {
+            while (index < edges.len and edges[index].right < x) index += 1;
 
-        var found = false;
-        var start: i32 = undefined;
+            var covered: usize = 0;
 
-        while (true) {
-            const edge = self.ctx.edges[self.index];
-            const wholly_outside = if (self.side == .ceiling) self.row < edge.top_min else edge.bottom_max < self.row;
-            const crosses = if (self.side == .ceiling) self.row < edge.top_max else edge.bottom_min < self.row;
+            if (index < edges.len) {
+                const edge = edges[index];
+                const shape = self.outline(edge);
+                var value: i64 = undefined;
 
-            if (wholly_outside) {
-                start = self.cursor;
-                self.advance();
-                found = true;
-                break;
-            } else if (crosses) {
-                const simple = if (self.side == .ceiling) math.signedBits(
-                    edge.top_step,
-                ) < 1 else math.unsignedBits(edge.bottom_step) < 0x80000001;
-
-                if (simple) {
-                    start = self.cursor;
+                if (x < edge.left) {
+                    value = if (shape == .closing) self.reached() else self.missed();
                 } else {
-                    start = edge.left;
+                    value = try self.column(x);
 
-                    while (start < self.ctx.window.right) : (start += 1) {
-                        const value = try self.column(start);
-                        const keep = if (self.side == .ceiling) value < self.row else if (math.signedBits(edge.bottom_step) < 1) self.row < value else value <= self.row;
-                        if (!keep) break;
-                    }
+                    if (x == edge.left) {
+                        running = value;
+                        if (shape == .opening) try self.breakRuns(drawer, edge, starts[0..open], x);
+                    } else running = switch (shape) {
+                        .opening => self.further(running, value),
+                        .closing => self.nearer(running, value),
+                        .level => value,
+                    };
 
-                    self.advance();
+                    value = if (x == self.ctx.window.right) switch (shape) {
+                        .opening => self.reached(),
+                        .closing => self.missed(),
+                        .level => running,
+                    } else running;
                 }
 
-                found = true;
-                break;
-            } else {
-                self.advance();
-
-                if (self.index >= self.ctx.edges.len) {
-                    start = self.cursor;
-                    break;
-                }
+                covered = self.depth(self.limit(edge, value), count);
             }
+
+            if (covered < open) {
+                for (covered..open) |depth_index| try self.close(
+                    drawer,
+                    depth_index,
+                    starts[depth_index],
+                    x - 1,
+                );
+            } else for (open..covered) |depth_index| {
+                starts[depth_index] = x;
+            }
+
+            open = covered;
         }
 
-        var end = self.cursor;
+        for (0..open) |depth_index| try self.close(
+            drawer,
+            depth_index,
+            starts[depth_index],
+            self.ctx.window.right,
+        );
+    }
 
-        if (self.index < self.ctx.edges.len) {
-            while (true) {
-                const edge = self.ctx.edges[self.index];
-                const wholly_outside = if (self.side == .ceiling) self.row < edge.top_min else edge.bottom_max < self.row;
-                const crosses = if (self.side == .ceiling) self.row < edge.top_max else edge.bottom_min < self.row;
+    /// Whether the plane grows or shrinks to the right behind `edge`, from
+    /// the sign bits of the outline's step.
+    fn outline(self: Runs, edge: walls.Edge) Outline {
+        const step = if (self.side == .ceiling) edge.top_step else -edge.bottom_step;
+        if (math.signedBits(step) >= 1) return .opening;
+        if (math.unsignedBits(step) >= 0x80000001) return .closing;
 
-                if (wholly_outside) {
-                    self.advance();
-                    end = self.cursor;
-                    if (self.index >= self.ctx.edges.len) break;
-                } else {
-                    end = self.cursor;
+        return .level;
+    }
 
-                    if (crosses) {
-                        const simple = if (self.side == .ceiling) math.unsignedBits(
-                            edge.top_step,
-                        ) < 0x80000001 else math.signedBits(edge.bottom_step) < 1;
+    /// Ends the open runs of the rows `edge` crosses just before its first
+    /// column; they start again there if the plane still covers them.
+    fn breakRuns(self: Runs, drawer: anytype, edge: walls.Edge, starts: []i32, x: i32) !void {
+        const first: i64, const last: i64 = if (self.side == .ceiling)
+            .{ @as(i64, edge.top_min) - self.first_row, @as(i64, edge.top_max) - 1 - self.first_row }
+        else
+            .{ @as(i64, self.last_row) - edge.bottom_max, @as(i64, self.last_row) - edge.bottom_min - 1 };
 
-                        if (simple) break;
+        var depth_index = @max(first, 0);
 
-                        end = edge.left;
+        while (depth_index <= last and depth_index < starts.len) : (depth_index += 1) {
+            const at: usize = @intCast(depth_index);
+            try self.close(drawer, at, starts[at], x - 1);
+            starts[at] = x;
+        }
+    }
 
-                        while (end < self.ctx.window.right) : (end += 1) {
-                            const value = try self.column(end);
-                            const keep = if (self.side == .ceiling)
-                                (if (math.signedBits(
-                                    edge.top_step,
-                                ) < 1) self.row <= value else value < self.row)
-                            else
-                                value <= self.row;
+    fn column(self: Runs, x: i32) !i64 {
+        const values = if (self.side == .ceiling) self.ctx.top_y else self.ctx.bottom_y;
+        if (x < 0 or x >= values.len) return error.InvalidPlaneEdgeColumn;
 
-                            if (!keep) break;
-                        }
-                    }
+        return values[@intCast(x)];
+    }
 
-                    self.advance();
-                    break;
-                }
-            }
-        } else if (!found) return null;
+    /// A column value past every row the plane can have, and one short of
+    /// all of them.
+    fn reached(self: Runs) i64 {
+        return if (self.side == .ceiling) std.math.maxInt(i32) + 1 else std.math.minInt(i32) - 1;
+    }
 
-        var result = Span{ .left = start, .right = end -% 1 };
-        try self.ctx.window.clip(&result, self.row);
+    fn missed(self: Runs) i64 {
+        return if (self.side == .ceiling) std.math.minInt(i32) - 1 else std.math.maxInt(i32) + 1;
+    }
 
-        return result;
+    fn further(self: Runs, a: i64, b: i64) i64 {
+        return if (self.side == .ceiling) @max(a, b) else @min(a, b);
+    }
+
+    fn nearer(self: Runs, a: i64, b: i64) i64 {
+        return if (self.side == .ceiling) @min(a, b) else @max(a, b);
+    }
+
+    /// The row the plane reaches behind `edge` for a column value: the last
+    /// ceiling row, or the first floor row. Rows the outline clears at both
+    /// ends always belong to the plane, rows it covers at both ends never
+    /// do, and in between the value decides.
+    fn limit(self: Runs, edge: walls.Edge, value: i64) i64 {
+        return switch (self.side) {
+            .ceiling => @max(@as(i64, edge.top_min) - 1, @min(@as(i64, edge.top_max) - 1, value)),
+            .floor => @min(
+                @as(i64, edge.bottom_max) + 1,
+                @max(@as(i64, edge.bottom_min) + 1, value),
+            ),
+        };
+    }
+
+    /// How many of the plane's rows a column covers, counted from the
+    /// window's edge: down from the top for a ceiling, up from the bottom
+    /// for a floor.
+    fn depth(self: Runs, row_limit: i64, count: usize) usize {
+        const covered = if (self.side == .ceiling)
+            row_limit - self.first_row + 1
+        else
+            @as(i64, self.last_row) - row_limit + 1;
+
+        return @intCast(std.math.clamp(covered, 0, @as(i64, @intCast(count))));
+    }
+
+    fn close(self: Runs, drawer: anytype, depth_index: usize, left: i32, right: i32) !void {
+        const offset: i32 = @intCast(depth_index);
+        const row = if (self.side == .ceiling) self.first_row + offset else self.last_row - offset;
+        if (right < left) return;
+
+        var span = Span{ .left = left, .right = right };
+
+        try self.ctx.window.clip(&span, row);
+        if (span.right < span.left) return;
+
+        try drawer.span(row, span);
+
+        if (self.ctx.steps) |steps| steps.row(self.step_kind, row);
     }
 };
 
@@ -326,42 +412,68 @@ fn drawFlat(
         overlay.angle,
     );
 
-    const first_y = if (side == .ceiling) ctx.window.top else ctx.bottom_limit;
-    const last_y = if (side == .ceiling) ctx.top_limit else ctx.window.bottom;
-    var y = first_y;
+    const runs = Runs.init(ctx, side, false);
 
-    while (y <= last_y) : (y += 1) {
-        const index = y - ctx.view.horizon + ctx.view.center_y + ctx.view.height * 16;
-        if (index < 0 or index >= ctx.view.row_reciprocal.len) return error.InvalidPlaneProjection;
+    // Every row in the range needs a distance, even one no run reaches.
+    if (runs.first_row <= runs.last_row) {
+        _ = try rowReciprocal(ctx.view, runs.first_row);
+        _ = try rowReciprocal(ctx.view, runs.last_row);
+    }
 
-        const reciprocal = ctx.view.row_reciprocal[@intCast(index)];
-        var spans = Spans.init(ctx, side, y);
+    const Drawer = struct {
+        ctx: Context,
+        texels: []const u8,
+        mapping: FlatMapping,
+        overlay_texture: ?*const texture.Texture,
+        overlay_mapping: FlatMapping,
+        height_focal: f32,
+        full_bright: bool,
 
-        while (try spans.next()) |span| {
-            if (span.right < span.left) continue;
-
-            const pixels = try destination(ctx, span, y);
-            const x: f32 = @floatFromInt(span.right - ctx.view.center_x);
-            const translation = if (side == .floor and sector.flags.full_bright_floor) null else try kernels.lightTable(ctx.lighting, math.fixed(math.mul(reciprocal, height_focal)));
+        fn span(self: @This(), y: i32, run: Span) !void {
+            const reciprocal = try rowReciprocal(self.ctx.view, y);
+            const pixels = try destination(self.ctx, run, y);
+            const x: f32 = @floatFromInt(run.right - self.ctx.view.center_x);
+            const translation = if (self.full_bright)
+                null
+            else
+                try self.ctx.lighting.planeTable(math.fixed(math.mul(reciprocal, self.height_focal)));
 
             try raster.span64(
                 pixels,
-                override_texels orelse tex.pixels,
-                mapping.coordinates(x, reciprocal),
-                ctx.arithmetic,
+                self.texels,
+                self.mapping.coordinates(x, reciprocal),
+                self.ctx.arithmetic,
                 translation,
             );
 
-            if (overlay_texture) |overlay_tex|
+            if (self.overlay_texture) |overlay_tex|
                 try kernels.overlay(
                     pixels,
                     overlay_tex.pixels,
                     overlay_tex.width,
-                    overlay_mapping.coordinates(x, reciprocal),
+                    self.overlay_mapping.coordinates(x, reciprocal),
                     translation,
                 );
         }
-    }
+    };
+
+    try runs.draw(Drawer{
+        .ctx = ctx,
+        .texels = override_texels orelse tex.pixels,
+        .mapping = mapping,
+        .overlay_texture = overlay_texture,
+        .overlay_mapping = overlay_mapping,
+        .height_focal = height_focal,
+        .full_bright = side == .floor and sector.flags.full_bright_floor,
+    });
+}
+
+/// One over a screen row's distance from the horizon, from the view's table.
+fn rowReciprocal(view: *const camera.View, y: i32) !f32 {
+    const index = @as(i64, y) - view.horizon + view.center_y + @as(i64, view.height) * 16;
+    if (index < 0 or index >= view.row_reciprocal.len) return error.InvalidPlaneProjection;
+
+    return view.row_reciprocal[@intCast(index)];
 }
 
 fn drawSlope(
@@ -386,107 +498,126 @@ fn drawSlope(
 
     const plane = if (side == .ceiling) sector.ceiling else sector.floor;
     const tex = try getTexture(ctx, plane.texture);
-    const sine = view.sin_yaw;
-    const cosine = view.cos_yaw;
-    const u_axis = math.add(math.mul(sine, slope.u_axis.z), math.mul(cosine, slope.u_axis.x));
-    const u_forward = math.sub(math.mul(cosine, slope.u_axis.z), math.mul(sine, slope.u_axis.x));
-    const v_axis = math.add(math.mul(sine, slope.v_axis.z), math.mul(cosine, slope.v_axis.x));
-    const v_forward = math.sub(math.mul(cosine, slope.v_axis.z), math.mul(sine, slope.v_axis.x));
-    const denominator_step = math.add(
-        math.mul(sine, slope.coeff_z),
-        math.mul(cosine, slope.coeff_x),
-    );
+    const mapping = SlopeMapping.init(view, slope, plane.offset);
+    const lighting: ?walls.Lighting = if (ctx.lighting.color_map == null or (side == .floor and sector.flags.full_bright_floor)) null else ctx.lighting;
+    const Drawer = struct {
+        ctx: Context,
+        texels: []const u8,
+        lighting: ?walls.Lighting,
+        mapping: SlopeMapping,
 
-    const denominator_forward = math.sub(
-        math.mul(slope.coeff_z, cosine),
-        math.mul(sine, slope.coeff_x),
-    );
+        fn span(self: @This(), y: i32, run: Span) !void {
+            try kernels.perspective(
+                try destination(self.ctx, run, y),
+                self.texels,
+                self.mapping.at(self.ctx.view, run.left, y),
+                self.lighting,
+                math.mul(self.ctx.view.focal, 0.125),
+            );
+        }
+    };
 
-    const world_z = math.sub(slope.origin.z, view.z);
-    const world_x = math.sub(slope.origin.x, view.x);
-    const local_x = math.add(math.mul(sine, world_z), math.mul(cosine, world_x));
-    const local_y = math.sub(slope.origin.y, view.y);
-    const local_z = math.sub(math.mul(world_z, cosine), math.mul(sine, world_x));
-    // Sums keep the original's grouping: with truncating arithmetic a
-    // different grouping can change the last bit.
-    const u_offset = math.mul(
-        math.add(
-            math.add(
-                math.add(math.mul(local_z, u_forward), math.mul(u_axis, local_x)),
-                math.mul(slope.u_axis.y, local_y),
-            ),
-            plane.offset.x,
-        ),
-        8.0,
-    );
+    try Runs.init(ctx, side, true).draw(Drawer{
+        .ctx = ctx,
+        .texels = override_texels orelse tex.pixels,
+        .lighting = lighting,
+        .mapping = mapping,
+    });
+}
 
-    const v_offset = math.mul(
-        math.add(
-            math.add(
-                math.add(math.mul(v_forward, local_z), math.mul(v_axis, local_x)),
-                math.mul(slope.v_axis.y, local_y),
-            ),
-            plane.offset.z,
-        ),
-        8.0,
-    );
+/// A sloped plane's texture axes and depth turned to the camera. A screen
+/// point's texture position is (u / d, v / d) and its depth ratio
+/// numerator / d, where u, v and d change linearly across the screen.
+const SlopeMapping = struct {
+    u_axis: f32,
+    u_forward: f32,
+    u_rise: f32,
+    u_offset: f32,
+    v_axis: f32,
+    v_forward: f32,
+    v_rise: f32,
+    v_offset: f32,
+    denominator_step: f32,
+    denominator_forward: f32,
+    numerator: f32,
+    derivative: f32,
 
-    const numerator = math.mul(
-        math.add(
+    fn init(view: *const camera.View, slope: scene.Slope, offset: level.Vec2) SlopeMapping {
+        const sine = view.sin_yaw;
+        const cosine = view.cos_yaw;
+        const u_axis = math.add(math.mul(sine, slope.u_axis.z), math.mul(cosine, slope.u_axis.x));
+        const u_forward = math.sub(math.mul(cosine, slope.u_axis.z), math.mul(sine, slope.u_axis.x));
+        const v_axis = math.add(math.mul(sine, slope.v_axis.z), math.mul(cosine, slope.v_axis.x));
+        const v_forward = math.sub(math.mul(cosine, slope.v_axis.z), math.mul(sine, slope.v_axis.x));
+        const denominator_step = math.add(math.mul(sine, slope.coeff_z), math.mul(cosine, slope.coeff_x));
+        const denominator_forward = math.sub(math.mul(slope.coeff_z, cosine), math.mul(sine, slope.coeff_x));
+        // The plane's origin in camera space.
+        const world_z = math.sub(slope.origin.z, view.z);
+        const world_x = math.sub(slope.origin.x, view.x);
+        const local_x = math.add(math.mul(sine, world_z), math.mul(cosine, world_x));
+        const local_y = math.sub(slope.origin.y, view.y);
+        const local_z = math.sub(math.mul(world_z, cosine), math.mul(sine, world_x));
+        // Sums keep their grouping: with truncating arithmetic another
+        // grouping can change the last bit.
+        const u_offset = math.mul(math.add(math.add(
+            math.add(math.mul(local_z, u_forward), math.mul(u_axis, local_x)),
+            math.mul(slope.u_axis.y, local_y),
+        ), offset.x), 8.0);
+        const v_offset = math.mul(math.add(math.add(
+            math.add(math.mul(v_forward, local_z), math.mul(v_axis, local_x)),
+            math.mul(slope.v_axis.y, local_y),
+        ), offset.z), 8.0);
+        const numerator = math.mul(math.add(
             math.add(math.mul(local_x, denominator_step), math.mul(denominator_forward, local_z)),
             local_y,
-        ),
-        8.0,
-    );
+        ), 8.0);
 
-    const derivative = -math.mul(numerator, denominator_step);
-    const lighting: ?walls.Lighting = if (ctx.lighting.color_map == null or (side == .floor and sector.flags.full_bright_floor)) null else ctx.lighting;
-    var y = if (side == .ceiling) ctx.window.top else ctx.bottom_limit;
-    const last_y = if (side == .ceiling) ctx.top_limit else ctx.window.bottom;
-
-    while (y <= last_y) : (y += 1) {
-        var spans = Spans.init(ctx, side, y);
-
-        while (try spans.next()) |span| {
-            if (span.right < span.left) continue;
-
-            const x: f32 = @floatFromInt(span.left - view.center_x);
-            const row: f32 = @floatFromInt(view.horizon - y);
-            const denominator = math.add(
-                math.add(math.mul(denominator_step, x), math.mul(view.focal, denominator_forward)),
-                row,
-            );
-
-            const u = math.add(
-                math.add(math.mul(u_axis, x), math.mul(view.focal, u_forward)),
-                math.mul(slope.u_axis.y, row),
-            );
-
-            const v = math.add(
-                math.add(math.mul(view.focal, v_forward), math.mul(row, slope.v_axis.y)),
-                math.mul(x, v_axis),
-            );
-
-            try kernels.perspective(try destination(
-                ctx,
-                span,
-                y,
-            ), override_texels orelse tex.pixels, .{
-                .numerator = numerator,
-                .derivative = derivative,
-                .u_offset = u_offset,
-                .v_offset = v_offset,
-                .u_axis = u_axis,
-                .v_axis = v_axis,
-                .denominator_step = denominator_step,
-                .u = u,
-                .v = v,
-                .denominator = denominator,
-                .inverse = math.div(1.0, denominator),
-            }, lighting, math.mul(view.focal, 0.125));
-        }
+        return .{
+            .u_axis = u_axis,
+            .u_forward = u_forward,
+            .u_rise = slope.u_axis.y,
+            .u_offset = u_offset,
+            .v_axis = v_axis,
+            .v_forward = v_forward,
+            .v_rise = slope.v_axis.y,
+            .v_offset = v_offset,
+            .denominator_step = denominator_step,
+            .denominator_forward = denominator_forward,
+            .numerator = numerator,
+            .derivative = -math.mul(numerator, denominator_step),
+        };
     }
-}
+
+    /// The perspective state at screen column `left` of row `y`.
+    fn at(self: SlopeMapping, view: *const camera.View, left: i32, y: i32) kernels.Perspective {
+        const x: f32 = @floatFromInt(left - view.center_x);
+        const row: f32 = @floatFromInt(view.horizon - y);
+        const denominator = math.add(
+            math.add(math.mul(self.denominator_step, x), math.mul(view.focal, self.denominator_forward)),
+            row,
+        );
+
+        return .{
+            .numerator = self.numerator,
+            .derivative = self.derivative,
+            .u_offset = self.u_offset,
+            .v_offset = self.v_offset,
+            .u_axis = self.u_axis,
+            .v_axis = self.v_axis,
+            .denominator_step = self.denominator_step,
+            .u = math.add(
+                math.add(math.mul(self.u_axis, x), math.mul(view.focal, self.u_forward)),
+                math.mul(self.u_rise, row),
+            ),
+            .v = math.add(
+                math.add(math.mul(view.focal, self.v_forward), math.mul(row, self.v_rise)),
+                math.mul(x, self.v_axis),
+            ),
+            .denominator = denominator,
+            .inverse = math.div(1.0, denominator),
+        };
+    }
+};
 
 fn drawSky(ctx: Context, sector: *const level.Sector, side: Side) !void {
     const view = ctx.view;
@@ -549,6 +680,8 @@ fn drawSky(ctx: Context, sector: *const level.Sector, side: Side) !void {
             .v = v,
             .dv = dv,
         }, null);
+
+        if (ctx.steps) |steps| steps.column(if (side == .ceiling) .ceiling_sky else .floor_sky, index);
     }
 }
 
@@ -618,10 +751,17 @@ test "flat, sloped and sky planes match isolated reference frames" {
     }
 
     const edges = [_]walls.Edge{
-        walls.Edge.init(16, 23.875, 0.125, 32, 24.125, -0.125, 0, 64, false),
+        walls.Edge.between(
+            .{ .first = 16, .last = 23.875, .step = 0.125, .start = 16 },
+            .{ .first = 32, .last = 24.125, .step = -0.125, .start = 32 },
+            0,
+            64,
+            false,
+        ),
     };
 
     var pixels: [64 * 48]u8 = undefined;
+    var row_starts: [48]i32 = undefined;
     const ctx = Context{
         .pixels = &pixels,
         .view = &view,
@@ -653,6 +793,7 @@ test "flat, sloped and sky planes match isolated reference frames" {
             .depth_map = null,
         },
         .arithmetic = .scalar,
+        .row_starts = &row_starts,
     };
 
     const cases = .{

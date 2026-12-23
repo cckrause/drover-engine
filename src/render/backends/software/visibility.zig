@@ -1,10 +1,6 @@
-//! Which parts of a wall are visible: the half-plane tests for a wall being
-//! entered, and the resolution of overlapping projected intervals.
-//!
-//! Intervals are resolved in source order and a piece that gets split is
-//! revisited, so a wall can contribute several spans. The comparisons
-//! include equality on purpose - two walls that project onto the exact same
-//! interval have a defined winner.
+//! Wall sorting: which of a room's walls are seen, and in which columns.
+//! The rules, including the habits that make the result depend on the order
+//! of the walls, are in docs/render.md, "Wall sorting".
 
 const std = @import("std");
 
@@ -14,129 +10,126 @@ const Vec2 = projection.Vec2;
 
 pub const Wall = struct {
     projected: projection.ProjectedWall,
+    /// The wall's corners in camera space, before cutting.
     first: Vec2,
     second: Vec2,
+    /// The walk is looking through this wall right now.
     active: bool = false,
 };
 
+/// The columns a room is seen through, and the distance its walls must
+/// reach past to count.
 pub const Window = struct { left: i32, right: i32, minimum_z: f32 };
 
+/// Split pieces kept while sorting one room.
+const max_pieces = 40;
+const slack: f32 = 0.001;
+
+/// The walls of a room whose walls can't hide each other (one closed outline
+/// turning one way), in stored order, starting where their left columns
+/// begin to rise. Returns how many went to `output`.
+pub fn convex(source: []const Wall, output: []Wall, window: Window, entrance: ?Wall) usize {
+    if (source.len == 0 or output.len == 0) return 0;
+
+    var start: usize = 0;
+    const last = source.len - 1;
+
+    if (source.len > 1 and left(source[last]) < left(source[0])) {
+        start = last;
+        while (start > 0 and left(source[start - 1]) <= left(source[start])) start -= 1;
+    }
+
+    var count: usize = 0;
+
+    for (0..source.len) |i| {
+        var wall = source[(start + i) % source.len];
+
+        if (!passes(wall, window, entrance) or left(wall) > right(wall)) continue;
+
+        clampTo(&wall, window);
+        output[count] = wall;
+        count += 1;
+        if (count == output.len) break;
+    }
+
+    return count;
+}
+
+/// The walls seen in each column of the window. Walls are placed one at a
+/// time in stored order; where a new wall shares columns with one already
+/// placed, the one behind is cut back or split. Split pieces are placed
+/// again at the end. Returns how many went to `output`, in placing order.
 pub fn filter(source: []const Wall, output: []Wall, window: Window, entrance: ?Wall) usize {
     if (source.len == 0 or output.len == 0) return 0;
 
-    var splits: [40]Wall = undefined;
-    var split_count: usize = 0;
+    var pieces: [max_pieces]Wall = undefined;
+    var piece_count: usize = 0;
     var count: usize = 0;
-    var cursor: usize = 0;
-    const origin: Vec2 = .{ .x = 0, .z = 0 };
+    var next: usize = 0;
 
-    while (cursor < source.len + split_count) : (cursor += 1) {
-        var new = if (cursor < source.len) source[cursor] else splits[cursor - source.len];
+    while (next < source.len + piece_count) : (next += 1) {
+        var new = if (next < source.len) source[next] else pieces[next - source.len];
 
-        if (new.active or !(window.minimum_z < new.projected.z1 or window.minimum_z < new.projected.z2) or
-            new.projected.visible_left > window.right or window.left > new.projected.visible_right or
-            !throughEntrance(new, entrance)) continue;
+        if (!passes(new, window, entrance)) continue;
 
-        new.projected.visible_left = @max(new.projected.visible_left, window.left);
-        new.projected.visible_right = @min(new.projected.visible_right, window.right);
+        clampTo(&new, window);
 
-        var discard = false;
+        var dropped = false;
         var i: usize = 0;
 
-        while (i < count and !discard) {
+        while (i < count and !dropped) {
             const old = &output[i];
-            const nl = new.projected.visible_left;
-            const nr = new.projected.visible_right;
-            const ol = old.projected.visible_left;
-            const oright = old.projected.visible_right;
 
-            if (nl > oright or ol > nr) {
-                i += 1;
-                continue;
-            }
-
-            if (ol < nl or nr < oright) {
-                if (nl < ol or oright < nr) {
-                    if (nr < ol or oright <= nr) {
-                        var old_in_front: bool = undefined;
-
-                        if (@min(old.first.z, old.second.z) <= @max(new.first.z, new.second.z) and
-                            @min(new.first.z, new.second.z) <= @max(old.first.z, old.second.z))
-                        {
-                            old_in_front = projection.sameSide(
-                                old.first,
-                                old.second,
-                                new.first,
-                                origin,
-                            ) == 0 or
-                                projection.sameSide(new.first, new.second, old.second, origin) != 0;
-                        } else {
-                            old_in_front = old.second.z <= new.first.z;
-                        }
-
-                        if (old_in_front) new.projected.visible_left = oright + 1 else old.projected.visible_right = nl - 1;
-                    } else {
-                        var old_in_front: bool = undefined;
-
-                        if (@min(old.first.z, old.second.z) <= @max(new.first.z, new.second.z) and
-                            @min(new.first.z, new.second.z) <= @max(old.first.z, old.second.z))
-                        {
-                            old_in_front = projection.sameSide(
-                                old.first,
-                                old.second,
-                                new.second,
-                                origin,
-                            ) == 0 or
-                                projection.sameSide(new.first, new.second, old.first, origin) != 0;
-                        } else {
-                            old_in_front = old.first.z <= new.second.z;
-                        }
-
-                        if (old_in_front) new.projected.visible_right = ol - 1 else old.projected.visible_left = nr + 1;
-                    }
-                } else if (newInFront(new, old.*)) {
-                    if (ol < nl) {
-                        if (nr < oright) {
-                            if (split_count == 40) {
-                                discard = true;
-                            } else {
-                                splits[split_count] = old.*;
-                                splits[split_count].projected.visible_left = nr + 1;
-                                split_count += 1;
+            switch (overlap(new, old.*)) {
+                .none => {},
+                .new_pokes_right => {
+                    if (oldInFrontAtEnds(old.*, new, .right)) new.projected.visible_left = right(old.*) + 1 else old.projected.visible_right = left(new) - 1;
+                },
+                .new_pokes_left => {
+                    if (oldInFrontAtEnds(old.*, new, .left)) new.projected.visible_right = left(old.*) - 1 else old.projected.visible_left = right(new) + 1;
+                },
+                .old_covers_new => {
+                    if (!newInFront(new, old.*)) {
+                        dropped = true;
+                    } else if (left(old.*) < left(new)) {
+                        // The old wall shows on both sides: its right part is a new piece.
+                        if (right(new) < right(old.*)) {
+                            if (piece_count == max_pieces) dropped = true else {
+                                pieces[piece_count] = old.*;
+                                pieces[piece_count].projected.visible_left = right(new) + 1;
+                                piece_count += 1;
                             }
                         }
 
-                        old.projected.visible_right = nl - 1;
-                    } else {
-                        old.projected.visible_left = nr + 1;
+                        // Cut even when the piece didn't fit, which leaves a gap.
+                        old.projected.visible_right = left(new) - 1;
+                    } else old.projected.visible_left = right(new) + 1;
+                },
+                .new_covers_old => {
+                    if (newInFront(new, old.*)) {
+                        count -= 1;
+                        output[i] = output[count];
+                        continue;
                     }
-                } else {
-                    discard = true;
-                }
-            } else if (newInFront(new, old.*)) {
-                count -= 1;
-                output[i] = output[count];
-                continue;
-            } else if (nl < ol) {
-                if (oright < nr) {
-                    if (split_count == 40) {
-                        discard = true;
-                    } else {
-                        splits[split_count] = new;
-                        splits[split_count].projected.visible_left = oright + 1;
-                        split_count += 1;
-                    }
-                }
 
-                new.projected.visible_right = ol - 1;
-            } else {
-                new.projected.visible_left = oright + 1;
+                    if (left(new) < left(old.*)) {
+                        if (right(old.*) < right(new)) {
+                            if (piece_count == max_pieces) dropped = true else {
+                                pieces[piece_count] = new;
+                                pieces[piece_count].projected.visible_left = right(old.*) + 1;
+                                piece_count += 1;
+                            }
+                        }
+
+                        new.projected.visible_right = left(old.*) - 1;
+                    } else new.projected.visible_left = right(old.*) + 1;
+                },
             }
 
             i += 1;
         }
 
-        if (!discard and new.projected.visible_left <= new.projected.visible_right) {
+        if (!dropped and left(new) <= right(new)) {
             output[count] = new;
             count += 1;
             if (count == output.len) break;
@@ -146,77 +139,105 @@ pub fn filter(source: []const Wall, output: []Wall, window: Window, entrance: ?W
     return count;
 }
 
-pub fn convex(source: []const Wall, output: []Wall, window: Window, entrance: ?Wall) usize {
-    if (source.len == 0 or output.len == 0) return 0;
+/// How a new wall's columns lie against a placed one's.
+const Overlap = enum { none, new_pokes_right, new_pokes_left, old_covers_new, new_covers_old };
 
-    var start: usize = 0;
+fn overlap(new: Wall, old: Wall) Overlap {
+    if (left(new) > right(old) or left(old) > right(new)) return .none;
 
-    if (source.len != 1 and source[source.len - 1].projected.visible_left < source[0].projected.visible_left) {
-        start = source.len - 1;
-        while (start > 0 and source[start - 1].projected.visible_left <= source[start].projected.visible_left) start -= 1;
-    }
+    const old_inside = left(new) <= left(old) and right(old) <= right(new);
+    const new_inside = left(old) <= left(new) and right(new) <= right(old);
 
-    var count: usize = 0;
+    if (old_inside) return .new_covers_old;
+    if (new_inside) return .old_covers_new;
+    if (right(old) <= right(new)) return .new_pokes_right;
 
-    for (0..source.len) |i| {
-        var wall = source[(start + i) % source.len];
-
-        if (wall.active or !(window.minimum_z < wall.projected.z1 or window.minimum_z < wall.projected.z2) or
-            wall.projected.visible_left > window.right or window.left > wall.projected.visible_right or
-            !throughEntrance(
-                wall,
-                entrance,
-            ) or wall.projected.visible_left > wall.projected.visible_right) continue;
-
-        wall.projected.visible_left = @max(wall.projected.visible_left, window.left);
-        wall.projected.visible_right = @min(wall.projected.visible_right, window.right);
-        output[count] = wall;
-        count += 1;
-
-        if (count == output.len) break;
-    }
-
-    return count;
+    return .new_pokes_left;
 }
 
-fn throughEntrance(wall: Wall, entrance: ?Wall) bool {
-    const e = entrance orelse return true;
-    const dx = m.sub(e.second.x, e.first.x);
-    const dz = m.sub(e.second.z, e.first.z);
-    const base = m.sub(m.mul(e.first.z, dx), m.mul(e.first.x, dz));
-    const c1 = m.add(base, m.sub(m.mul(dz, wall.first.x), m.mul(wall.first.z, dx)));
-    const c2 = m.add(m.sub(m.mul(wall.second.x, dz), m.mul(wall.second.z, dx)), base);
-    if (c1 > -0.001 and m.unsignedBits(c2) < 0xba83126f) return false;
+/// Whether the placed wall is in front where the new one pokes out past it
+/// to one side. The ends compared are the placed wall's end on that side and
+/// the new wall's other end.
+fn oldInFrontAtEnds(old: Wall, new: Wall, side: enum { left, right }) bool {
+    const old_end = if (side == .right) old.second else old.first;
+    const new_end = if (side == .right) new.first else new.second;
 
-    const wx = m.sub(wall.second.x, wall.first.x);
-    const wz = m.sub(wall.second.z, wall.first.z);
-    const wb = m.sub(m.mul(wall.first.z, wx), m.mul(wall.first.x, wz));
-    const d1 = m.add(wb, m.sub(m.mul(wz, e.first.x), m.mul(e.first.z, wx)));
-    const d2 = m.add(m.sub(m.mul(e.second.x, wz), m.mul(e.second.z, wx)), wb);
+    if (depthsOverlap(old, new)) return !eyeSide(old, new_end) or eyeSide(new, old_end);
 
-    return !(d1 < 0.001 and m.signedBits(d2) < 0x3a83126f);
+    return old_end.z <= new_end.z;
 }
 
+/// Whether the new wall is in front of a placed one it covers, or is covered by.
 fn newInFront(new: Wall, old: Wall) bool {
-    const n1 = new.first.z;
-    const n2 = new.second.z;
-    const o1 = old.first.z;
-    const o2 = old.second.z;
-    const origin: Vec2 = .{ .x = 0, .z = 0 };
-    if (@max(n1, n2) < @min(o1, o2) or @max(o1, o2) < @min(n1, n2)) return o1 > n1;
-    if (n1 < o1) {
-        if ((projection.sameSide(new.first, new.second, old.first, origin) == 0 and
-            projection.sameSide(new.first, new.second, old.second, origin) == 0) or
-            (projection.sameSide(old.first, old.second, new.first, origin) != 0 and
-                projection.sameSide(old.first, old.second, new.second, origin) != 0)) return true;
+    if (!depthsOverlap(old, new)) return old.first.z > new.first.z;
+    if (new.first.z < old.first.z) return inFront(new, old);
 
-        return false;
-    }
+    return !inFront(old, new);
+}
 
-    return (projection.sameSide(old.first, old.second, new.first, origin) != 0 or
-        projection.sameSide(old.first, old.second, new.second, origin) != 0) and
-        (projection.sameSide(new.first, new.second, old.first, origin) == 0 or
-            projection.sameSide(new.first, new.second, old.second, origin) == 0);
+/// `a` is in front of `b`: both of b's ends are behind a's line, or both of
+/// a's ends are in front of b's line.
+fn inFront(a: Wall, b: Wall) bool {
+    return (!eyeSide(a, b.first) and !eyeSide(a, b.second)) or (eyeSide(b, a.first) and eyeSide(b, a.second));
+}
+
+fn depthsOverlap(a: Wall, b: Wall) bool {
+    return @min(a.first.z, a.second.z) <= @max(b.first.z, b.second.z) and
+        @min(b.first.z, b.second.z) <= @max(a.first.z, a.second.z);
+}
+
+/// Whether `point` is on the eye's side of the line through `wall`: both
+/// are on one side, give or take the slack.
+fn eyeSide(wall: Wall, point: Vec2) bool {
+    const at_point = cross(wall.first, wall.second, point);
+    const at_eye = cross(wall.first, wall.second, .{ .x = 0, .z = 0 });
+
+    return (at_point > -slack and at_eye > -slack) or (at_point < slack and at_eye < slack);
+}
+
+fn cross(a: Vec2, b: Vec2, point: Vec2) f32 {
+    return m.sub(m.mul(m.sub(point.x, a.x), m.sub(b.z, a.z)), m.mul(m.sub(point.z, a.z), m.sub(b.x, a.x)));
+}
+
+/// The checks every wall passes before sorting: not being looked through,
+/// reaching past the minimum distance, sharing columns with the window,
+/// and passing the entrance test.
+fn passes(wall: Wall, window: Window, entrance: ?Wall) bool {
+    return !wall.active and
+        (window.minimum_z < wall.projected.z1 or window.minimum_z < wall.projected.z2) and
+        left(wall) <= window.right and window.left <= right(wall) and
+        throughEntrance(wall, entrance);
+}
+
+/// Drops a wall with both ends on the eye's side of the entrance's line, or
+/// one whose line has both of the entrance's ends behind it.
+fn throughEntrance(wall: Wall, entrance: ?Wall) bool {
+    const door = entrance orelse return true;
+
+    if (lineSide(door, wall.first) > -slack and lineSide(door, wall.second) > -slack) return false;
+
+    return !(lineSide(wall, door.first) < slack and lineSide(wall, door.second) < slack);
+}
+
+fn lineSide(line: Wall, point: Vec2) f32 {
+    const dx = m.sub(line.second.x, line.first.x);
+    const dz = m.sub(line.second.z, line.first.z);
+    const base = m.sub(m.mul(line.first.z, dx), m.mul(line.first.x, dz));
+
+    return m.add(m.sub(m.mul(point.x, dz), m.mul(point.z, dx)), base);
+}
+
+fn clampTo(wall: *Wall, window: Window) void {
+    wall.projected.visible_left = @max(left(wall.*), window.left);
+    wall.projected.visible_right = @min(right(wall.*), window.right);
+}
+
+fn left(wall: Wall) i32 {
+    return wall.projected.visible_left;
+}
+
+fn right(wall: Wall) i32 {
+    return wall.projected.visible_right;
 }
 
 test "visibility interval and convex paths match the reference" {

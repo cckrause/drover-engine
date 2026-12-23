@@ -1,14 +1,18 @@
-//! The inner loops that fill floor and ceiling spans, lit and unlit.
-//!
-//! Distances arrive fixed-point and negative or indefinite results are
-//! clamped before shifting, which is what keeps a span at a grazing angle
-//! from wrapping.
+//! Sloped floor runs and floor decals. The rules are in docs/render.md,
+//! "Sloped floors" and "Floors and ceilings".
 
 const std = @import("std");
 
 const math = @import("math.zig");
+const raster = @import("raster.zig");
 const walls = @import("walls.zig");
 
+/// Pixels per block of a sloped run: one divide per block.
+const block = 16;
+
+/// A sloped run's texture position at its first pixel, as fractions that
+/// change with the screen column: u / denominator and v / denominator give
+/// the texture position, `numerator / denominator` the depth ratio.
 pub const Perspective = struct {
     numerator: f32,
     derivative: f32,
@@ -20,154 +24,106 @@ pub const Perspective = struct {
     u: f32,
     v: f32,
     denominator: f32,
+    /// 1 / denominator.
     inverse: f32,
 };
 
-pub fn lightTable(lighting: walls.Lighting, fixed_distance: i32) !?*const [256]u8 {
-    const color_map = lighting.color_map orelse return null;
-    if (color_map.len < 32 * 256) return error.InvalidColorMap;
-
-    var light = lighting.ambient_bias +% lighting.ambient;
-    if (light > 30) return null;
-
-    const distance = if (fixed_distance < 1) 0 else fixed_distance;
-    var depth_light: i32 = 0;
-
-    if (lighting.force_depth != 0 or (lighting.depth_map != null and lighting.depth_strength != 0)) {
-        const depth_map = lighting.depth_map orelse return error.MissingDepthMap;
-        var index = distance >> 14;
-
-        if (index > 126) index = 127;
-
-        const candidate = ((lighting.depth_strength -% @as(
-            i32,
-            depth_map[@intCast(index)],
-        )) -% lighting.depth_bias) +% 31;
-
-        if (candidate > 0) depth_light = candidate;
-    }
-
-    if (light <= depth_light) light = depth_light;
-
-    light -%= (distance >> 20) +% (distance >> 21);
-    var result = lighting.ambient_min;
-
-    if (lighting.ambient_min <= light) result = light;
-
-    if (result > 30) return null;
-
-    if (result < 1) result = 0;
-
-    const offset: usize = @intCast((31 - result) * 256);
-
-    return color_map[offset..][0..256];
-}
-
+/// Draws a sloped run left to right, in blocks of 16 pixels. At each
+/// block's first pixel the texture position is worked out exactly and its
+/// step from the slope there; inside the block it moves by that step. Full
+/// blocks step packed, like scalar flat runs; the last 1 to 16 pixels step
+/// both coordinates apart. `light_scale` turns the depth ratio into the
+/// light's distance.
 pub fn perspective(
     destination: []u8,
     texels: []const u8,
-    initial: Perspective,
+    start: Perspective,
     lighting: ?walls.Lighting,
     light_scale: f32,
 ) !void {
     if (texels.len < 4096) return error.UnsupportedSlopeTextureSize;
 
-    var state = initial;
-    var position: usize = 0;
+    var at = start;
+    var done: usize = 0;
 
-    while (position < destination.len) {
-        const ratio = math.mul(state.numerator, state.inverse);
-        const change = math.mul(state.derivative, math.mul(state.inverse, state.inverse));
-        const translation = if (lighting) |light| try lightTable(
-            light,
-            math.fixed(math.mul(light_scale, ratio)),
-        ) else null;
+    while (done < destination.len) {
+        const ratio = math.mul(at.numerator, at.inverse);
+        const change = math.mul(at.derivative, math.mul(at.inverse, at.inverse));
+        const translation = if (lighting) |light|
+            try light.planeTable(math.fixed(math.mul(light_scale, ratio)))
+        else
+            null;
+        const u = math.fixed(math.sub(math.mul(at.u, ratio), at.u_offset));
+        const du = math.fixed(math.add(math.mul(at.u_axis, ratio), math.mul(math.add(at.u_axis, at.u), change)));
+        const v = math.fixed(math.sub(math.mul(at.v, ratio), at.v_offset));
+        const dv = math.fixed(math.add(math.mul(math.add(at.v_axis, at.v), change), math.mul(at.v_axis, ratio)));
 
-        var u: u32 = @bitCast(math.fixed(math.sub(math.mul(state.u, ratio), state.u_offset)));
-        const du: u32 = @bitCast(
-            math.fixed(
-                math.add(
-                    math.mul(state.u_axis, ratio),
-                    math.mul(math.add(state.u_axis, state.u), change),
-                ),
-            ),
-        );
+        // On to the next block's first pixel.
+        at.u = math.add(at.u, math.mul(at.u_axis, block));
+        at.v = math.add(at.v, math.mul(at.v_axis, block));
+        at.denominator = math.add(math.mul(at.denominator_step, block), at.denominator);
 
-        state.u = math.add(state.u, math.mul(state.u_axis, 16.0));
+        const pixels = destination[done..];
 
-        var v: u32 = @bitCast(math.fixed(math.sub(math.mul(state.v, ratio), state.v_offset)));
-        const dv: u32 = @bitCast(
-            math.fixed(
-                math.add(
-                    math.mul(math.add(state.v_axis, state.v), change),
-                    math.mul(state.v_axis, ratio),
-                ),
-            ),
-        );
+        if (pixels.len > block) {
+            at.inverse = math.div(1.0, at.denominator);
 
-        state.v = math.add(state.v, math.mul(state.v_axis, 16.0));
-        state.denominator = math.add(math.mul(state.denominator_step, 16.0), state.denominator);
+            var walk = raster.PackedWalk.init(u, v, du, dv);
 
-        const remaining = destination.len - position;
-
-        if (remaining > 16) {
-            state.inverse = math.div(1.0, state.denominator);
-
-            var packed_uv = ((u << 10) & 0xffff0000) | ((v >> 6) & 0xffff);
-            const step = ((du << 10) & 0xffff0000) | ((dv >> 6) & 0xffff);
-
-            for (destination[position..][0..16]) |*pixel| {
-                const index = ((packed_uv >> 22) + (packed_uv & 0xfc00)) >> 4;
-                const source = texels[index];
-                pixel.* = if (translation) |table| table[source] else source;
-                packed_uv +%= step;
+            for (pixels[0..block]) |*pixel| {
+                pixel.* = raster.shade(texels[walk.texel()], translation);
+                walk.step();
             }
 
-            position += 16;
+            done += block;
         } else {
-            for (destination[position..]) |*pixel| {
-                const index = ((u & 0x3f0000) >> 16) + ((v & 0x3f0000) >> 10);
-                const source = texels[index];
+            var walk = raster.SeparateWalk.init(u, v, du, dv);
 
-                pixel.* = if (translation) |table| table[source] else source;
-                u +%= du;
-                v +%= dv;
+            for (pixels) |*pixel| {
+                pixel.* = raster.shade(texels[walk.texel()], translation);
+                walk.step();
             }
 
-            position = destination.len;
+            done = destination.len;
         }
     }
 }
 
+/// A floor or ceiling decal over a run, drawn right to left. Decals use a
+/// 128-wide texture layout and show only where both coordinates are between
+/// 0 and the decal's width (its height limit is its width too). Color 0
+/// isn't drawn.
 pub fn overlay(
     destination: []u8,
     texels: []const u8,
     width: usize,
-    initial: @import("raster.zig").SpanCoordinates,
+    start: raster.SpanCoordinates,
     translation: ?*const [256]u8,
 ) !void {
     if (width > 32767) return error.UnsupportedPlaneOverlaySize;
 
     const limit: i32 = @as(i32, @intCast(width)) << 16;
-    var u = initial.u;
-    var v = initial.v;
-    var remaining = destination.len;
+    var u = start.u;
+    var v = start.v;
+    var i = destination.len;
 
-    while (remaining != 0) {
-        remaining -= 1;
+    while (i > 0) {
+        i -= 1;
 
-        const ubits: u32 = @bitCast(u);
-        const vbits: u32 = @bitCast(v);
-        const index = ((ubits & 0x7f0000) >> 16) + ((vbits & 0x7f0000) >> 9);
+        if (u >= 0 and u < limit and v >= 0 and v < limit) {
+            const across: usize = @intCast((u >> 16) & 127);
+            const down: usize = @intCast((v >> 16) & 127);
+            const index = across + down * 128;
 
-        if (u < limit and u >= 0 and v < limit and v >= 0) {
             if (index >= texels.len) return error.InvalidPlaneOverlayExtent;
-            const source = texels[index];
-            if (source != 0) destination[remaining] = if (translation) |table| table[source] else source;
+
+            const color = texels[index];
+
+            if (color != 0) destination[i] = raster.shade(color, translation);
         }
 
-        u +%= initial.du;
-        v +%= initial.dv;
+        u +%= start.du;
+        v +%= start.dv;
     }
 }
 

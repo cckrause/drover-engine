@@ -1,10 +1,10 @@
-//! The column kernels: one specialised version per screen stride, opaque
-//! and masked, palette-translated or not.
+//! Column and span drawing. The four column kinds (plain, masked, overlay,
+//! mixed) are written from the rules in docs/render.md, *Column and span
+//! routines*, odd habits included; the flat spans are still the original's
+//! steps.
 //!
 //! Texture coordinates start at the bottom pixel and callers pass the top
-//! address and the count. Height-specialised entries exist for the common
-//! cases; picking the wrong stride kernel does not fail, it just draws
-//! skewed.
+//! address and the count.
 
 const std = @import("std");
 
@@ -28,106 +28,286 @@ pub const SpanCoordinates = struct {
 
 pub const SpanArithmetic = enum { scalar, mmx };
 
+/// A wall column: texture rows wrap at the texture height.
 pub fn column(pixels: []u8, c: Column, translation: ?[]const u8) !void {
     try checkColumn(pixels, c);
+    try checkWrappedTexture(c);
 
-    var v: u32 = @bitCast(c.v);
-    const dv: u32 = @bitCast(c.dv);
-    var remaining = c.count;
+    const table = translation orelse return wrappedLoop(pixels, c, .plain, &.{});
 
-    while (remaining != 0) {
-        remaining -= 1;
+    // The column for textures exactly 64, 128, 256 or 512 tall looks up the
+    // light with the wrapped texture row's bit 8 still set, so the upper half
+    // of a 512-tall texture reads the next light row.
+    const upper_half_darker = c.fixed_height and c.mask == 511;
 
-        const index = (v >> 16) & c.mask;
-        const source = c.texels[index];
+    if (!upper_half_darker and table.len >= 256) return wrappedLoop(pixels, c, .lit, table);
+    if (upper_half_darker and table.len >= 512) return wrappedLoop(pixels, c, .lit_upper_half, table);
 
-        v +%= dv;
+    // A light table too short for what this column reads: stop at the
+    // first pixel that reads past it.
+    var v = c.v;
 
-        if (translation) |table| {
-            const color = if (c.fixed_height and c.mask == 511) (index & 0x100) | source else source;
-            if (color >= table.len) return error.ColorMapBounds;
-            pixels[c.top + remaining * c.stride] = table[color];
-        } else pixels[c.top + remaining * c.stride] = source;
+    for (0..c.count) |n| {
+        const row = wrappedRow(c, v);
+        const light_row = if (upper_half_darker) row >> 8 else 0;
+
+        pixels[pixelIndex(c, n)] = try light(table, light_row, c.texels[row]);
+        v +%= c.dv;
     }
 }
 
+const WrappedLight = enum { plain, lit, lit_upper_half };
+
+/// Draws a column whose light table is known to be long enough.
+fn wrappedLoop(pixels: []u8, c: Column, comptime mode: WrappedLight, table: []const u8) void {
+    var index = c.top + c.count * c.stride;
+    var v = c.v;
+
+    for (0..c.count) |_| {
+        index -= c.stride;
+
+        const row = wrappedRow(c, v);
+        const color = c.texels[row];
+
+        pixels[index] = switch (mode) {
+            .plain => color,
+            .lit => table[color],
+            .lit_upper_half => table[(row & 0x100) | color],
+        };
+
+        v +%= c.dv;
+    }
+}
+
+/// A see-through wall column: like `column`, but color 0 isn't drawn.
 pub fn maskedColumn(pixels: []u8, c: Column, translation: ?*const [256]u8) !void {
     try checkColumn(pixels, c);
+    try checkWrappedTexture(c);
 
-    var v: u32 = @bitCast(c.v);
-    const dv: u32 = @bitCast(c.dv);
-    var remaining = c.count;
+    var index = c.top + c.count * c.stride;
+    var v = c.v;
 
-    while (remaining != 0) {
-        remaining -= 1;
-        const source = c.texels[(v >> 16) & c.mask];
-        v +%= dv;
-        if (source != 0) pixels[c.top + remaining * c.stride] = if (translation) |table| table[source] else source;
+    for (0..c.count) |_| {
+        index -= c.stride;
+
+        const color = c.texels[wrappedRow(c, v)];
+
+        if (color != 0) pixels[index] = if (translation) |table| table[color] else color;
+
+        v +%= c.dv;
     }
 }
 
+/// A see-through texture laid over a wall: nothing is drawn while the
+/// texture position is below 0, and from there it runs up without wrapping.
+/// Lit, the light keeps the texture row above 255 (later light rows), and at
+/// widths other than 320 and 640 it is a masked column instead.
 pub fn overlayColumn(pixels: []u8, c: Column, translation: ?[]const u8) !void {
-    if (translation) |table| {
+    if (translation) |table| if (c.stride != 320 and c.stride != 640) {
         if (table.len < 256) return error.ColorMapBounds;
-        if (c.stride != 320 and c.stride != 640)
-            return maskedColumn(pixels, c, table[0..256]);
-    }
+
+        return maskedColumn(pixels, c, table[0..256]);
+    };
 
     try checkColumn(pixels, c);
+    try checkWrappedTexture(c);
+
+    // Starting below the texture and never climbing into it is bad data.
+    if (c.count > 0 and c.v < 0 and c.dv <= 0) return error.InvalidOverlayStep;
 
     var v = c.v;
-    var remaining = c.count;
+    var n: usize = 0;
 
-    while (v < 0 and remaining != 0) {
-        if (c.dv <= 0) return error.InvalidOverlayStep;
-        remaining -= 1;
-        v +%= c.dv;
+    while (n < c.count and v < 0) : (n += 1) v +%= c.dv;
+
+    if (n < c.count and overlayFits(c, v, c.count - n, translation)) {
+        var index = c.top + (c.count - n) * c.stride;
+
+        for (n..c.count) |_| {
+            index -= c.stride;
+
+            const row: usize = @intCast(v >> 16);
+            const color = c.texels[row];
+
+            if (color != 0) pixels[index] = if (translation) |table|
+                table[(row & ~@as(usize, 0xff)) | color]
+            else
+                color;
+
+            v +%= c.dv;
+        }
+
+        return;
     }
 
-    while (remaining != 0) {
-        remaining -= 1;
+    while (n < c.count) : (n += 1) {
+        const row = v >> 16;
 
-        const index = @as(u32, @bitCast(v)) >> 16;
-        if (index >= c.texels.len) return error.OverlayTextureBounds;
+        if (row < 0 or row >= c.texels.len) return error.OverlayTextureBounds;
 
-        const source = c.texels[index];
+        const color = c.texels[@intCast(row)];
+
+        if (color != 0) pixels[pixelIndex(c, n)] = if (translation) |table|
+            try light(table, @intCast(row >> 8), color)
+        else
+            color;
 
         v +%= c.dv;
-
-        if (source != 0) {
-            if (translation) |table| {
-                const color = (index & 0xffffff00) | source;
-                if (color >= table.len) return error.ColorMapBounds;
-                pixels[c.top + remaining * c.stride] = table[color];
-            } else pixels[c.top + remaining * c.stride] = source;
-        }
     }
 }
 
+/// A translucent wall column: colors 1 to 16 are mixed with the pixel already
+/// on screen through their row of the mixing table, color 0 isn't drawn and
+/// the rest are drawn as they are. No light.
 pub fn blendedColumn(pixels: []u8, c: Column, blend: []const u8) !void {
     try checkColumn(pixels, c);
-    if (blend.len < 16 * 256) return error.InvalidBlendTable;
+    try checkWrappedTexture(c);
 
-    var v: u32 = @bitCast(c.v);
-    const dv: u32 = @bitCast(c.dv);
-    var remaining = c.count;
+    var v = c.v;
 
-    while (remaining != 0) {
-        remaining -= 1;
-        const source = c.texels[(v >> 16) & c.mask];
-        v +%= dv;
-        const destination = &pixels[c.top + remaining * c.stride];
+    if (blend.len >= 17 * 256) {
+        var index = c.top + c.count * c.stride;
 
-        if (source != 0) {
-            if (source <= 16) {
-                const index = @as(usize, source) * 256 + destination.*;
-                if (index >= blend.len) return error.BlendTableBounds;
-                destination.* = blend[index];
-            } else destination.* = source;
+        for (0..c.count) |_| {
+            index -= c.stride;
+
+            const color = c.texels[wrappedRow(c, v)];
+
+            if (color >= 1 and color <= 16) {
+                pixels[index] = blend[@as(usize, color) * 256 + pixels[index]];
+            } else if (color != 0) {
+                pixels[index] = color;
+            }
+
+            v +%= c.dv;
         }
+
+        return;
+    }
+
+    for (0..c.count) |n| {
+        const color = c.texels[wrappedRow(c, v)];
+        const index = pixelIndex(c, n);
+
+        if (color >= 1 and color <= 16) {
+            // Color 16 picks row 16, one past the game's 16-row table.
+            const mixed = @as(usize, color) * 256 + pixels[index];
+
+            if (mixed >= blend.len) return error.BlendTableBounds;
+
+            pixels[index] = blend[mixed];
+        } else if (color != 0) {
+            pixels[index] = color;
+        }
+
+        v +%= c.dv;
     }
 }
 
+/// The n-th pixel drawn: columns start at the bottom pixel and go up.
+fn pixelIndex(c: Column, n: usize) usize {
+    return c.top + (c.count - 1 - n) * c.stride;
+}
+
+fn wrappedRow(c: Column, v: i32) usize {
+    return @as(u32, @bitCast(v >> 16)) & c.mask;
+}
+
+/// Whether the rest of an overlay column, from position `v` on, stays inside
+/// the texture and its light table, so it can be drawn without checks.
+fn overlayFits(c: Column, v: i32, left: usize, translation: ?[]const u8) bool {
+    const last = @as(i64, v) + @as(i64, @intCast(left - 1)) * c.dv;
+
+    if (last < 0 or last > std.math.maxInt(i32)) return false;
+
+    const highest: usize = @intCast(@max(v, last) >> 16);
+
+    if (highest >= c.texels.len) return false;
+    if (translation) |table| if ((highest | 0xff) >= table.len) return false;
+
+    return true;
+}
+
+fn light(table: []const u8, row: usize, color: u8) !u8 {
+    const index = row * 256 + color;
+
+    if (index >= table.len) return error.ColorMapBounds;
+
+    return table[index];
+}
+
+fn checkColumn(pixels: []const u8, c: Column) !void {
+    if (c.count == 0) return;
+    if (c.top + (c.count - 1) * c.stride >= pixels.len) return error.RasterBounds;
+}
+
+fn checkWrappedTexture(c: Column) !void {
+    if (c.texels.len <= c.mask) return error.InvalidTextureColumn;
+}
+
+/// A walk across a 64 × 64 texture with both coordinates kept apart, in
+/// 16.16 fixed point (the MMX way).
+pub const SeparateWalk = struct {
+    u: u32,
+    v: u32,
+    du: u32,
+    dv: u32,
+
+    pub fn init(u: i32, v: i32, du: i32, dv: i32) SeparateWalk {
+        return .{ .u = @bitCast(u), .v = @bitCast(v), .du = @bitCast(du), .dv = @bitCast(dv) };
+    }
+
+    pub fn texel(self: SeparateWalk) usize {
+        return whole(self.u) + whole(self.v) * 64;
+    }
+
+    pub fn step(self: *SeparateWalk) void {
+        self.u +%= self.du;
+        self.v +%= self.dv;
+    }
+
+    fn whole(position: u32) usize {
+        return (position >> 16) & 63;
+    }
+};
+
+/// A walk across a 64 × 64 texture with both coordinates packed in one
+/// 32-bit number (the scalar way): u in the upper half, v in the lower,
+/// each 6 bits of whole texels and 10 of fraction. Stepping adds the packed
+/// numbers, so a carry out of v spills into u.
+pub const PackedWalk = struct {
+    pair: u32,
+    step_by: u32,
+
+    pub fn init(u: i32, v: i32, du: i32, dv: i32) PackedWalk {
+        return .{ .pair = pack(u, v), .step_by = pack(du, dv) };
+    }
+
+    fn pack(u: i32, v: i32) u32 {
+        const upper = (@as(u32, @bitCast(u)) << 10) & 0xffff0000;
+        const lower = (@as(u32, @bitCast(v)) >> 6) & 0xffff;
+
+        return upper | lower;
+    }
+
+    pub fn texel(self: PackedWalk) usize {
+        return (self.pair >> 26) + ((self.pair >> 10) & 63) * 64;
+    }
+
+    /// The flat span's first texel uses another bit layout, cut by the
+    /// texture's size instead of 64 × 64: u's fraction bits land above v's
+    /// whole texels. Only for textures of exactly 4,096 bytes is it the same.
+    fn firstTexel(self: PackedWalk, size_mask: u32) usize {
+        return (((self.pair >> 10) << 6) | (self.pair >> 26)) & size_mask;
+    }
+
+    pub fn step(self: *PackedWalk) void {
+        self.pair +%= self.step_by;
+    }
+};
+
+/// A flat floor or ceiling run, drawn right to left from the texture
+/// position at its right end.
 pub fn span64(
     destination: []u8,
     texels: []const u8,
@@ -138,70 +318,40 @@ pub fn span64(
     if (texels.len < 64 * 64) return error.UnsupportedSpanTextureSize;
     // Bits above the mask would come from a stale register in the original.
     if (texels.len > 1 << 28) return error.UnsupportedSpanTextureSize;
+    if (destination.len == 0) return;
 
-    var u: u32 = @bitCast(coords.u);
-    var v: u32 = @bitCast(coords.v);
-    const du: u32 = @bitCast(coords.du);
-    const dv: u32 = @bitCast(coords.dv);
-    var packed_uv = ((u << 10) & 0xffff0000) | ((v >> 6) & 0xffff);
-    const packed_step = ((du << 10) & 0xffff0000) | ((dv >> 6) & 0xffff);
-    const size_mask: u32 = @intCast(texels.len - 1);
-    var remaining = destination.len;
+    const last = destination.len - 1;
 
-    while (remaining != 0) {
-        remaining -= 1;
+    switch (arithmetic) {
+        .mmx => {
+            var walk = SeparateWalk.init(coords.u, coords.v, coords.du, coords.dv);
+            var i = destination.len;
 
-        // The scalar span's first (rightmost) texel is found with a different
-        // bit layout masked by the texture size, not by 64x64. The two agree
-        // only for 4096-byte textures.
-        const first = remaining == destination.len - 1;
-        const index = switch (arithmetic) {
-            .mmx => ((u >> 16) & 0x3f) + ((v >> 10) & 0xfc0),
-            .scalar => if (first)
-                (((packed_uv >> 10) << 6) | (packed_uv >> 26)) & size_mask
-            else
-                ((packed_uv >> 22) + (packed_uv & 0xfc00)) >> 4,
-        };
+            while (i > 0) {
+                i -= 1;
+                destination[i] = shade(texels[walk.texel()], translation);
+                walk.step();
+            }
+        },
+        .scalar => {
+            var walk = PackedWalk.init(coords.u, coords.v, coords.du, coords.dv);
 
-        const source = texels[index];
+            destination[last] = shade(texels[walk.firstTexel(@intCast(texels.len - 1))], translation);
+            walk.step();
 
-        destination[remaining] = if (translation) |table| table[source] else source;
+            var i = last;
 
-        switch (arithmetic) {
-            .mmx => {
-                u +%= du;
-                v +%= dv;
-            },
-            .scalar => packed_uv +%= packed_step,
-        }
+            while (i > 0) {
+                i -= 1;
+                destination[i] = shade(texels[walk.texel()], translation);
+                walk.step();
+            }
+        },
     }
 }
 
-pub fn maskedSpan(
-    destination: []u8,
-    texels: []const u8,
-    mask: u32,
-    coords: SpanCoordinates,
-    translation: ?*const [256]u8,
-) !void {
-    if (mask >= texels.len) return error.InvalidSpanTexture;
-
-    var u = coords.u;
-    var v = coords.v;
-    var remaining = destination.len;
-
-    while (remaining != 0) {
-        remaining -= 1;
-
-        const ux: u32 = @bitCast(u >> 16);
-        const vy: u32 = @bitCast(v >> 10);
-        const source = texels[(ux & (mask & 0x3f)) + (vy & (mask & 0xffffffc0))];
-
-        u +%= coords.du;
-        v +%= coords.dv;
-
-        if (source != 0) destination[remaining] = if (translation) |table| table[source] else source;
-    }
+pub fn shade(color: u8, translation: ?*const [256]u8) u8 {
+    return if (translation) |table| table[color] else color;
 }
 
 pub fn solidColumn(pixels: []u8, top: usize, stride: usize, count: usize, color: u8) !void {
@@ -218,16 +368,6 @@ pub fn solidColumn(pixels: []u8, top: usize, stride: usize, count: usize, color:
         remaining -= 1;
         pixels[top + remaining * stride] = color;
     }
-}
-
-fn checkColumn(pixels: []u8, c: Column) !void {
-    if (c.stride == 0) return error.InvalidRasterStride;
-    if (c.mask > 0xffff or c.mask >= c.texels.len) return error.InvalidTextureColumn;
-    if (c.count == 0) return;
-
-    const distance = std.math.mul(usize, c.count - 1, c.stride) catch return error.RasterBounds;
-    const last = std.math.add(usize, c.top, distance) catch return error.RasterBounds;
-    if (last >= pixels.len) return error.RasterBounds;
 }
 
 test "columns run bottom to top, wrap fixed point and translate zero" {
