@@ -137,7 +137,13 @@ pub fn run(
             } else reopen(&screen, .quit);
         }
 
-        if (options.running) |game| if (!try game.step()) return .resume_game;
+        if (options.running) |game| if (!try game.step()) {
+            // The notice that follows should not show the rows behind it.
+            @memcpy(pixels, screen.background);
+            palette.* = screen.palette;
+
+            return .resume_game;
+        };
 
         try device.sync(audio);
         sdl.waitForNextFrame();

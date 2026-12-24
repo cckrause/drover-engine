@@ -79,6 +79,7 @@ const model_state = @import("model_state.zig");
 const network_actors = @import("network_actors.zig");
 const network_combat = @import("network_combat.zig");
 const network_level = @import("network_level.zig");
+const Scoreboard = @import("scoreboard.zig").Board;
 const network_modes = @import("network_modes.zig");
 const object_numbers = @import("object_numbers.zig");
 const object_state = @import("object_state.zig");
@@ -213,6 +214,8 @@ pub const Session = struct {
     player_dead_reckoning: ?network_dead_reckoning.Record = null,
     network_player_bound: bool = false,
     stand_in: bool = false,
+    /// The list of players and scores of a network game.
+    shows_scores: bool = true,
     joined_text_pending: bool = true,
     player_wax: []const u8 = "",
     player_choreographies: player_choreography.Table = .{},
@@ -696,10 +699,23 @@ pub const Session = struct {
 
         try self.hud.browser.draw(&self.hud, &self.inventory, pixels);
         try self.messages.render(pixels, 640, 480, self.animation_time);
+        if (self.game_type.isNetwork() and self.shows_scores) try self.drawScores(pixels);
 
         self.framebuffer_initialized = true;
 
         return self.damage_flash.palette(palette);
+    }
+
+    fn drawScores(self: *Session, pixels: []u8) !void {
+        const board: Scoreboard = .{
+            .font = self.messages.font,
+            .palette = &self.palette,
+            .router = self.router,
+            .players = self.database.player_order[0..self.database.player_count],
+            .mode = self.mode,
+        };
+
+        try board.draw(pixels, 640, 480);
     }
 
     /// Drawing the world allocates nothing.
@@ -1195,6 +1211,8 @@ pub const Session = struct {
         runtime.palette_host = .{ .context = self, .enter = enterPlayerSector };
         bodies.runtime = &runtime;
         bodies.allow_pickups = alive;
+
+        if (packet.get(.frags).flags.pressed) self.shows_scores = !self.shows_scores;
 
         if (alive and packet.get(.drop).flags.pressed) {
             try self.dropSelected(&effects, &shots);
@@ -2733,6 +2751,7 @@ pub const Session = struct {
         self.player_dead_reckoning = null;
         self.network_player_bound = false;
         self.stand_in = false;
+        self.shows_scores = true;
         self.joined_text_pending = true;
         self.player_wax = "";
         self.player_choreographies = .{};

@@ -113,7 +113,10 @@ pub fn run(
 
         if (frame_limit) |limit| if (frames.* >= limit) return .frame_limit;
 
-        if (running) |game| if (!try game.step()) break;
+        if (running) |game| if (!try game.step()) {
+            @memset(pixels, 0);
+            break;
+        };
 
         sdl.waitForNextFrame();
     }

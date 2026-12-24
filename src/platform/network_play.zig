@@ -281,7 +281,10 @@ pub fn chooseCharacter(host: *const Host, game: Running, costume: u32) !Characte
         try host.present();
         if (host.atLimit()) return .frame_limit;
 
-        if (!try game.step()) return .cancel;
+        if (!try game.step()) {
+            @memset(host.pixels, 0);
+            return .cancel;
+        }
 
         try host.device.sync(host.audio);
         sdl.waitForNextFrame();

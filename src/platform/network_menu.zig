@@ -503,7 +503,7 @@ pub fn runJoin(
         if (page.get_info) {
             page.get_info = false;
 
-            try showInfo(&screen, &listed[page.selected]);
+            try showInfo(&page, &screen, &listed[page.selected]);
             continue;
         }
 
@@ -543,7 +543,7 @@ fn search(
 }
 
 /// The host's own words about its game. They start with the mode's number.
-fn showInfo(screen: *dialog.Dialog, session: *const enet_driver.SessionInfo) !void {
+fn showInfo(page: *const network_menu.JoinGame, screen: *dialog.Dialog, session: *const enet_driver.SessionInfo) !void {
     var buffer: [enet_driver.info_text_limit]u8 = undefined;
     var host: [session.host.len + 1:0]u8 = @splat(0);
     @memcpy(host[0..session.host.len], &session.host);
@@ -556,9 +556,8 @@ fn showInfo(screen: *dialog.Dialog, session: *const enet_driver.SessionInfo) !vo
     ) catch null;
 
     const words = if (answer) |found| (if (found.len > 1) std.mem.sliceTo(found[1..], 0) else "") else "";
-    const shown = if (words.len == 0 or words[0] == '&') "&7305" else words;
 
-    try screen.setValue(3, .of(shown), 0);
+    try page.showStatus(screen, if (words.len == 0 or words[0] == '&') "&7305" else words);
 }
 
 fn locations(a: std.mem.Allocator, files: *const GameFiles, data_path: []const u8) ![]network_menu.Location {

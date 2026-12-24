@@ -235,8 +235,8 @@ pub const Connection = struct {
 
     fn open(self: *Connection, d: *dialog.Dialog) !void {
         for ([_]struct { u32, []const u8 }{
-            .{ 0, "CONNECTION" }, .{ 1, "Search for games" }, .{ 3, "Playing by address" },
-            .{ 4, explanation },  .{ 15, "Host address" },    .{ dialog.cancel_id, "&7205" },
+            .{ 0, "CONNECTION" }, .{ 1, "SEARCH TIME" },   .{ 3, "PLAY BY ADDRESS" },
+            .{ 4, explanation },  .{ 15, "HOST ADDRESS" }, .{ dialog.cancel_id, "&7205" },
             .{ 17, "&7109" },
         }) |entry| {
             try d.setValue(entry[0], .of(entry[1]), 0);
@@ -246,6 +246,8 @@ pub const Connection = struct {
                 else => &self.fonts.info,
             });
         }
+
+        d.setColor(4, 0xffffff, .{});
 
         // Filling the list picks its first line.
         const chosen = self.chosen;
@@ -655,7 +657,7 @@ pub const JoinGame = struct {
             .init => try self.open(d),
             .changed => if (id == 1 and value >= 0 and value < self.sessions.len) {
                 self.selected = @intCast(value);
-                try d.setValue(3, .of("&7306"), 0);
+                try self.showStatus(d, "&7306");
             },
             .step => try d.stepFocus(id, value),
             .activate => switch (id) {
@@ -670,7 +672,7 @@ pub const JoinGame = struct {
 
                     const name = self.sessions[self.selected];
                     if (name.len < 7 or !std.mem.eql(u8, name[1..7], "(1.1) ")) {
-                        try d.setValue(3, .of("This game has another version."), 0);
+                        try self.showStatus(d, "This game has another version.");
                         return;
                     }
 
@@ -693,8 +695,53 @@ pub const JoinGame = struct {
             d.setFont(entry[0], if (entry[0] == 0) &self.fonts.title else &self.fonts.info);
         }
 
+        try self.showStatus(d, "&7306");
         try d.setValue(11, .field(&self.password), 0);
         try self.updateSessions(d, self.sessions);
+    }
+
+    /// The box on the right, with long lines broken to fit it.
+    pub fn showStatus(self: *const JoinGame, d: *dialog.Dialog, text: []const u8) !void {
+        const widget = d.find(3) orelse return;
+        const words = if (text.len > 1 and text[0] == '&')
+            try messages.lookup(d.messages, try std.fmt.parseInt(u32, text[1..], 10))
+        else
+            text;
+
+        var buffer: [status_limit]u8 = undefined;
+        try d.setValue(3, .of(try broken(&self.fonts.info, words, widget.rect.width - 4, &buffer)), 0);
+        // From the top, so a long description fits.
+        d.setColor(3, 0xffffff, .{ .alignment = .{ .centered = true } });
+    }
+
+    const status_limit = 512;
+
+    /// Puts line ends in place of the last spaces that still fit.
+    fn broken(font: anytype, text: []const u8, room: i32, buffer: *[status_limit]u8) ![]const u8 {
+        const result = buffer[0..@min(text.len, buffer.len)];
+        @memcpy(result, text[0..result.len]);
+
+        var line: usize = 0;
+        var space: ?usize = null;
+
+        for (0..result.len + 1) |at| {
+            const ends = at == result.len or result[at] == '\n' or result[at] == '\r';
+            if (!ends and result[at] != ' ') continue;
+
+            if (space) |split| if (try font.width(result[line..at]) > room) {
+                result[split] = '\n';
+                line = split + 1;
+            };
+
+            space = at;
+
+            if (ends) {
+                line = at + 1;
+                space = null;
+            }
+        }
+
+        return result;
     }
 };
 

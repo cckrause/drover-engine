@@ -35,7 +35,7 @@ pub const Board = struct {
 
         if (isTeamMode(self.mode)) {
             const points = &self.router.team_points;
-            const order: [2]u8 = if (points[1] < points[2]) .{ 2, 1 } else .{ 1, 2 };
+            const order: [2]u4 = if (points[1] < points[2]) .{ 2, 1 } else .{ 1, 2 };
 
             for (order) |team| {
                 const name = if (team == 1) "Red Team" else "Blue Team";

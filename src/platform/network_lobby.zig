@@ -220,8 +220,12 @@ fn changeCharacter(
     try settings_file.save(work.memory(), host.io, store);
 }
 
+/// A start normally comes at once; after this long Escape gives up on it.
+const patience_ms = 2000;
+
 pub fn waitForStart(host: *const network_play.Host, session: *Session, startup: *campaign.Startup) !Result {
     const input = host.input;
+    const began = c.SDL_GetTicks();
 
     if (session.server_enabled) session.seedStartRequest(c.SDL_GetTicks());
 
@@ -231,7 +235,8 @@ pub fn waitForStart(host: *const network_play.Host, session: *Session, startup: 
         // A joiner whose host is slow to answer can still leave.
         while (c.SDL_PollEvent(&event) != 0) switch (event.type) {
             c.SDL_QUIT => return .quit,
-            c.SDL_KEYDOWN => if (event.key.keysym.sym == c.SDLK_ESCAPE and event.key.repeat == 0) return .left,
+            c.SDL_KEYDOWN => if (event.key.keysym.sym == c.SDLK_ESCAPE and
+                c.SDL_GetTicks() -% began > patience_ms) return .left,
             else => {},
         };
 
