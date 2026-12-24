@@ -127,6 +127,154 @@ pub const join_records = [_]dialog.Record{
     .{ .kind = .button, .id = 12, .rect = box(438, 281, 23, 116) },
 };
 
+/// On the host page's picture: the search time on the left, an explanation
+/// on the right and the address below.
+pub const connection_records = [_]dialog.Record{
+    .{ .kind = .text, .id = 0, .rect = box(28, 0, 90, 640) },
+    .{ .kind = .text, .id = 1, .rect = box(142, 38, 43, 247) },
+    .{
+        .kind = .list,
+        .id = 2,
+        .rect = box(216, 38, 139, 249),
+        .highlight = box(202, 18, 167, 288),
+    },
+    .{ .kind = .text, .id = 3, .rect = box(142, 358, 43, 247) },
+    .{ .kind = .text, .id = 4, .rect = box(216, 358, 138, 247) },
+    .{ .kind = .text, .id = 15, .rect = box(384, 20, 29, 164) },
+    .{
+        .kind = .field,
+        .id = 16,
+        .rect = box(385, 196, 22, 356),
+        .highlight = box(384, 189, 29, 370),
+    },
+    .{
+        .kind = .button,
+        .id = dialog.cancel_id,
+        .rect = box(431, 56, 22, 130),
+        .highlight = box(427, 51, 29, 140),
+    },
+    .{
+        .kind = .button,
+        .id = 17,
+        .rect = box(431, 446, 22, 130),
+        .highlight = box(427, 440, 29, 140),
+    },
+};
+
+/// Where a joining game looks for hosts, and how long.
+pub const Connection = struct {
+    store: *settings.Store,
+    fonts: *const dialog.Fonts,
+    address: [address_limit + 1]u8 = @splat(0),
+    chosen: usize = 0,
+
+    pub const address_limit = settings.Store.max_value_bytes;
+
+    const search_seconds = [_]u32{ 1, 2, 3, 5 };
+    const search_lines = [_][]const u8{ "1 second", "2 seconds", "3 seconds", "5 seconds" };
+
+    pub fn init(store: *settings.Store, fonts: *const dialog.Fonts) !Connection {
+        var self: Connection = .{ .store = store, .fonts = fonts };
+        const saved = (try store.read("", "Multiplayer", "Server Address")) orelse "";
+        const seconds = (try store.read("", "Multiplayer", "Session Search Seconds")) orelse "1";
+        const number = std.fmt.parseInt(u32, seconds, 10) catch search_seconds[0];
+
+        std.debug.assert(saved.len <= address_limit);
+        @memcpy(self.address[0..saved.len], saved);
+
+        self.chosen = std.mem.indexOfScalar(u32, &search_seconds, number) orelse 0;
+
+        return self;
+    }
+
+    /// The typed host, or null for every host on this network.
+    pub fn host(self: *const Connection) ?[:0]const u8 {
+        const typed = std.mem.indexOfScalar(u8, &self.address, 0).?;
+
+        return if (typed == 0) null else self.address[0..typed :0];
+    }
+
+    pub fn waitMs(self: *const Connection) u32 {
+        return search_seconds[self.chosen] * 1000;
+    }
+
+    pub fn page(self: *Connection) dialog.Page {
+        return .{ .context = self, .call = call };
+    }
+
+    fn call(
+        context: *anyopaque,
+        d: *dialog.Dialog,
+        message: dialog.Message,
+        id: u32,
+        value: i32,
+    ) anyerror!void {
+        const self: *Connection = @ptrCast(@alignCast(context));
+
+        switch (message) {
+            .init => try self.open(d),
+            .changed => if (id == 2 and value >= 0 and value < search_seconds.len) {
+                self.chosen = @intCast(value);
+            },
+            .step => try d.stepFocus(id, value),
+            .activate => switch (id) {
+                dialog.cancel_id => {
+                    d.running = false;
+                    d.result = 0;
+                },
+                17 => {
+                    try self.save();
+                    d.running = false;
+                    d.result = 1;
+                },
+                else => {},
+            },
+            .close, .focus => {},
+        }
+    }
+
+    fn open(self: *Connection, d: *dialog.Dialog) !void {
+        for ([_]struct { u32, []const u8 }{
+            .{ 0, "CONNECTION" }, .{ 1, "Search for games" }, .{ 3, "Playing by address" },
+            .{ 4, explanation },  .{ 15, "Host address" },    .{ dialog.cancel_id, "&7205" },
+            .{ 17, "&7109" },
+        }) |entry| {
+            try d.setValue(entry[0], .of(entry[1]), 0);
+            d.setFont(entry[0], switch (entry[0]) {
+                0 => &self.fonts.title,
+                1, 3 => &self.fonts.row,
+                else => &self.fonts.info,
+            });
+        }
+
+        // Filling the list picks its first line.
+        const chosen = self.chosen;
+        try d.setValue(2, .lines(&search_lines, null), 0);
+        d.setSelected(2, @intCast(chosen));
+        self.chosen = chosen;
+
+        try d.setValue(16, .field(&self.address), 0);
+    }
+
+    const explanation =
+        \\Leave the address empty
+        \\to find games on this
+        \\network. To play over the
+        \\internet, type the host's
+        \\address. The host opens
+        \\UDP ports 5310 and 5311.
+    ;
+
+    fn save(self: *Connection) !void {
+        const typed = std.mem.trim(u8, std.mem.sliceTo(&self.address, 0), " ");
+        var digits: [8]u8 = undefined;
+        const seconds = std.fmt.bufPrint(&digits, "{d}", .{search_seconds[self.chosen]}) catch unreachable;
+
+        try self.store.write("", "Multiplayer", "Server Address", typed);
+        try self.store.write("", "Multiplayer", "Session Search Seconds", seconds);
+    }
+};
+
 pub const Location = struct {
     basename: []const u8,
     name: []const u8,
@@ -178,14 +326,7 @@ pub const HostGame = struct {
     }
 
     pub fn accept(self: *HostGame, d: *dialog.Dialog) !void {
-        const selected = d.valueOf(4) orelse return error.InvalidMultiplayerMode;
-        if (selected < 0 or selected >= 6) return error.InvalidMultiplayerMode;
-        if (self.locations[self.selected_location].modes & (@as(
-            u32,
-            1,
-        ) << @intCast(selected)) == 0) return error.UnsupportedMultiplayerMode;
-
-        self.selected_mode = @as(u32, @intCast(selected)) + 1;
+        self.selected_mode = self.pickedMode(d) orelse return error.UnsupportedMultiplayerMode;
         try self.store.write(
             "",
             "Multiplayer",
@@ -195,6 +336,17 @@ pub const HostGame = struct {
 
         d.running = false;
         d.result = 1;
+    }
+
+    /// Null when the lit mode is not one of this location's.
+    fn pickedMode(self: *const HostGame, d: *dialog.Dialog) ?u32 {
+        const picked = d.valueOf(4) orelse return null;
+        if (picked < 0 or picked >= mode_names.len) return null;
+
+        const bit = @as(u32, 1) << @intCast(picked);
+        if (self.locations[self.selected_location].modes & bit == 0) return null;
+
+        return @as(u32, @intCast(picked)) + 1;
     }
 
     fn call(
@@ -215,7 +367,9 @@ pub const HostGame = struct {
                     d.running = false;
                     d.result = 0;
                 },
-                17 => self.open_options = true,
+                17 => if (self.pickedMode(d) != null) {
+                    self.open_options = true;
+                },
                 else => {},
             },
             .close, .focus => {},
@@ -256,6 +410,9 @@ pub const HostGame = struct {
         ) << @intCast(i)) == 0) '~' else ')';
 
         try d.setValue(4, .lines(&self.mode_lines, null), 0);
+
+        // The first mode this location has, not one it lacks.
+        if (allowed != 0) d.setSelected(4, @min(@ctz(allowed), mode_names.len - 1));
     }
 };
 
@@ -507,16 +664,15 @@ pub const JoinGame = struct {
                     d.result = 0;
                 },
                 13 => self.rescan = true,
-                14 => self.get_info = true,
+                14 => self.get_info = self.sessions.len != 0,
                 12 => {
                     if (self.sessions.len == 0) return;
 
                     const name = self.sessions[self.selected];
-                    if (name.len < 7 or !std.mem.eql(
-                        u8,
-                        name[1..7],
-                        "(1.1) ",
-                    )) return error.IncompatibleNetworkVersion;
+                    if (name.len < 7 or !std.mem.eql(u8, name[1..7], "(1.1) ")) {
+                        try d.setValue(3, .of("This game has another version."), 0);
+                        return;
+                    }
 
                     d.running = false;
                     d.result = 1;
@@ -548,6 +704,7 @@ pub const Setup = struct {
     messages: []const u8,
     player: [20]u8 = @splat(0),
     initialized: bool = false,
+    configure: bool = false,
 
     const drivers = [_][]const u8{"LEC WinSock Driver DLL"};
 
@@ -612,7 +769,7 @@ pub const Setup = struct {
     }
 
     fn driverChanged(d: *dialog.Dialog, selected: i32) !void {
-        if (selected != 0) return error.UnsupportedNetworkDriver;
+        if (selected != 0) return;
         try d.setValue(9, .lines(&transports, null), 0);
     }
 
@@ -622,7 +779,7 @@ pub const Setup = struct {
                 d.running = false;
                 d.result = @backingInt(Choice.cancel);
             },
-            7 => return error.NetworkDriverConfigurationNotPorted,
+            7 => self.configure = true,
             10, 11 => {
                 const name = std.mem.sliceTo(&self.player, 0);
 

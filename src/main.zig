@@ -42,6 +42,7 @@ const mission = @import("platform/mission.zig");
 const mission_menu = @import("platform/mission_menu.zig");
 const movie_platform = @import("platform/movie.zig");
 const network_join = @import("platform/network_join.zig");
+const network_play_platform = @import("platform/network_play.zig");
 const network_lobby_platform = @import("platform/network_lobby.zig");
 const network_menu_platform = @import("platform/network_menu.zig");
 const options_platform = @import("platform/options.zig");
@@ -547,6 +548,21 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     defer if (shell.startup) |*startup| startup.router.close();
     var persistent_state = Session.PersistentState{ .base_palette = palette };
     var engine_clock_offset: u32 = 0;
+    var frames: usize = 0;
+    const network_host: network_play_platform.Host = .{
+        .io = init.io,
+        .scratch = scratch,
+        .archive = archive,
+        .window = window,
+        .pixels = pixels,
+        .palette = &palette,
+        .options = .{ .settings = &store, .display = &display, .view_box = &view, .drivers = &.{} },
+        .audio = audio,
+        .device = audio_device,
+        .input = &player_input,
+        .frames = &frames,
+        .frame_limit = frame_limit,
+    };
 
     _ = c.SDL_GetMouseState(&shell.screen.?.mouse_x, &shell.screen.?.mouse_y);
     shell.screen.?.mouse_x = std.math.clamp(shell.screen.?.mouse_x, 0, menu.width - 1);
@@ -554,7 +570,6 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
     shell.screen.?.selected_at = c.SDL_GetTicks();
 
     var running = true;
-    var frames: usize = 0;
     var menu_requested = false;
 
     main_loop: while (running) {
@@ -606,6 +621,32 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
         if (!running) break;
 
         try audio_device.sync(audio);
+
+        if (session) |loaded| if (loaded.game_type.isNetwork()) {
+            const startup = &shell.startup.?;
+            var leaving = startup.ending != null;
+
+            if (!leaving and menu_requested and loaded.animation_tick_count > 2) {
+                menu_requested = false;
+
+                switch (try network_play_platform.menu(&network_host, loaded, startup)) {
+                    .quit, .frame_limit => break :main_loop,
+                    .leave => leaving = true,
+                    .resume_game => leaving = startup.ending != null,
+                }
+
+                if (!leaving) {
+                    loaded.framebuffer_initialized = false;
+                    try player_input.resumeMenu();
+                }
+            }
+
+            if (leaving) {
+                menu_requested = false;
+                if (!try endNetworkGame(&network_host, &shell, &session, &persistent_state, &engine_clock_offset)) break :main_loop;
+                continue :main_loop;
+            }
+        };
 
         if (session) |loaded| {
             if (loaded.campaign_completion_requested) {
@@ -711,15 +752,10 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                 try loaded.removePlayer(loaded.animation_time);
                 try shell.startup.?.restartInLevel();
 
-                switch (try network_lobby_platform.waitForStart(
-                    audio,
-                    audio_device,
-                    &player_input,
-                    loaded,
-                    &shell.startup.?,
-                )) {
+                switch (try network_lobby_platform.waitForStart(&network_host, loaded, &shell.startup.?)) {
                     .quit, .frame_limit => break :main_loop,
                     .playing => {},
+                    .left => if (!try endNetworkGame(&network_host, &shell, &session, &persistent_state, &engine_clock_offset)) break :main_loop,
                 }
 
                 continue :main_loop;
@@ -798,6 +834,7 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                     audio_device,
                     &frames,
                     frame_limit,
+                    .{},
                 );
             };
 
@@ -1257,6 +1294,10 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                         }) {
                             .quit, .frame_limit => break :main_loop,
                             .cancel => {},
+                            .no_levels => if (try network_play_platform.notice(
+                                &network_host,
+                                "NO MULTIPLAYER LEVELS FOUND!",
+                            ) != .done) break :main_loop,
                             .selected => |selection| {
                                 shell.startup = try campaign.Startup.initHost(
                                     shell.openGame(),
@@ -1293,54 +1334,12 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                         persistent_state,
                                     );
 
-                                    try session.?.bindAudio(audio);
-                                    try audio.engine.updateListener(session.?.audioListener());
-                                    try audio.beginLevel(
-                                        session.?.arena.allocator(),
-                                        &session.?.level,
-                                        session.?.geometry_archive,
-                                        c.SDL_GetTicks(),
-                                    );
-
-                                    try audio.beginAmbient(
-                                        &session.?.level,
-                                        &session.?.objects,
-                                        startup.difficulty,
-                                    );
-
-                                    try audio_device.sync(audio);
-                                    startup.networkLevelLoaded();
-
-                                    player_input.last_sample = opened_at;
-
-                                    switch (try network_lobby_platform.run(
-                                        archive,
-                                        window,
-                                        pixels,
-                                        &palette,
-                                        audio,
-                                        audio_device,
-                                        &frames,
-                                        frame_limit,
-                                        &player_input,
-                                        session.?,
-                                        startup,
-                                    )) {
-                                        .quit, .frame_limit => break :main_loop,
-                                        .playing => {},
-                                    }
-
-                                    palette = try session.?.render(pixels, c.SDL_GetTicks());
-
-                                    try window.present(&palette);
-                                    reportNetworkStartup(startup, session.?);
-
-                                    player_input.capture_map_arrows = session.?.automap.capture_arrows;
-                                    try player_input.resumeMenu();
+                                    if (!try playNetworkLevel(&network_host, &shell, &session, &persistent_state, &engine_clock_offset, opened_at)) break :main_loop;
                                     continue :main_loop;
                                 }
 
                                 shell.closeGame();
+                                if (try network_play_platform.notice(&network_host, "UNABLE TO HOST THE GAME!") != .done) break :main_loop;
                             },
                         },
                         .join => if (!network_play) warnNoNetworkPlay() else switch (join: {
@@ -1383,77 +1382,28 @@ fn run(init: std.process.Init, memory: *MemoryBudget, block: *Block) !void {
                                 warnViewBox(&view);
 
                                 switch (try network_join.run(
-                                    shell.gameMemory(),
-                                    block,
-                                    scratch,
-                                    archive,
-                                    data_path,
-                                    &mounts,
-                                    window,
-                                    pixels,
-                                    &palette,
-                                    audio,
-                                    audio_device,
-                                    &frames,
-                                    frame_limit,
+                                    &network_host,
+                                    .{
+                                        .a = shell.gameMemory(),
+                                        .block = block,
+                                        .data_path = data_path,
+                                        .mounts = &mounts,
+                                        .opener = &network_opener,
+                                        .clock_offset = engine_clock_offset,
+                                        .persistent = persistent_state,
+                                    },
                                     startup,
-                                    &network_opener,
                                     std.mem.sliceTo(&join_selection.name, 0),
-                                    engine_clock_offset,
-                                    persistent_state,
                                 )) {
                                     .quit, .frame_limit => break :main_loop,
                                     .menu => {
+                                        const end = try network_play_platform.finish(&network_host, startup);
                                         shell.closeGame();
+                                        if (end != .done) break :main_loop;
                                     },
                                     .level => |loaded| {
                                         session = loaded;
-                                        const opened_at = c.SDL_GetTicks();
-
-                                        try session.?.bindAudio(audio);
-                                        try audio.engine.updateListener(session.?.audioListener());
-                                        try audio.beginLevel(
-                                            session.?.arena.allocator(),
-                                            &session.?.level,
-                                            session.?.geometry_archive,
-                                            opened_at,
-                                        );
-
-                                        try audio.beginAmbient(
-                                            &session.?.level,
-                                            &session.?.objects,
-                                            startup.difficulty,
-                                        );
-
-                                        try audio_device.sync(audio);
-                                        startup.networkLevelLoaded();
-
-                                        player_input.last_sample = opened_at;
-
-                                        switch (try network_lobby_platform.run(
-                                            archive,
-                                            window,
-                                            pixels,
-                                            &palette,
-                                            audio,
-                                            audio_device,
-                                            &frames,
-                                            frame_limit,
-                                            &player_input,
-                                            session.?,
-                                            startup,
-                                        )) {
-                                            .quit, .frame_limit => break :main_loop,
-                                            .playing => {},
-                                        }
-
-                                        palette = try session.?.render(pixels, c.SDL_GetTicks());
-
-                                        try window.present(&palette);
-                                        reportNetworkStartup(startup, session.?);
-
-                                        player_input.capture_map_arrows = session.?.automap.capture_arrows;
-                                        try player_input.resumeMenu();
+                                        if (!try playNetworkLevel(&network_host, &shell, &session, &persistent_state, &engine_clock_offset, c.SDL_GetTicks())) break :main_loop;
                                         continue :main_loop;
                                     },
                                 }
@@ -1603,6 +1553,7 @@ fn runOptions(
         device,
         frames,
         frame_limit,
+        null,
     );
 }
 
@@ -1661,6 +1612,85 @@ fn playCampaignMovies(
     }
 
     return .completed;
+}
+
+/// Takes a loaded network level through the lobby into the game, or back to
+/// the menu. False closes the program.
+fn playNetworkLevel(
+    host: *const network_play_platform.Host,
+    shell: *Shell,
+    session: *?*Session,
+    persistent: *Session.PersistentState,
+    clock_offset: *u32,
+    opened_at: u32,
+) !bool {
+    const loaded = session.*.?;
+    const startup = &shell.startup.?;
+    const audio = host.audio;
+
+    try loaded.bindAudio(audio);
+    try audio.engine.updateListener(loaded.audioListener());
+    try audio.beginLevel(
+        loaded.arena.allocator(),
+        &loaded.level,
+        loaded.geometry_archive,
+        c.SDL_GetTicks(),
+    );
+
+    try audio.beginAmbient(&loaded.level, &loaded.objects, startup.difficulty);
+    try host.device.sync(audio);
+    startup.networkLevelLoaded();
+
+    host.input.last_sample = opened_at;
+
+    switch (try network_lobby_platform.run(host, loaded, startup)) {
+        .quit, .frame_limit => return false,
+        .left => return endNetworkGame(host, shell, session, persistent, clock_offset),
+        .playing => {},
+    }
+
+    host.palette.* = try loaded.render(host.pixels, c.SDL_GetTicks());
+
+    try host.window.present(host.palette);
+    reportNetworkStartup(startup, loaded);
+
+    host.input.capture_map_arrows = loaded.automap.capture_arrows;
+    try host.input.resumeMenu();
+
+    return true;
+}
+
+/// Shows why a network game is over and how it stands, and goes back to the
+/// main menu. False closes the program.
+fn endNetworkGame(
+    host: *const network_play_platform.Host,
+    shell: *Shell,
+    session: *?*Session,
+    persistent: *Session.PersistentState,
+    clock_offset: *u32,
+) !bool {
+    const loaded = session.*.?;
+
+    if (try network_play_platform.finish(host, &shell.startup.?) != .done) return false;
+
+    try loaded.closeSounds();
+    try host.device.sync(host.audio);
+
+    persistent.* = loaded.persistentState();
+    clock_offset.* = host.input.last_sample -% loaded.animation_time;
+    host.input.suspendMenu();
+
+    loaded.deinit();
+    session.* = null;
+
+    const mouse = mission_menu.mouseState();
+    try shell.endGame(
+        host.archive,
+        c.SDL_GetTicks(),
+        .{ .x = mouse.x, .y = mouse.y, .buttons = mouse.buttons },
+    );
+
+    return true;
 }
 
 fn warnNoNetworkPlay() void {

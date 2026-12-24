@@ -174,6 +174,7 @@ pub const Startup = struct {
     architecture: network_dead_reckoning.ArchitectureQueue = .{},
     /// Set once a network game is over for this machine.
     ending: ?NetworkEnding = null,
+    join_cancelled: bool = false,
     /// The running level, only while its messages are handled.
     level: ?NetworkLevel = null,
     architecture_due: u32 = 0,
@@ -264,6 +265,8 @@ pub const Startup = struct {
     pub const ScenarioResult = enum {
         pass,
         story,
+        /// The game is over before it began; `ending` says why.
+        ended,
     };
 
     pub fn prepare(
@@ -582,9 +585,35 @@ pub const Startup = struct {
         return buffer[0..length];
     }
 
+    /// Leaves the network game for good. A host first tells everybody.
+    pub fn leaveNetworkGame(self: *Startup) !void {
+        if (self.router.session_open and self.router.own_client == 1) {
+            var buffer: [network_message.end_level_capacity]u8 = undefined;
+            const bytes = network_message.endLevel(&buffer, 1, "~5122");
+
+            _ = try self.router.post(0, .{ .code = 0x404, .must_arrive = true }, bytes);
+        }
+
+        self.router.close();
+        self.router.network.unload();
+    }
+
+    /// Another character, chosen in the lobby.
+    pub fn setCharacter(self: *Startup, costume: u32) void {
+        const character = networkCharacter(costume);
+
+        self.costume = costume;
+        self.player_definition = character.definition;
+        self.character_code = character.code;
+    }
+
     /// A lost connection ends the game with its own text.
     fn endLostGame(self: *Startup) !void {
         const lost = self.router.lost orelse return;
+
+        // A host that says goodbye is gone before its last words are read.
+        const farewell = std.mem.sliceTo(&self.router.farewell, 0);
+        if (farewell.len != 0) return self.endNetworkGame(farewell);
 
         try self.endNetworkGame(switch (lost) {
             .server => "~6120",
@@ -788,6 +817,7 @@ pub const Startup = struct {
 
     pub fn stepJoin(self: *Startup, keys: *KeyQueue) !?network_router.JoinEnd {
         const cancelled = escapePressed(keys);
+        if (cancelled) self.join_cancelled = true;
 
         if (self.frame_host) |host| self.router.now = host.clock(host.context);
 
@@ -802,9 +832,13 @@ pub const Startup = struct {
                 self.request.filename[0..4].* = .{ '!', 0, 0, 0 };
                 self.setScenario(3);
             },
-            .failed => {
+            .failed => |failure| {
                 try self.closeLoading();
                 self.router.network.unload();
+
+                // Escape needs no explanation.
+                const reason = if (self.join_cancelled) "" else if (failure.shown) |*text| std.mem.sliceTo(text, 0) else "~6130";
+                try self.endNetworkGame(reason);
             },
         }
 
@@ -812,7 +846,8 @@ pub const Startup = struct {
     }
 
     pub fn scenarioStep(self: *Startup, keys: *KeyQueue) !ScenarioResult {
-        if (self.engine.game_state != 0) return error.JoinGameStateNotPorted;
+        if (self.ending != null) return .ended;
+        if (self.engine.game_state != 0) return error.JoinOutsideStart;
 
         const host = self.frame_host orelse return error.FrameStepWithoutWindow;
 
@@ -830,9 +865,11 @@ pub const Startup = struct {
             4 => {
                 _ = self.checkTimeout(host.clock(host.context), 5000);
                 if (!escapePressed(keys)) return .pass;
-                return error.JoinWaitCancelNotPorted;
+
+                try self.endNetworkGame("");
+                return .ended;
             },
-            else => return error.JoinScenarioNotPorted,
+            else => return error.JoinOutsideStart,
         }
     }
 
@@ -848,9 +885,16 @@ pub const Startup = struct {
         try host.pump(host.context);
         try self.networkStep(allocator, host.clock(host.context), null);
         try host.sound(host.context);
-        if (try self.scenarioStep(keys) == .story) return .story;
 
-        try self.drainDatabase(allocator, data_path, archive);
+        const step = try self.scenarioStep(keys);
+        if (step != .pass) return step;
+
+        self.drainDatabase(allocator, data_path, archive) catch |err| {
+            if (network_message.isBadData(err)) {
+                self.router.blame(1, err);
+                try self.endLostGame();
+            } else if (isMissingLevel(err)) try self.endNetworkGame("&6110") else return err;
+        };
         try host.pump(host.context);
 
         return .pass;
@@ -893,10 +937,13 @@ pub const Startup = struct {
             .frag_update => |bytes| try self.database.applyFragUpdate(&self.router, bytes, context),
             .frag_delta => |value| try self.applyFragDelta(value),
             .configuration => |bits| self.server.configuration.fromDatabase(bits),
-            .critical => if (self.mode >= 1 and self.mode <= 3) return error.ServerCriticalModeNotPorted,
-            .comment => return error.CommentBeforeLevelNotPorted,
-            .end_level => return error.EndLevelBeforeLevelNotPorted,
-            .start_here, .link, .bits, .actor, .generator, .object_request, .actor_create, .corpse, .shatter_wall => return error.UnexpectedStartupMessage,
+            .end_level => |text| try self.endNetworkGame(text),
+            // Nothing can show these yet. The host sends the state of the
+            // game again once the level is there.
+            .critical, .comment => {},
+            .start_here, .link, .bits, .actor, .generator, .object_request, .actor_create, .corpse, .shatter_wall => {
+                std.log.debug("network: a message for a level that is not loaded yet is dropped", .{});
+            },
         };
 
         try self.database.drained(
@@ -1250,7 +1297,7 @@ pub const Startup = struct {
         @memset(buffer[text.len..], 0);
     }
 
-    fn escapePressed(keys: *KeyQueue) bool {
+    pub fn escapePressed(keys: *KeyQueue) bool {
         while (true) switch (keys.next()) {
             0 => return false,
             1 => return true,
@@ -1302,7 +1349,8 @@ pub const Startup = struct {
         archive: Archive,
         record: *const network_message.GameRecord,
     ) !void {
-        if (self.recipe_loaded) return error.SecondGameInfoNotPorted;
+        // The first answer counts.
+        if (self.recipe_loaded) return;
 
         self.recipe_data = try readNetworkRecipe(allocator, &archive.store.files, data_path, record.name());
         errdefer {
@@ -1331,6 +1379,14 @@ pub const Startup = struct {
             return error.NameTooLong;
 
         return files.readAlloc(allocator, recipe, 64 * 1024);
+    }
+
+    /// Whether this machine does not have the level the host plays.
+    fn isMissingLevel(err: anyerror) bool {
+        return switch (err) {
+            error.CampaignNotFound, error.FileNotFound, error.InvalidMultiplayerRecipeName => true,
+            else => false,
+        };
     }
 
     fn serverDrain(self: *Startup, allocator: std.mem.Allocator) !void {
@@ -1374,7 +1430,7 @@ pub const Startup = struct {
             record.name(),
             0x52435042,
         ) catch |err| switch (err) {
-            error.ResourceNotFound => return error.CampaignNotFoundNotPorted,
+            error.ResourceNotFound => return error.CampaignNotFound,
             else => return err,
         };
 

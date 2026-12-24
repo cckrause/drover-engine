@@ -45,6 +45,8 @@ const unknown_name = "???";
 
 const no_answer_text = "&5128\x00";
 
+const reject_join = 0x3fb;
+const end_level = 0x404;
 const set_client_address = 0x3f7;
 
 pub const Client = struct {
@@ -153,6 +155,9 @@ pub const Router = struct {
     player_name: [message.client_name_limit + 1]u8 = ("Player" ++ @as([message.client_name_limit + 1 - 6]u8, @splat(0))).*,
     join_password: [0x40]u8 = @splat(0),
     reject_text: [message.reject_text_limit + 1]u8 = @splat(0),
+    /// Why the host ended the game, kept because a lost connection throws the
+    /// waiting messages away.
+    farewell: [message.reject_text_limit + 1]u8 = @splat(0),
     join_done: bool = false,
     joining: bool = false,
     join_deadline: u32 = 0,
@@ -665,7 +670,7 @@ pub const Router = struct {
                     else => return err,
                 },
                 0x3f9 => {},
-                0x3fb => {
+                reject_join => {
                     const text = message.readRejectJoin(bytes) catch {
                         self.rejected += 1;
                         continue;
@@ -799,8 +804,24 @@ pub const Router = struct {
 
                 return true;
             },
+            reject_join => return self.fromHostWhileJoining(sender),
             else => return std.mem.eql(u8, on_file, sender),
         }
+    }
+
+    fn keepFarewell(self: *Router, bytes: []const u8) void {
+        const text = message.readComment(bytes) catch return;
+        const length = @min(text.len, self.farewell.len - 1);
+
+        self.farewell = @splat(0);
+        @memcpy(self.farewell[0..length], text[0..length]);
+    }
+
+    /// A joining game knows no player yet, but it knows its host.
+    fn fromHostWhileJoining(self: *const Router, sender: *const message.Address) bool {
+        const driver = self.network.session orelse return false;
+
+        return self.sender_check and self.joining and self.own_client == 0xffffffff and std.mem.eql(u8, &driver.host_address, sender);
     }
 
     fn flushMultiplex(self: *Router) !void {
@@ -881,10 +902,12 @@ pub const Router = struct {
                 if (message.get(bytes, message.number_offset) != set_client_address) {
                     if (queue_index == message.Queue.server) {
                         if (self.own_client != 1) continue;
-                    } else if (message.isNone(&self.clients[from].address)) continue;
+                    } else if (message.isNone(&self.clients[from].address) and
+                        !(message.get(bytes, message.number_offset) == reject_join and self.fromHostWhileJoining(&sender))) continue;
                 }
 
                 self.clients[from].last_heard = self.now;
+                if (from == 1 and message.get(bytes, message.number_offset) == end_level) self.keepFarewell(bytes);
                 try self.addToQueues(bytes);
                 continue;
             }

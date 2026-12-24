@@ -25,6 +25,9 @@ pub const Options = struct {
     kill_limit: i32 = 0,
     host_team: u8 = 1,
     join_team: u8 = 2,
+    password: []const u8 = "",
+    join_password: []const u8 = "",
+    player_limit: u8 = 8,
 };
 
 pub const Side = struct {
@@ -63,6 +66,9 @@ pub const TwoGames = struct {
     window: Window = .{},
     system: Archive = undefined,
     join_system: Archive = undefined,
+    reason: [512]u8 = undefined,
+    /// Lets the host claim a level that differs from the joiner's.
+    changed_level: bool = false,
 
     const Window = struct {
         pixels: [loading_display.width * loading_display.height]u8 = @splat(0),
@@ -71,15 +77,8 @@ pub const TwoGames = struct {
 
     /// Opens both games. The struct must not move afterwards.
     pub fn open(self: *TwoGames, options: Options) !void {
-        self.system = try fixtures.archive(path);
-        self.join_system = try fixtures.privateArchive(path);
-        errdefer fixtures.closeArchive(self.join_system);
-
-        try self.openHost(options);
-        errdefer self.closeSide(&self.host);
-
-        try self.openJoin();
-        errdefer self.closeSide(&self.join);
+        try self.openLobby(options);
+        errdefer self.close();
 
         self.host.startup.team = options.host_team;
         self.join.startup.team = options.join_team;
@@ -87,6 +86,51 @@ pub const TwoGames = struct {
         try self.enter(&self.host, options.host_team);
         try self.enter(&self.join, options.join_team);
         try self.frames(30);
+    }
+
+    /// Opens both games and leaves them in the lobby.
+    pub fn openLobby(self: *TwoGames, options: Options) !void {
+        self.system = try fixtures.archive(path);
+        self.join_system = try fixtures.privateArchive(path);
+        errdefer fixtures.closeArchive(self.join_system);
+
+        try self.openHost(options);
+        errdefer self.closeSide(&self.host);
+
+        try self.startJoin(options);
+        errdefer self.dropJoin();
+
+        try self.openJoin();
+    }
+
+    /// Joins a host whose first answers end the joining game. Gives the text
+    /// the player sees; the host stays open for `closeHost`.
+    pub fn openRefused(self: *TwoGames, options: Options, keys: *campaign.KeyQueue) ![]const u8 {
+        self.system = try fixtures.archive(path);
+        self.join_system = try fixtures.privateArchive(path);
+        errdefer fixtures.closeArchive(self.join_system);
+
+        try self.openHost(options);
+        errdefer self.closeSide(&self.host);
+
+        try self.startJoin(options);
+        defer self.dropJoin();
+
+        self.waitForRecord(keys) catch |err| switch (err) {
+            error.JoinRefused => {},
+            else => return err,
+        };
+
+        const ending = &(self.join.startup.ending orelse return error.StillJoining);
+        const length = ending.text().len;
+        @memcpy(self.reason[0..length], ending.text());
+
+        return self.reason[0..length];
+    }
+
+    pub fn closeHost(self: *TwoGames) void {
+        self.closeSide(&self.host);
+        fixtures.closeArchive(self.join_system);
     }
 
     pub fn close(self: *TwoGames) void {
@@ -123,6 +167,8 @@ pub const TwoGames = struct {
             .mode_name = "Test",
             .game_name = "Outlaws",
             .kill_limit = options.kill_limit,
+            .password = options.password,
+            .player_limit = options.player_limit,
             .options = .{ false, options.friendly_fire, false, false, false, false, false },
         });
         errdefer host.deinit(a);
@@ -138,6 +184,11 @@ pub const TwoGames = struct {
         self.host.level = try openLevel(test_memory.block(), self.system, host);
         errdefer self.host.level.deinit();
 
+        if (self.changed_level) {
+            host.server.record.parameter ^= 1;
+            host.server.record.checksum ^= 1;
+        }
+
         host.networkLevelLoaded();
         try self.host.level.bindStandIn(self.host.level.animation_time);
         try host.enterLobby();
@@ -145,11 +196,14 @@ pub const TwoGames = struct {
         for (0..100) |_| try self.hostFrame();
     }
 
-    fn openJoin(self: *TwoGames) !void {
+    fn startJoin(self: *TwoGames, options: Options) !void {
         const a = testing.allocator;
         const joiner = &self.join.startup;
 
-        joiner.* = try campaign.Startup.initJoin(a, .{ .session_name = " (1.1) Outlaws" });
+        joiner.* = try campaign.Startup.initJoin(a, .{
+            .session_name = " (1.1) Outlaws",
+            .password = options.join_password,
+        });
         errdefer joiner.deinit(a);
 
         joiner.bindRouterParts(try self.system.find("LOCAL.MSG", 0));
@@ -161,7 +215,18 @@ pub const TwoGames = struct {
         errdefer joiner.router.close();
 
         try self.connect();
-        try self.waitForRecord();
+    }
+
+    fn dropJoin(self: *TwoGames) void {
+        self.join.startup.router.close();
+        self.join.startup.deinit(testing.allocator);
+    }
+
+    fn openJoin(self: *TwoGames) !void {
+        const joiner = &self.join.startup;
+        var keys: campaign.KeyQueue = .{};
+
+        try self.waitForRecord(&keys);
         try joiner.beginJoinedLevel();
 
         self.join.level = try openLevel(test_memory.secondBlock(), self.join_system, joiner);
@@ -185,8 +250,7 @@ pub const TwoGames = struct {
         if (!try self.join.startup.beginJoin(self.join.opener.provider(), " (1.1) Outlaws")) return error.NotConnected;
     }
 
-    fn waitForRecord(self: *TwoGames) !void {
-        var keys: campaign.KeyQueue = .{};
+    fn waitForRecord(self: *TwoGames, keys: *campaign.KeyQueue) !void {
         var joined = false;
 
         for (0..8000) |_| {
@@ -195,10 +259,14 @@ pub const TwoGames = struct {
             try self.hostFrame();
 
             if (!joined) {
-                const end = try self.join.startup.stepJoin(&keys) orelse continue;
+                const end = try self.join.startup.stepJoin(keys) orelse continue;
                 if (end != .joined) return error.JoinRefused;
                 joined = true;
-            } else if (try self.join.startup.joinPass(testing.allocator, path, self.join_system, &keys) == .story) return;
+            } else switch (try self.join.startup.joinPass(testing.allocator, path, self.join_system, keys)) {
+                .pass => {},
+                .story => return,
+                .ended => return error.JoinRefused,
+            }
         }
 
         return error.NoGameRecord;
@@ -278,11 +346,11 @@ pub const TwoGames = struct {
 };
 
 /// Keeps the host's driver answering while the joiner waits for its welcome.
-const Answering = struct {
+pub const Answering = struct {
     session: *enet_driver.Session,
     stop: std.atomic.Value(bool) = .init(false),
 
-    fn run(self: *Answering) void {
+    pub fn run(self: *Answering) void {
         while (!self.stop.load(.acquire)) self.session.service(1);
     }
 };

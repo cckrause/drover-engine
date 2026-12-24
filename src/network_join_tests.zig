@@ -1032,4 +1032,5 @@ test "two games on local UDP: a joiner gets its client number, the game record a
 
 test {
     _ = @import("network_mode_tests.zig");
+    _ = @import("network_session_tests.zig");
 }

@@ -2834,7 +2834,7 @@ pub const Session = struct {
                 self.server.record.parameter = checksum;
                 self.server.record.checksum = checksum;
             } else if (self.database.record.parameter != 0 and checksum != self.database.record.parameter) {
-                return error.LevelChecksumMismatchNotPorted;
+                return error.LevelDiffersFromHost;
             }
         }
 
@@ -3599,6 +3599,30 @@ pub const Session = struct {
         self.releaseSound(filename);
     }
 
+    /// The lobby's CHARACTER page: the waiting player turns into the chosen
+    /// one, and the others see it in their list.
+    pub fn changeCharacter(self: *Session, costume: u32, now: u32) !void {
+        if (!self.stand_in or !self.network_player_bound) return error.NoStandInPlayer;
+
+        self.startup.setCharacter(costume);
+
+        const a = self.arena.allocator();
+        const definition = try item_files.get(
+            &.{self.object_archive},
+            self.startup.player_definition,
+            0x4954454d,
+        );
+
+        self.player_choreographies = player_choreography.Table.fromItem(definition);
+        self.player_wax = try a.dupe(u8, (try definition.stringValue("PLAYER_WAX")) orelse "james.nwx");
+        self.inventory.character = self.startup.character_code;
+        self.inventory.player_definition = try a.dupe(u8, self.startup.player_definition);
+
+        try self.removePlayer(now);
+        self.player_number = try object_numbers.giveActor(self, @import("../player/shooting.zig").local_player);
+        try self.bindStandIn(now);
+    }
+
     fn choosePlayerChoreography(self: *Session) !void {
         const input = self.player.choreography_input orelse return;
 
@@ -3621,6 +3645,10 @@ pub const Session = struct {
     }
 
     fn drainDatabase(self: *Session, effects: *inventory_module.Effects) !void {
+        // A read can also find that a player left, whose body then has to go.
+        self.startup.level = network_level.level(self);
+        defer self.startup.level = null;
+
         // One pass handles at most what the queue holds.
         for (0..self.router.store.slots.len) |_| {
             const more = self.handleMessage(effects) catch |err| more: {
@@ -3658,9 +3686,10 @@ pub const Session = struct {
 
         switch (request) {
             .end_level => |text| try self.endLevel(text),
-            .game_info => return error.GameInfoDuringLevelNotPorted,
+            .game_info => std.log.debug("network: the game is already running; its description is ignored", .{}),
             .start_here => |record| {
-                if (self.network_player_bound) return error.StartHereWhilePlayerBoundNotPorted;
+                // A second answer to one request for a start.
+                if (self.network_player_bound) return true;
 
                 try self.placeAtStart(record, self.animation_time);
                 self.database.start_clock = self.animation_time;
@@ -3707,7 +3736,7 @@ pub const Session = struct {
             .object_request => |asked| try network_actors.answerObjectRequest(self, asked.sender),
             .actor_create => |value| try network_actors.receiveActorCreate(self, value),
             .actor => |target| try network_actors.actorMessage(self, target.index, target.bytes),
-            .link, .bits, .generator => return error.DatabaseObjectMessageNotPorted,
+            .link, .bits, .generator => std.log.debug("network: a message for an object that takes none is ignored", .{}),
         }
 
         return true;

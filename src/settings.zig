@@ -45,6 +45,8 @@ pub const Store = struct {
         "Users\\Default User\\Multiplayer\\Maximum Players",
         "Users\\Default User\\Multiplayer\\Network Name",
         "Users\\Default User\\Multiplayer\\Character",
+        "Users\\Default User\\Multiplayer\\Server Address",
+        "Users\\Default User\\Multiplayer\\Session Search Seconds",
     };
 
     /// Longer than any value the menus write; the longest is the 19-letter

@@ -163,7 +163,11 @@ test {
     _ = @import("network/message_store.zig");
     _ = @import("network/server.zig");
     _ = @import("network/mode_state.zig");
+    _ = @import("network/chat.zig");
     _ = @import("render/network_modes.zig");
+    _ = @import("render/scoreboard.zig");
+    _ = @import("ui/standings.zig");
+    _ = @import("ui/character_page.zig");
     _ = @import("network/router_reference_test.zig");
     _ = @import("network/startup_reference_test.zig");
     _ = @import("network/objects_reference_test.zig");

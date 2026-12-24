@@ -137,6 +137,13 @@ fn replay(a: std.mem.Allocator, root: std.json.ObjectMap, sender_check: bool) !u
             continue;
         }
 
+        // With the check on, a refused joiner learns the reason, which the
+        // reference throws away. The two-game tests cover that.
+        if (sender_check and isRefused(op)) {
+            takeCounts(op.get("state").?.object, &router);
+            continue;
+        }
+
         driver.clear();
         game.clear();
 
@@ -213,6 +220,29 @@ fn replay(a: std.mem.Allocator, root: std.json.ObjectMap, sender_check: bool) !u
     }
 
     return router.rejected;
+}
+
+/// What a skipped operation leaves for the next one.
+fn takeCounts(state: std.json.ObjectMap, router: *Router) void {
+    router.last_send = int(state, "last_send");
+    router.network.sent_count = int(state, "sent_count");
+    router.network.sent_bytes = int(state, "sent_bytes");
+    router.network.received_count = int(state, "received_count");
+    router.network.received_bytes = int(state, "received_bytes");
+}
+
+/// Whether the host answers this connect with a refusal.
+fn isRefused(op: std.json.ObjectMap) bool {
+    const passes = op.get("passes") orelse return false;
+
+    for (passes.array.items) |pass| {
+        for (pass.object.get("next").?.object.get("packets").?.array.items) |packet| {
+            const bytes = packet.object.get("bytes") orelse continue;
+            if (std.mem.indexOf(u8, bytes.string, "fb030000") != null) return true;
+        }
+    }
+
+    return false;
 }
 
 fn expectLost(calls: []const std.json.Value, router: *Router) !void {
@@ -376,7 +406,7 @@ test "connect, its wait and the client clear match the reference" {
     );
 
     try std.testing.expectEqual(@as(u32, 0), try replay(a, root, false));
-    try std.testing.expectEqual(@as(u32, 2), try replay(a, root, true));
+    try std.testing.expectEqual(@as(u32, 0), try replay(a, root, true));
 }
 
 test "the router refuses messages that do not come from the client they name" {

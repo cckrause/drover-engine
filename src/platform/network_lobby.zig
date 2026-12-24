@@ -3,50 +3,37 @@
 //! player is placed.
 //!
 //! Host and joiner both come through here. The host runs the level frame
-//! without the stand-in's own logic while the lobby is up, and quitting from
-//! the lobby fades out and returns to the menu.
+//! without the stand-in's own logic while the lobby is up. The Escape menu and
+//! the character page open over it while the game runs on, and quitting
+//! returns to the menu.
 
 const std = @import("std");
 
 const lab = @import("../assets/lab.zig");
 const nwx = @import("../assets/nwx.zig");
 const campaign = @import("../campaign.zig");
-const player_input = @import("../player/input.zig");
 const dialog = @import("../ui/dialog.zig");
 const network_lobby = @import("../ui/network_lobby.zig");
+const Chat = @import("../network/chat.zig").Chat;
+const network_play = @import("network_play.zig");
+const settings_file = @import("settings.zig");
 const sdl = @import("sdl.zig");
 const Session = @import("../render/session.zig").Session;
-const Runtime = @import("../audio/runtime.zig").Runtime;
-const Device = @import("audio.zig").Device;
-const Archive = @import("ResourceStore.zig").Archive;
 const c = sdl.c;
 
-pub const Result = enum { playing, quit, frame_limit };
+/// `left` goes back to the menu; `ending` tells whether there is a reason.
+pub const Result = enum { playing, left, quit, frame_limit };
 
 /// The lobby runs inside the level's frames, so its screen lives in the
 /// level's memory.
-pub fn run(
-    archive: Archive,
-    window: sdl.Window,
-    pixels: []u8,
-    palette: *[256]u32,
-    audio: *Runtime,
-    device: *Device,
-    frames: *usize,
-    frame_limit: ?usize,
-    input: *sdl.PlayerInput,
-    session: *Session,
-    startup: *campaign.Startup,
-) !Result {
+pub fn run(host: *const network_play.Host, session: *Session, startup: *campaign.Startup) !Result {
     const a = session.arena.allocatorFor("lobby");
-    var last = input.last_sample;
-    defer input.last_sample = last;
 
     try session.bindStandIn(session.animation_time);
     try startup.enterLobby();
 
-    const fonts = try dialog.Fonts.load(archive);
-    var cursor = try archive.parsed("CURSOR.NWX", 0x57415846, nwx.Costume.parse, .{a});
+    const fonts = try dialog.Fonts.load(host.archive);
+    var cursor = try host.archive.parsed("CURSOR.NWX", 0x57415846, nwx.Costume.parse, .{a});
     defer cursor.deinit();
     var shared = dialog.Shared{};
     var page = network_lobby.Lobby{ .fonts = &fonts, .mode = startup.mode };
@@ -57,7 +44,7 @@ pub fn run(
 
     try screen.open(
         a,
-        archive,
+        host.archive,
         &shared,
         null,
         page.page(),
@@ -66,7 +53,7 @@ pub fn run(
         &cursor,
         try network_lobby.picture(startup.mode),
         null,
-        palette,
+        host.palette,
         mouseState(),
     );
 
@@ -79,10 +66,35 @@ pub fn run(
     try network_lobby.showCharacter(&screen, startup.messages, startup.costume);
     session.lobby = &screen;
 
-    const empty: player_input.Packet = .{};
+    const ended = try wait(host, session, startup, &page, &screen);
+
+    open = false;
+    session.lobby = null;
+    const result = try screen.close();
+
+    if (ended) |early| return early;
+    if (result == 0) return .left;
+
+    try session.removeStandIn(session.animation_time);
+    try startup.leaveLobby(result);
+
+    return waitForStart(host, session, startup);
+}
+
+/// Runs the lobby until a button closes it (null) or something else ends it.
+fn wait(
+    host: *const network_play.Host,
+    session: *Session,
+    startup: *campaign.Startup,
+    page: *network_lobby.Lobby,
+    screen: *dialog.Dialog,
+) !?Result {
+    const game = network_play.running(host, session, startup);
+    var chat: Chat = .{};
     var played: u32 = 0;
     var left_pressed = false;
-    const result = while (true) {
+
+    while (true) {
         var event: c.SDL_Event = undefined;
 
         while (c.SDL_PollEvent(&event) != 0) {
@@ -95,25 +107,9 @@ pub fn run(
             )) |scan| screen.keys.push(scan);
         }
 
-        const now = c.SDL_GetTicks();
-        try session.advanceWithAudio(&empty, now -% last, audio);
-        last = now;
+        if (!try game.step()) return .left;
 
-        try playEffects(session, audio);
-
-        {
-            const work = session.scratch.borrow();
-            defer work.end();
-
-            try network_lobby.refreshPlayers(
-                work.memory(),
-                &screen,
-                session.router,
-                session.database.player_order[0..session.database.player_count],
-                startup.mode,
-                startup.engine.game_type,
-            );
-        }
+        try refresh(session, startup, screen);
 
         var mouse = mouseState();
 
@@ -122,74 +118,133 @@ pub fn run(
         left_pressed = false;
         mouse.shift = c.SDL_GetModState() & c.KMOD_SHIFT != 0;
 
-        try screen.frame(mouse, now, palette);
-        if (page.character_requested) return error.CharacterSelectNotPorted;
+        try screen.frame(mouse, c.SDL_GetTicks(), host.palette);
 
-        if (try screen.render(pixels, palette)) {
-            try window.present(palette);
-            frames.* += 1;
-            if (frame_limit) |limit| if (frames.* >= limit) return .frame_limit;
+        if (try request(host, game, page, screen, &chat)) |ended| return ended;
+
+        if (try screen.render(host.pixels, host.palette)) {
+            try host.present();
+            if (host.atLimit()) return .frame_limit;
         }
 
-        for (played..screen.shared.sounds) |_|
-            _ = try audio.play(
-                .{ .basename = "RIFLOUT.WAV", .priority = 64, .volume = 127, .flags = .default },
-                null,
-                now,
-            );
+        for (played..screen.shared.sounds) |_| try host.playSound("RIFLOUT.WAV");
 
         played = screen.shared.sounds;
 
-        try device.sync(audio);
+        try host.device.sync(host.audio);
         screen.reload();
 
-        if (!screen.running) {
-            open = false;
-            session.lobby = null;
-            break try screen.close();
-        }
+        if (!screen.running) return null;
 
         sdl.waitForNextFrame();
-    };
-
-    if (result == 0) return error.LobbyQuitNotPorted;
-
-    try session.removeStandIn(session.animation_time);
-    try startup.leaveLobby(result);
-
-    input.last_sample = last;
-    const started = try waitForStart(audio, device, input, session, startup);
-    last = input.last_sample;
-
-    return started;
+    }
 }
 
-pub fn waitForStart(
-    audio: *Runtime,
-    device: *Device,
-    input: *sdl.PlayerInput,
-    session: *Session,
-    startup: *campaign.Startup,
-) !Result {
-    var last = input.last_sample;
-    defer input.last_sample = last;
+fn refresh(session: *Session, startup: *const campaign.Startup, screen: *dialog.Dialog) !void {
+    const work = session.scratch.borrow();
+    defer work.end();
+
+    try network_lobby.refreshPlayers(
+        work.memory(),
+        screen,
+        session.router,
+        session.database.player_order[0..session.database.player_count],
+        startup.mode,
+        startup.engine.game_type,
+    );
+}
+
+/// Does what the page asked for. A result ends the lobby.
+fn request(
+    host: *const network_play.Host,
+    game: network_play.Running,
+    page: *network_lobby.Lobby,
+    screen: *dialog.Dialog,
+    chat: *Chat,
+) !?Result {
+    const session = game.session;
+
+    // A line sent too early stays asked for until its turn comes.
+    if (page.chat_requested) switch (try chat.send(session.router, page.typed(), session.animation_time)) {
+        .wait => {},
+        .sent, .unknown_player => |result| {
+            if (result == .unknown_player) try network_lobby.addChat(screen, "Nobody here has that name.");
+
+            page.chat_requested = false;
+            try page.clearChat(screen);
+        },
+    };
+
+    if (page.menu_requested) {
+        page.menu_requested = false;
+
+        switch (try network_play.menu(host, session, game.startup)) {
+            .resume_game => {},
+            .leave => return .left,
+            .quit => return .quit,
+            .frame_limit => return .frame_limit,
+        }
+    }
+
+    if (page.character_requested) {
+        page.character_requested = false;
+
+        switch (try network_play.chooseCharacter(host, game, game.startup.costume)) {
+            .cancel => {},
+            .quit => return .quit,
+            .frame_limit => return .frame_limit,
+            .chosen => |costume| try changeCharacter(host, game, screen, costume),
+        }
+    }
+
+    return null;
+}
+
+fn changeCharacter(
+    host: *const network_play.Host,
+    game: network_play.Running,
+    screen: *dialog.Dialog,
+    costume: u32,
+) !void {
+    if (costume == game.startup.costume or game.startup.ending != null) return;
+
+    try game.session.changeCharacter(costume, game.session.animation_time);
+    try network_lobby.showCharacter(screen, game.startup.messages, costume);
+
+    var digits: [4]u8 = undefined;
+    const store = host.options.settings;
+    try store.write("", "Multiplayer", "Character", try std.fmt.bufPrint(&digits, "{d}", .{costume}));
+
+    const work = host.scratch.borrow();
+    defer work.end();
+    try settings_file.save(work.memory(), host.io, store);
+}
+
+pub fn waitForStart(host: *const network_play.Host, session: *Session, startup: *campaign.Startup) !Result {
+    const input = host.input;
 
     if (session.server_enabled) session.seedStartRequest(c.SDL_GetTicks());
 
     while (!(startup.engine.game_state == 1 and startup.engine.scenario == 2)) {
         var event: c.SDL_Event = undefined;
 
-        while (c.SDL_PollEvent(&event) != 0) if (event.type == c.SDL_QUIT) return .quit;
+        // A joiner whose host is slow to answer can still leave.
+        while (c.SDL_PollEvent(&event) != 0) switch (event.type) {
+            c.SDL_QUIT => return .quit,
+            c.SDL_KEYDOWN => if (event.key.keysym.sym == c.SDLK_ESCAPE and event.key.repeat == 0) return .left,
+            else => {},
+        };
 
         const now = c.SDL_GetTicks();
-        try session.networkPass(now -% last, audio);
-        last = now;
-        try playEffects(session, audio);
+        try session.networkPass(now -% input.last_sample, host.audio);
+        input.last_sample = now;
+        try network_play.playEffects(session, host.audio);
 
+        if (startup.ending != null) return .left;
         if (startup.engine.game_state == 1) break;
 
         try startup.startStep(session.animation_time);
-        try device.sync(audio);
+        try host.device.sync(host.audio);
         sdl.waitForNextFrame();
     }
 
@@ -197,19 +252,6 @@ pub fn waitForStart(
     input.clearLevelKeys();
 
     return .playing;
-}
-
-fn playEffects(session: *Session, audio: *Runtime) !void {
-    for (session.pickup_effects.items) |effect| switch (effect) {
-        .sound => |request| {
-            if (!request.delivered) _ = try audio.play(
-                request,
-                session.audioWorld(),
-                c.SDL_GetTicks(),
-            );
-        },
-        else => {},
-    };
 }
 
 fn mouseState() dialog.Input {

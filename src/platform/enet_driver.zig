@@ -232,11 +232,12 @@ pub const Session = struct {
         var saying: usize = 0;
 
         if (self.hosting) {
-            for (self.players.items) |player| c.enet_peer_disconnect(player.peer, 0);
+            // What was sent before the goodbye still arrives.
+            for (self.players.items) |player| c.enet_peer_disconnect_later(player.peer, 0);
             saying = self.players.items.len;
         } else if (self.server) |server| {
             if (self.own != 0) {
-                c.enet_peer_disconnect(server, 0);
+                c.enet_peer_disconnect_later(server, 0);
                 saying = 1;
             } else c.enet_peer_reset(server);
         }
@@ -275,7 +276,7 @@ pub const Session = struct {
         if (data.len == 0 or data.len > contract.max_data) return error.BadLength;
 
         const everyone = contract.isEveryone(to);
-        const must = flags & contract.must_arrive != 0 and !everyone;
+        const must = flags & contract.must_arrive != 0;
         const target: u32 = if (everyone) 0 else idOf(to.?) orelse return;
         if (target == self.own) {
             // A must-arrive message to this machine cannot be dropped quietly.
@@ -467,7 +468,7 @@ pub const Session = struct {
     fn answerDiscovery(self: *Session) void {
         if (self.discovery == c.ENET_SOCKET_NULL or self.name[0] == 0) return;
 
-        var incoming: [64]u8 = undefined;
+        var incoming: [info_request_size + 1]u8 = undefined;
         var buffer = c.ENetBuffer{ .data = &incoming, .dataLength = incoming.len };
         var from = std.mem.zeroes(c.ENetAddress);
 
@@ -475,6 +476,11 @@ pub const Session = struct {
         for (0..contract.waiting_messages) |_| {
             const n = c.enet_socket_receive(self.discovery, &from, &buffer, 1);
             if (n <= 0) return;
+
+            if (n == info_request_size and std.mem.eql(u8, incoming[0..4], "OLI1")) {
+                self.answerInfo(&from);
+                continue;
+            }
 
             if (n != 4 or !std.mem.eql(u8, incoming[0..4], "OLD1")) continue;
 
@@ -486,6 +492,17 @@ pub const Session = struct {
             const packet = c.ENetBuffer{ .data = &reply, .dataLength = 5 + name.len };
             _ = c.enet_socket_send(self.discovery, &from, &packet, 1);
         }
+    }
+
+    fn answerInfo(self: *Session, to: *const c.ENetAddress) void {
+        const length = @min(self.description_length, info_request_size - 4);
+        var reply: [info_request_size]u8 = undefined;
+
+        @memcpy(reply[0..4], "OLT1");
+        @memcpy(reply[4..][0..length], self.description[0..length]);
+
+        const packet = c.ENetBuffer{ .data = &reply, .dataLength = 4 + length };
+        _ = c.enet_socket_send(self.discovery, to, &packet, 1);
     }
 
     fn hostEvent(self: *Session, event: *const c.ENetEvent) void {
@@ -637,6 +654,33 @@ pub const Opener = struct {
     port: u16 = contract.port,
     wait_ms: u32 = 10000,
     session: ?Session = null,
+    /// Called while a join waits for its answer; false gives up.
+    waiting: ?struct { context: *anyopaque, keepGoing: *const fn (context: *anyopaque) anyerror!bool } = null,
+
+    /// Joins without holding the window up.
+    fn join(self: *Opener) !Session {
+        var joined = try Session.beginJoin(
+            self.allocator,
+            .{ .host = self.host, .port = self.port, .wait_ms = self.wait_ms },
+        );
+        errdefer joined.close();
+
+        const began = c.enet_time_get();
+
+        while (c.enet_time_get() -% began < self.wait_ms) {
+            switch (joined.joinState()) {
+                .joined => return joined,
+                .refused => return error.Refused,
+                .waiting => {},
+            }
+
+            if (self.waiting) |hook| if (!try hook.keepGoing(hook.context)) return error.JoinCancelled;
+
+            joined.service(20);
+        }
+
+        return error.NoAnswer;
+    }
 
     pub fn provider(self: *Opener) network_layer.Provider {
         return .{ .context = self, .open = open };
@@ -657,10 +701,7 @@ pub const Opener = struct {
         self.session = if (hosting)
             try Session.host(self.allocator, .{ .port = self.port, .name = name })
         else
-            try Session.join(
-                self.allocator,
-                .{ .host = self.host, .port = self.port, .wait_ms = self.wait_ms },
-            );
+            try self.join();
 
         address.* = self.session.?.ownAddress();
 
@@ -730,10 +771,66 @@ pub fn idOf(address: *const Address) ?u32 {
 /// The most games one search lists; answers after that are left unread.
 pub const max_listed_sessions = 16;
 
+/// Asking for a game's description takes a request as long as the longest
+/// answer, so a forged sender address cannot turn a host into an amplifier.
+const info_request_size = 512;
+
+pub const info_text_limit = info_request_size - 4;
+
+/// Asks one host what it is playing. Null when nothing answers in time.
+pub fn describeSession(
+    host: [:0]const u8,
+    port: u16,
+    wait_ms: u32,
+    buffer: *[info_text_limit]u8,
+) OpenError!?[]const u8 {
+    try start();
+    defer stop();
+
+    const socket = c.enet_socket_create(c.ENET_SOCKET_TYPE_DATAGRAM);
+    if (socket == c.ENET_SOCKET_NULL) return error.CannotOpen;
+    defer c.enet_socket_destroy(socket);
+
+    if (c.enet_socket_set_option(socket, c.ENET_SOCKOPT_NONBLOCK, 1) != 0) return error.CannotOpen;
+
+    var where = std.mem.zeroes(c.ENetAddress);
+    if (c.enet_address_set_host(&where, host.ptr) != 0) return error.UnknownHost;
+    where.port = port + 1;
+
+    var request: [info_request_size]u8 = @splat(0);
+    request[0..4].* = "OLI1".*;
+    const asked = c.ENetBuffer{ .data = &request, .dataLength = request.len };
+    _ = c.enet_socket_send(socket, &where, &asked, 1);
+
+    const began = c.enet_time_get();
+
+    while (c.enet_time_get() -% began < wait_ms) {
+        var ready: c.enet_uint32 = c.ENET_SOCKET_WAIT_RECEIVE;
+        if (c.enet_socket_wait(socket, &ready, wait_ms -| (c.enet_time_get() -% began)) != 0) break;
+        if (ready & c.ENET_SOCKET_WAIT_RECEIVE == 0) continue;
+
+        var reply: [info_request_size]u8 = undefined;
+        var into = c.ENetBuffer{ .data = &reply, .dataLength = reply.len };
+        var from = std.mem.zeroes(c.ENetAddress);
+        const n = c.enet_socket_receive(socket, &from, &into, 1);
+
+        if (n < 4 or n > reply.len or !std.mem.eql(u8, reply[0..4], "OLT1")) continue;
+
+        const length: usize = @intCast(n - 4);
+        @memcpy(buffer[0..length], reply[4..][0..length]);
+
+        return buffer[0..length];
+    }
+
+    return null;
+}
+
 /// Fills `found` with the games that answer within `wait_ms` and returns
 /// the filled part, which borrows `found`.
 pub fn listSessions(
     found: *[max_listed_sessions]SessionInfo,
+    /// One host to ask, or null for every host on this network.
+    only: ?[:0]const u8,
     port: u16,
     wait_ms: u32,
 ) OpenError![]SessionInfo {
@@ -754,9 +851,15 @@ pub fn listSessions(
 
     const request = c.ENetBuffer{ .data = @ptrCast(@constCast("OLD1")), .dataLength = 4 };
 
-    for ([_][:0]const u8{ "127.0.0.1", "255.255.255.255" }) |target| {
+    const nearby = [_][:0]const u8{ "127.0.0.1", "255.255.255.255" };
+    const targets: []const [:0]const u8 = if (only) |*one| one[0..1] else &nearby;
+
+    for (targets) |target| {
         var where = std.mem.zeroes(c.ENetAddress);
-        if (c.enet_address_set_host(&where, target.ptr) != 0) continue;
+        if (c.enet_address_set_host(&where, target.ptr) != 0) {
+            if (only != null) return error.UnknownHost;
+            continue;
+        }
         where.port = port + 1;
         _ = c.enet_socket_send(socket, &where, &request, 1);
     }
@@ -809,6 +912,8 @@ pub fn listSessions(
 
         found[count] = info;
         count += 1;
+
+        if (only != null) break;
     }
 
     std.debug.assert(count <= found.len);
@@ -1023,7 +1128,7 @@ test "ListSessions finds an ENet host on local UDP and keeps its versioned name"
 
     defer pump.join();
     var listed: [max_listed_sessions]SessionInfo = undefined;
-    const found = try listSessions(&listed, host.port(), 300);
+    const found = try listSessions(&listed, null, host.port(), 300);
 
     try testing.expectEqual(@as(usize, 1), found.len);
     try testing.expectEqualStrings(" (1.1) Dry Gulch", found[0].sessionName());

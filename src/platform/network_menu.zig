@@ -24,7 +24,7 @@ const GameFiles = @import("GameFiles.zig");
 
 pub const Result = union(enum) { choice: network_menu.Choice, quit, frame_limit };
 
-pub const HostResult = union(enum) { selected: HostSelection, cancel, quit, frame_limit };
+pub const HostResult = union(enum) { selected: HostSelection, cancel, no_levels, quit, frame_limit };
 
 pub const JoinResult = union(enum) { selected: JoinSelection, cancel, quit, frame_limit };
 
@@ -47,6 +47,9 @@ pub const HostSelection = struct {
     cheats: bool,
     options: [7]bool,
 };
+
+const network_port = @import("../network/driver.zig").port;
+const info_wait_ms = 1500;
 
 const DriveResult = enum { done, quit, frame_limit };
 
@@ -141,25 +144,73 @@ pub fn run(
 
     var played: u32 = 0;
 
-    switch (try drive(
-        a,
-        io,
-        &screen,
-        window,
-        pixels,
-        palette,
-        store,
-        audio,
-        device,
-        frames,
-        frame_limit,
-        &played,
-        null,
-        null,
-    )) {
-        .quit => return .quit,
-        .frame_limit => return .frame_limit,
-        .done => {},
+    while (screen.running) {
+        switch (try drive(
+            a,
+            io,
+            &screen,
+            window,
+            pixels,
+            palette,
+            store,
+            audio,
+            device,
+            frames,
+            frame_limit,
+            &played,
+            &setup.configure,
+            null,
+        )) {
+            .quit => return .quit,
+            .frame_limit => return .frame_limit,
+            .done => {},
+        }
+
+        if (!setup.configure) break;
+
+        setup.configure = false;
+
+        var connection = try network_menu.Connection.init(store, &fonts);
+        var child: dialog.Dialog = undefined;
+
+        try child.open(
+            a,
+            archive,
+            &shared,
+            &screen,
+            connection.page(),
+            &network_menu.connection_records,
+            &fonts,
+            &cursor,
+            "SMD216.PCX",
+            null,
+            palette,
+            mouseState(),
+        );
+        defer _ = child.close() catch {};
+
+        switch (try drive(
+            a,
+            io,
+            &child,
+            window,
+            pixels,
+            palette,
+            store,
+            audio,
+            device,
+            frames,
+            frame_limit,
+            &played,
+            null,
+            null,
+        )) {
+            .quit => return .quit,
+            .frame_limit => return .frame_limit,
+            .done => {},
+        }
+
+        screen.reload();
     }
 
     open = false;
@@ -196,7 +247,7 @@ pub fn runHost(
 ) !HostResult {
     const found = try locations(a, &archive.store.files, data_path);
     defer freeLocations(a, found);
-    if (found.len == 0) return error.NoMultiplayerLocations;
+    if (found.len == 0) return .no_levels;
 
     _ = c.SDL_ShowCursor(c.SDL_DISABLE);
     defer _ = c.SDL_ShowCursor(c.SDL_ENABLE);
@@ -391,11 +442,8 @@ pub fn runJoin(
     // refresh fills them again in place.
     var listed: [enet_driver.max_listed_sessions]enet_driver.SessionInfo = undefined;
     var listed_names: [enet_driver.max_listed_sessions][]const u8 = undefined;
-    const sessions = try enet_driver.listSessions(&listed, @import("../network/driver.zig").port, 1000);
-    const names = listed_names[0..sessions.len];
-
-    for (sessions, names) |*session, *name| name.* = session.sessionName();
-
+    const connection = try network_menu.Connection.init(store, &fonts);
+    const names = search(&connection, &listed, &listed_names);
     var page = network_menu.JoinGame{ .fonts = &fonts, .sessions = names };
     var screen: dialog.Dialog = undefined;
 
@@ -447,21 +495,17 @@ pub fn runJoin(
             page.rescan = false;
 
             // Nothing draws between filling the list and handing it over.
-            const fresh = try enet_driver.listSessions(
-                &listed,
-                @import("../network/driver.zig").port,
-                1000,
-            );
-            const fresh_names = listed_names[0..fresh.len];
-
-            for (fresh, fresh_names) |*session, *name| name.* = session.sessionName();
-
-            try page.updateSessions(&screen, fresh_names);
+            try page.updateSessions(&screen, search(&connection, &listed, &listed_names));
 
             continue;
         }
 
-        if (page.get_info) return error.NetworkSessionDescriptionNotPorted;
+        if (page.get_info) {
+            page.get_info = false;
+
+            try showInfo(&screen, &listed[page.selected]);
+            continue;
+        }
 
         if (!screen.running) break;
     }
@@ -479,6 +523,42 @@ pub fn runJoin(
     _ = try screen.close();
 
     return if (selected) |value| .{ .selected = value } else .cancel;
+}
+
+/// Fills the list of games and gives their names. A search that cannot run
+/// finds nothing.
+fn search(
+    connection: *const network_menu.Connection,
+    listed: *[enet_driver.max_listed_sessions]enet_driver.SessionInfo,
+    names: *[enet_driver.max_listed_sessions][]const u8,
+) []const []const u8 {
+    const found = enet_driver.listSessions(listed, connection.host(), network_port, connection.waitMs()) catch |err| {
+        std.log.warn("network: the search for games failed ({s})", .{@errorName(err)});
+        return names[0..0];
+    };
+
+    for (found, names[0..found.len]) |*session, *name| name.* = session.sessionName();
+
+    return names[0..found.len];
+}
+
+/// The host's own words about its game. They start with the mode's number.
+fn showInfo(screen: *dialog.Dialog, session: *const enet_driver.SessionInfo) !void {
+    var buffer: [enet_driver.info_text_limit]u8 = undefined;
+    var host: [session.host.len + 1:0]u8 = @splat(0);
+    @memcpy(host[0..session.host.len], &session.host);
+
+    const answer = enet_driver.describeSession(
+        std.mem.sliceTo(&host, 0),
+        network_port,
+        info_wait_ms,
+        &buffer,
+    ) catch null;
+
+    const words = if (answer) |found| (if (found.len > 1) std.mem.sliceTo(found[1..], 0) else "") else "";
+    const shown = if (words.len == 0 or words[0] == '&') "&7305" else words;
+
+    try screen.setValue(3, .of(shown), 0);
 }
 
 fn locations(a: std.mem.Allocator, files: *const GameFiles, data_path: []const u8) ![]network_menu.Location {
@@ -515,7 +595,7 @@ fn locations(a: std.mem.Allocator, files: *const GameFiles, data_path: []const u
         const display = try a.dupe(u8, if (recipe.name.len == 0) base else recipe.name);
         errdefer a.free(display);
 
-        try found.append(a, .{ .basename = basename, .name = display, .modes = recipe.modes });
+        try found.append(a, .{ .basename = basename, .name = display, .modes = playableModes(recipe.modes) });
     }
 
     std.mem.sort(network_menu.Location, found.items, {}, struct {
@@ -525,6 +605,16 @@ fn locations(a: std.mem.Allocator, files: *const GameFiles, data_path: []const u
     }.less);
 
     return found.toOwnedSlice(a);
+}
+
+/// Tag needs nothing a Death Match level lacks, so those levels offer it
+/// too. Secret Document was never finished in the original.
+fn playableModes(modes: u32) u32 {
+    const tag = 0x2;
+    const secret_document = 0x8;
+    const death_match = 0x20;
+
+    return (if (modes & death_match != 0) modes | tag else modes) & ~@as(u32, secret_document);
 }
 
 fn freeLocations(a: std.mem.Allocator, found: []const network_menu.Location) void {
