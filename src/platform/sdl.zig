@@ -12,6 +12,7 @@ const MouseButtons = @import("../mouse_buttons.zig").MouseButtons;
 const title = @import("../game/title.zig");
 const input = @import("../player/input.zig");
 const automap = @import("../render/automap.zig");
+const covered = @import("covered.zig");
 const display_palette = @import("../render/display_palette.zig");
 
 const window_caption = title.current.name ++ "";
@@ -82,7 +83,11 @@ pub const Window = struct {
         c.SDL_Quit();
     }
 
+    /// Shows the picture, unless the window is behind others.
     pub fn present(self: Window, raw: *const [256]u32) !void {
+        picture_missed = outOfSight();
+        if (picture_missed) return;
+
         const converted = if (self.display) |display| display.convert(raw) else raw.*;
 
         switch (self.output) {
@@ -93,6 +98,12 @@ pub const Window = struct {
         // In the browser a shown frame also lets the page run, so no loop
         // that shows pictures holds the tab.
         if (builtin.os.tag == .emscripten) c.SDL_Delay(0);
+    }
+
+    /// Whether the last picture was left out and can be seen again. Pages
+    /// that only show a picture when it changed ask this too.
+    pub fn cameBack(_: Window) bool {
+        return picture_missed and !outOfSight();
     }
 
     fn presentTexture(
@@ -149,6 +160,15 @@ pub const Window = struct {
         if (c.SDL_UpdateWindowSurface(self.handle) != 0) return fail();
     }
 };
+
+/// The last picture was not shown, as the window was out of sight.
+var picture_missed = false;
+
+fn outOfSight() bool {
+    const driver = c.SDL_GetCurrentVideoDriver() orelse return false;
+
+    return covered.isCovered(std.mem.span(driver));
+}
 
 /// Fails unless `length` bytes are exactly a `width` by `height` picture
 /// that SDL can take: nothing empty, nothing past its `int` sizes, and no

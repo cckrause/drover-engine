@@ -94,7 +94,7 @@ pub fn run(
 
         try screen.frame(input, c.SDL_GetTicks(), palette);
 
-        if (try screen.render(pixels, palette)) try window.present(palette);
+        if (try screen.render(pixels, palette) or window.cameBack()) try window.present(palette);
 
         for (played..shared.sounds) |_|
             _ = try audio.play(

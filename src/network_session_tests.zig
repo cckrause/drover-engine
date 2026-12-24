@@ -75,7 +75,7 @@ test "two games on local UDP: the lobby carries chat, private lines and another 
     try testing.expect(host.shows("Joiner: Howdy") and join.shows("Joiner: Howdy"));
 
     // A private line reaches the one named and its writer.
-    try testing.expectEqual(.sent, try host_chat.send(&host.startup.router, "joiner: just you", games.now));
+    try testing.expectEqual(.sent, try host_chat.send(&host.startup.router, "join: just you", games.now));
     try games.frames(30);
     try testing.expect(join.shows("Player: just you") and host.shows("Player: just you"));
 

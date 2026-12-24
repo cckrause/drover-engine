@@ -457,6 +457,9 @@ fn addSdl(b: *std.Build, module: *std.Build.Module, prefix: []const u8) void {
     module.addLibraryPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
     module.addRPath(.{ .cwd_relative = b.fmt("{s}/lib", .{prefix}) });
     module.linkSystemLibrary("SDL2", .{ .use_pkg_config = .no });
+
+    // The game asks macOS whether its window is out of sight.
+    if (module.resolved_target.?.result.os.tag == .macos) module.linkSystemLibrary("objc", .{});
 }
 
 /// ENet is compiled into the program rather than linked as a library, so the

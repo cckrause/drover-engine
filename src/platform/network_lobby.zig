@@ -122,7 +122,7 @@ fn wait(
 
         if (try request(host, game, page, screen, &chat)) |ended| return ended;
 
-        if (try screen.render(host.pixels, host.palette)) {
+        if (try screen.render(host.pixels, host.palette) or host.window.cameBack()) {
             try host.present();
             if (host.atLimit()) return .frame_limit;
         }

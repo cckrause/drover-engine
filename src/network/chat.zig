@@ -83,8 +83,9 @@ fn toTeam(router: *Router, team: u4, text: []const u8) !void {
     }
 }
 
-/// Sends "name: text" to the players of that name and to the writer. Returns
-/// how many got it; with none it is an ordinary line with a colon in it.
+/// Sends "name: text" to the writer and to the players whose name holds the
+/// one typed, so part of a name is enough. Returns how many got it; with
+/// none it is an ordinary line with a colon in it.
 fn toPlayers(router: *Router, text: []const u8) !usize {
     const colon = std.mem.indexOfScalar(u8, text, ':') orelse return 0;
     const name = std.mem.trim(u8, text[0..colon], " ");
@@ -97,7 +98,7 @@ fn toPlayers(router: *Router, text: []const u8) !usize {
 
     for (router.clients[1..], 1..) |*client, number| {
         if (message.isNone(&client.address) or number == router.own_client) continue;
-        if (!std.ascii.eqlIgnoreCase(client.playerName(), name)) continue;
+        if (std.ascii.findIgnoreCase(client.playerName(), name) == null) continue;
 
         try database.comment(router, line, @as(u32, @intCast(number)) << 11);
         count += 1;
