@@ -639,18 +639,13 @@ pub const Startup = struct {
         if (self.router.own_client != 1 or !self.router.session_open) return;
 
         for (self.router.clients[3..], 3..) |*client, number| {
-            const reason = client.leaving orelse continue;
-            if (network_message.isNone(&client.address)) continue;
+            if (client.leaving == null or network_message.isNone(&client.address)) continue;
 
             if (!client.told_to_leave) {
                 client.told_to_leave = true;
 
                 var buffer: [network_message.end_level_capacity]u8 = undefined;
-                const text = switch (reason) {
-                    .kicked => "~5132",
-                    .bad_data => "~5132",
-                };
-                const bytes = network_message.endLevel(&buffer, 1, text);
+                const bytes = network_message.endLevel(&buffer, 1, "~5132");
                 const to = @as(u32, @intCast(number)) << 11;
 
                 _ = try self.router.post(to, .{ .code = 0x404, .must_arrive = true }, bytes);
