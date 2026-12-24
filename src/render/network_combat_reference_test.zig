@@ -150,6 +150,10 @@ test "fighting between machines matches the reference's messages, texts and poin
                 fn create(_: *anyopaque, _: message.HaveServerCreate) anyerror!void {
                     return error.UnexpectedCreate;
                 }
+
+                fn occupied(_: *anyopaque, _: message.Start) bool {
+                    return false;
+                }
             };
 
             try server_module.processRequests(
@@ -162,7 +166,7 @@ test "fighting between machines matches the reference's messages, texts and poin
                     .level_loaded = true,
                     .allocator = a,
                     .user_messages = &users,
-                    .level = .{ .context = &context, .sectors = 8, .create = Hooks.create },
+                    .level = .{ .context = &context, .sectors = 8, .create = Hooks.create, .occupied = Hooks.occupied },
                 },
             );
 

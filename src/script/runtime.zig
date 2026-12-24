@@ -160,6 +160,8 @@ pub const Context = struct {
 
                 if (self.removed[index]) if (self.links) |links| links.remove(index);
             },
+            // The host decides who takes these; see network_modes.zig.
+            .ground_red_flag, .ground_blue_flag, .ground_ball, .ground_red_flag_base, .ground_blue_flag_base => {},
             else => {
                 if (self.solid_host) |host| return host.touch(host.context, index);
 

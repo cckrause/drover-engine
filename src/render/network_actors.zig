@@ -19,6 +19,7 @@ const save_actor = @import("../save/actor.zig");
 const cmm = @import("../script/cmm.zig");
 const network_level = @import("network_level.zig");
 const Actor = @import("objects.zig").Actor;
+const Tint = @import("objects.zig").Tint;
 const local_player = @import("../player/shooting.zig").local_player;
 const blood = @import("../enemy/blood.zig");
 const enemy_dynamic = @import("../enemy/dynamic.zig");
@@ -180,12 +181,6 @@ pub fn actorMessage(session: anytype, index: usize, bytes: []u8) !void {
         0x402 => try answer(session, listed, message.get(bytes, message.sender_offset)),
         0x3ff => {
             if (index == local_player) return error.NetworkDeleteOfOwnPlayerNotPorted;
-            if (session.game_type == .hosting and (session.mode == 1 or session.mode == 3) and remoteOf(
-                session,
-                index,
-            ) != null)
-                return error.HolderDropNotPorted;
-
             try deleteActor(session, index);
             return;
         },
@@ -211,7 +206,7 @@ pub fn deleteActor(session: anytype, index: usize) !void {
         logic,
         remote_logic,
     )) switch (cmm.resolve(logic) catch return error.NetworkActorDeleteNotPorted) {
-        .object, .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .projectile_dispatch, .explosive_projectile_dispatch => {},
+        .object, .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .projectile_dispatch, .explosive_projectile_dispatch, .ground_red_flag, .ground_blue_flag, .ground_ball, .ground_red_flag_base, .ground_blue_flag_base => {},
         else => return error.NetworkActorDeleteNotPorted,
     };
 
@@ -552,7 +547,7 @@ fn logicMessage(session: anytype, index: usize, code: u32, bytes: ?[]const u8) !
     if (std.mem.eql(u8, actor.logic_name, remote_logic)) return;
 
     switch (cmm.resolve(actor.logic_name) catch return error.NetworkActorLogicNotPorted) {
-        .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream => {},
+        .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .ground_red_flag, .ground_blue_flag, .ground_ball, .ground_red_flag_base, .ground_blue_flag_base => {},
         .projectile_dispatch => if (code == @backingInt(MessageCode.damage)) {
             const value = try message.readDamage(bytes orelse return error.MalformedNetworkMessage);
             const sender = message.get(bytes.?, message.sender_offset);
@@ -718,31 +713,52 @@ fn createPlayer(
     );
 }
 
+/// The colours a player shows, picked anew every half second. A player who
+/// carries a flag blinks between its team's colours and its own, and "it"
+/// and the one with the chicken are red.
+fn nextTint(mode: u32, kind: ActorKind, level_tint: bool, flags: *TintFlags) Tint {
+    if (kind.tint_table != 0) {
+        const level = level_tint and !flags.level_picked;
+        flags.level_picked = level;
+
+        return if (level) .level else .red;
+    }
+
+    switch (mode) {
+        1, 4, 5 => {
+            if (flags.team_picked and kind.own_tint != 0) {
+                flags.team_picked = false;
+                return .none;
+            }
+
+            const level = level_tint and !flags.level_picked;
+            flags.* = .{ .team_picked = true, .level_picked = level };
+            if (level) return .level;
+
+            return switch (kind.team) {
+                1 => .red,
+                2 => .blue,
+                else => .none,
+            };
+        },
+        else => {
+            const level = level_tint and !flags.level_picked;
+            flags.level_picked = level;
+
+            return if (level) .level else .none;
+        },
+    }
+}
+
 fn tint(session: anytype, entry: *RemotePlayer) !void {
-    const actor = session.actor_slots[entry.source].?;
+    const actor = &session.actor_slots[entry.source].?;
     if (!actor.secondary_flags.player or actor.playback == null or actor.logic_kind != @as(
         ?u32,
         1,
     ) or !(entry.tint_due < session.animation_time)) return;
 
-    const kind = actor.secondary_flags;
-    if (kind.tint_table != 0) return error.PlayerTintTableNotPorted;
-
-    switch (session.mode) {
-        1, 4, 5 => if (!entry.tint_flags.team_picked or kind.own_tint == 0) {
-            if (!entry.tint_flags.level_picked and actor.flags.level_tint) return error.PlayerTintTableNotPorted;
-            if (kind.team == 1 or kind.team == 2) return error.PlayerTintTableNotPorted;
-            entry.tint_flags.level_picked = false;
-            entry.tint_flags.team_picked = true;
-        } else {
-            entry.tint_flags.team_picked = false;
-        },
-        2, 3, 6 => {
-            if (!entry.tint_flags.level_picked and actor.flags.level_tint) return error.PlayerTintTableNotPorted;
-            entry.tint_flags.level_picked = false;
-        },
-        else => {},
-    }
+    actor.tint = nextTint(session.mode, actor.secondary_flags, actor.flags.level_tint, &entry.tint_flags);
+    session.syncActor(entry.source);
 
     entry.tint_due = session.animation_time +% 500;
 }
@@ -907,4 +923,19 @@ test "a remote player's height and radius must be real numbers" {
         try std.testing.expectError(error.MalformedNetworkMessage, remoteBody(value));
         value.word_94 = @bitCast(@as(f32, 1.5));
     }
+}
+
+test "a team player shows its colours, and a flag carrier blinks" {
+    var flags: TintFlags = .{};
+    const red: ActorKind = .{ .team = 1, .player = true };
+
+    try std.testing.expectEqual(.red, nextTint(1, red, false, &flags));
+    try std.testing.expectEqual(.red, nextTint(1, red, false, &flags));
+
+    const carrier: ActorKind = .{ .team = 2, .player = true, .own_tint = 1 };
+
+    flags = .{};
+    try std.testing.expectEqual(.blue, nextTint(1, carrier, false, &flags));
+    try std.testing.expectEqual(.none, nextTint(1, carrier, false, &flags));
+    try std.testing.expectEqual(.blue, nextTint(1, carrier, false, &flags));
 }

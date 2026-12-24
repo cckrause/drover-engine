@@ -20,7 +20,7 @@ const Context = struct {
         _: u32,
     ) !void {
         switch (self.function) {
-            .generic_object, .health_object => switch (message) {
+            .generic_object, .health_object, .inventory_red_flag, .inventory_blue_flag, .inventory_ball => switch (message) {
                 2, 0x5f...0x63 => {},
                 else => return error.UnsupportedInventoryWaxMessage,
             },

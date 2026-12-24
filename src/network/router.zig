@@ -53,6 +53,10 @@ pub const Client = struct {
     name: [message.client_name_limit + 1]u8 = @splat(0),
     player: ?Player = null,
     in_level: bool = false,
+    /// Why the host is about to remove this player from the game.
+    leaving: ?Removal = null,
+    /// Whether that player has been told.
+    told_to_leave: bool = false,
 
     pub fn playerName(self: *const Client) []const u8 {
         return std.mem.sliceTo(&self.name, 0);
@@ -64,6 +68,9 @@ pub const Client = struct {
         @memset(self.name[length..message.client_name_limit], 0);
     }
 };
+
+/// Why the host removes a player.
+pub const Removal = enum { kicked, bad_data };
 
 pub const Player = struct { code: u8, flags: ActorKind };
 
@@ -83,7 +90,6 @@ pub const Game = struct {
     leave: *const fn (context: *anyopaque) anyerror!void = noPart,
     local: *const fn (context: *anyopaque) anyerror!void = noPart,
     text: *const fn (context: *anyopaque, id: u32, buffer: []u8) void = noText,
-    forget: *const fn (context: *anyopaque, client: u32) anyerror!void = noClientPart,
 
     fn noPart(_: *anyopaque) anyerror!void {
         return error.NetworkGamePartNotPorted;
@@ -111,6 +117,8 @@ pub const Multiplex = struct {
 pub const Lost = enum {
     server,
     network,
+    /// The host sent something that makes no sense.
+    bad_data,
 };
 
 pub const JoinEnd = union(enum) {
@@ -322,6 +330,18 @@ pub const Router = struct {
         return .{ .failed = .{ .shown = shown } };
     }
 
+    /// Notes that a message from `number` made no sense. The host removes
+    /// that player at the end of the pass; a joined game gives up on a host
+    /// that does this and only ignores the other players.
+    pub fn blame(self: *Router, number: u8, err: anyerror) void {
+        std.log.info("network: client {d} sent something that makes no sense ({s})", .{ number, @errorName(err) });
+        self.rejected += 1;
+
+        if (self.own_client == 1) {
+            if (number != 1 and self.clients[number].leaving == null) self.clients[number].leaving = .bad_data;
+        } else if (number == 1 and self.lost == null) self.lost = .bad_data;
+    }
+
     pub fn clearClient(self: *Router, number: u8) !void {
         const client = &self.clients[number];
         if (message.isNone(&client.address)) {
@@ -343,13 +363,13 @@ pub const Router = struct {
         self.client_count -%= 1;
         client.address = message.no_address;
         client.in_level = false;
+        client.leaving = null;
+        client.told_to_leave = false;
 
         if (self.own_client == 1) try self.game.describe(self.game.context);
 
         try self.game.removeClient(self.game.context, number);
         try self.game.players(self.game.context);
-
-        if (self.game_type == .hosting) try self.game.forget(self.game.context, number);
     }
 
     pub fn post(self: *Router, destination: u32, number: message.Number, bytes: []u8) !Posted {

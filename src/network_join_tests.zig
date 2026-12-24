@@ -1029,3 +1029,7 @@ test "two games on local UDP: a joiner gets its client number, the game record a
     try testing.expectEqual(@as(u32, 0), host.router.rejected);
     try testing.expectEqual(rejected_before, joiner.router.rejected);
 }
+
+test {
+    _ = @import("network_mode_tests.zig");
+}

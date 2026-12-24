@@ -57,8 +57,6 @@ pub const frag_update_capacity = 0x18 + 4 * 256;
 
 pub const configuration_size = 0x14;
 
-pub const server_critical_size = 0x18;
-
 pub const object_list_capacity = 0x12 + 2 * 200;
 
 pub const end_level_capacity = header_size + 8;
@@ -263,6 +261,27 @@ pub const ActorCreate = struct {
     logic: []const u8,
     item: []const u8,
 };
+
+/// Whether an error means that a message from another machine made no sense,
+/// so its sender is to blame and not this game.
+pub fn isBadData(err: anyerror) bool {
+    return switch (err) {
+        error.MalformedNetworkMessage,
+        error.InvalidNetworkClientNumber,
+        error.InvalidMultiplayerMode,
+        error.MessageToFreedObject,
+        error.NetworkActorOverOtherObject,
+        error.NetworkActorConstructorNotPorted,
+        error.NetworkActorWithoutItemNotPorted,
+        error.NetworkModelActorNotPorted,
+        error.NetworkActorRecordNotPorted,
+        error.NetworkBlastSenderNotPorted,
+        error.MissingNetworkActor,
+        error.UnknownNetworkDeathCode,
+        => true,
+        else => false,
+    };
+}
 
 pub fn isNone(address: *const Address) bool {
     for (address) |byte| if (byte != 0xff) return false;
@@ -538,14 +557,6 @@ pub fn readConfiguration(bytes: []const u8) !u32 {
     if (bytes.len < configuration_size) return error.MalformedNetworkMessage;
 
     return get(bytes, 0x10);
-}
-
-pub fn serverCritical(own_client: u32, mode: u32) ![server_critical_size]u8 {
-    if (mode >= 1 and mode <= 3) return error.ServerCriticalModeNotPorted;
-    var bytes: [server_critical_size]u8 = @splat(0);
-    @memcpy(bytes[0..header_size], &request(0x423, own_client));
-
-    return bytes;
 }
 
 pub fn objectList(buffer: *[object_list_capacity]u8, own_client: u32, entries: []const u16) []u8 {

@@ -32,9 +32,13 @@ pub const Driver = struct {
     get: *const fn (context: *anyopaque, buffer: []u8, sender: *message.Address) anyerror!usize,
     close: *const fn (context: *anyopaque) void = closeNothing,
     describe: *const fn (context: *anyopaque, data: []const u8) anyerror!void = noDescription,
+    /// Ends a player's connection once everything already sent has arrived.
+    disconnect: *const fn (context: *anyopaque, player: *const message.Address) void = disconnectNobody,
     host_address: message.Address = message.no_address,
 
     fn closeNothing(_: *anyopaque) void {}
+
+    fn disconnectNobody(_: *anyopaque, _: *const message.Address) void {}
 
     fn noDescription(_: *anyopaque, _: []const u8) anyerror!void {
         return error.DriverHasNoSessionDescription;
@@ -100,6 +104,11 @@ pub const Network = struct {
         self.sent_count +%= 1;
         self.sent_bytes +%= @as(u16, @intCast(data.len));
         try driver.send(driver.context, data, to, flags);
+    }
+
+    pub fn disconnect(self: *Network, player: *const message.Address) void {
+        const driver = self.session orelse return;
+        driver.disconnect(driver.context, player);
     }
 
     pub fn describe(self: *Network, data: []const u8) !void {

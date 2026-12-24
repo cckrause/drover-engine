@@ -162,6 +162,8 @@ test {
     _ = @import("network/router.zig");
     _ = @import("network/message_store.zig");
     _ = @import("network/server.zig");
+    _ = @import("network/mode_state.zig");
+    _ = @import("render/network_modes.zig");
     _ = @import("network/router_reference_test.zig");
     _ = @import("network/startup_reference_test.zig");
     _ = @import("network/objects_reference_test.zig");

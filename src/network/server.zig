@@ -12,6 +12,7 @@ const std = @import("std");
 const MessageCode = @import("../message_code.zig").MessageCode;
 const GameType = @import("../game_type.zig").GameType;
 const message = @import("message.zig");
+const mode_state = @import("mode_state.zig");
 const router_module = @import("router.zig");
 const Router = router_module.Router;
 const FixedList = @import("../util/fixed_list.zig").FixedList;
@@ -38,39 +39,116 @@ pub const Server = struct {
     record: message.GameRecord = .{},
     starts: [16]message.Start = @splat(@splat(0)),
     start_count: u32 = 0,
-    red_start: u32 = 0xffffffff,
-    blue_start: u32 = 0xffffffff,
+    /// Which starts hold the bases of a flag game.
+    red_start: u32 = no_start,
+    blue_start: u32 = no_start,
     completion_gate: CompletionGate = .{},
-    new_it_gate: u32 = 0,
-    tail_due: u32 = 0,
     first_start_request: u32 = 0,
     started: bool = false,
     password: [0x40]u8 = @splat(0),
     player_limit: u32 = 8,
     configuration: Configuration = .{},
-    critical: [12]u32 = @splat(0),
+    /// Who carries what, and who is "it". The host's level decides it.
+    modes: mode_state.ModeState = .{},
 
     pub fn reset(self: *Server) void {
         self.record = .{};
-        self.new_it_gate = 0;
         self.completion_gate = .{};
-        self.tail_due = 0;
         self.first_start_request = 0;
         self.started = false;
-        self.critical = @splat(0);
+        self.modes = .{};
+        self.red_start = no_start;
+        self.blue_start = no_start;
     }
 
     pub fn close(self: *Server) void {
         self.record = .{};
-        self.critical = @splat(0);
+        self.modes = .{};
     }
 
-    pub fn forget(self: *Server, client: u32) void {
-        for ([_]usize{ 11, 2, 5, 8, 0 }) |index| {
-            if (self.critical[index] == client) self.critical[index] = 0;
+    /// The start a player gets. Flag games start each team around its own
+    /// base; every other mode picks one at random. A start another player
+    /// stands on is passed over while there is a free one.
+    fn chooseStart(self: *Server, mode: u32, team: u8, now: u32, level: ?Level) !message.Start {
+        if (self.start_count == 0) return error.NetworkStartPositionsNotFound;
+
+        const roll = clockRoll(now) % self.start_count;
+
+        if (mode != mode_state.capture_the_flag) return self.starts[self.freeStart(roll, null, level)];
+
+        if (self.red_start == no_start) self.pickBases(roll);
+
+        const home = if (team == 1) self.red_start else if (team == 2) self.blue_start else roll;
+
+        return self.starts[self.freeStart(home, if (team == 1 or team == 2) team else null, level)];
+    }
+
+    /// Red's base goes to a random start, blue's to one of the starts
+    /// furthest away from it.
+    pub fn pickBases(self: *Server, roll: u32) void {
+        std.debug.assert(self.start_count > 0 and self.start_count <= self.starts.len);
+        std.debug.assert(roll < self.start_count);
+
+        self.red_start = roll;
+        self.blue_start = roll;
+
+        const count = self.start_count;
+        if (count == 1) return;
+
+        const wanted = @min(@max(count / 4, 3), count - 1);
+        var used: [16]bool = @splat(false);
+        used[roll] = true;
+
+        for (0..(roll % wanted) + 1) |_| {
+            var best: ?u32 = null;
+
+            for (0..count) |index| {
+                if (used[index]) continue;
+                if (best == null or self.apart(roll, @intCast(index)) > self.apart(roll, best.?)) best = @intCast(index);
+            }
+
+            self.blue_start = best.?;
+            used[best.?] = true;
         }
     }
+
+    /// `first`, or the next free start after it. With `team` only starts
+    /// nearer to that team's base than to the other one count.
+    fn freeStart(self: *const Server, first: u32, team: ?u8, level: ?Level) u32 {
+        const host = level orelse return first;
+
+        for (0..self.start_count) |step| {
+            const index: u32 = @intCast((first + step) % self.start_count);
+
+            if (team) |number| {
+                const own = if (number == 1) self.red_start else self.blue_start;
+                const other = if (number == 1) self.blue_start else self.red_start;
+                if (index != own and self.apart(index, own) >= self.apart(index, other)) continue;
+            }
+
+            if (!host.occupied(host.context, self.starts[index])) return index;
+        }
+
+        return first;
+    }
+
+    fn apart(self: *const Server, a: u32, b: u32) f64 {
+        var sum: f64 = 0;
+
+        for (1..4) |axis| {
+            const difference = @as(f64, @as(f32, @bitCast(self.starts[a][axis]))) - @as(f32, @bitCast(self.starts[b][axis]));
+            sum += difference * difference;
+        }
+
+        return sum;
+    }
 };
+
+pub const no_start: u32 = 0xffffffff;
+
+fn clockRoll(now: u32) u32 {
+    return ((now *% 0x343fd +% 0x269ec3) >> 16) & 0x7fff;
+}
 
 /// The game's option word. Only `keeps_own` changes what the engine does;
 /// the rest is carried between machines.
@@ -140,6 +218,8 @@ pub const Level = struct {
     context: *anyopaque,
     sectors: usize,
     create: *const fn (context: *anyopaque, value: message.HaveServerCreate) anyerror!void,
+    /// Whether a living player stands on a start.
+    occupied: *const fn (context: *anyopaque, start: message.Start) bool,
 };
 
 pub fn postGameInfo(router: *Router, record: *const message.GameRecord) !void {
@@ -192,195 +272,184 @@ pub fn requestEndLevel(router: *Router) !void {
     try post(router, 0x100800, &bytes);
 }
 
+/// Answers every waiting request. One that makes no sense is dropped, and
+/// the player who sent it leaves the game.
 pub fn processRequests(server: *Server, router: *Router, context: Context) !void {
     while (try router.read(message.Queue.server)) |bytes| {
         defer router.release(bytes);
-        const number = message.get(bytes, message.number_offset);
 
-        switch (number) {
-            0x3eb => {
-                const parameter = server.record.parameter;
+        const sender = message.client(message.get(bytes, message.sender_offset));
 
-                if (parameter == 0 and message.client(
-                    message.get(bytes, message.sender_offset),
-                ) != 1) continue;
+        processRequest(server, router, context, bytes) catch |err| {
+            if (sender == router.own_client or !message.isBadData(err)) return err;
+            router.blame(sender, err);
+        };
+    }
+}
 
-                var buffer: [message.game_info_capacity]u8 = undefined;
-                const reply = try message.gameInfo(
-                    &buffer,
-                    0x406,
-                    router.own_client,
-                    &server.record,
-                );
+fn processRequest(server: *Server, router: *Router, context: Context, bytes: []u8) !void {
+    const number = message.get(bytes, message.number_offset);
 
-                if (parameter != server.record.checksum) return error.CorruptedGameRecordChecksum;
-
-                const reply_address = message.get(bytes, message.reply_offset);
-
-                message.set(reply, message.reply_offset, reply_address);
-                message.set(reply, message.sender_offset, ownServer(router));
-                try post(router, reply_address, reply);
-            },
-            0x3ec => {
-                try message.readGameInfo(bytes, &server.record);
-                server.start_count = 0;
-                server.red_start = 0xffffffff;
-                server.blue_start = 0xffffffff;
-            },
-            0x3e9 => {
-                const join = try message.readJoin(bytes);
-
-                if (!std.mem.startsWith(u8, join.tag_and_password, router_module.version_tag)) {
-                    var text: [0x3c + 1]u8 = @splat(0);
-                    router.game.text(router.game.context, 0x140d, text[0..0x3c]);
-                    try rejectJoin(router, bytes, &join.address, std.mem.sliceTo(&text, 0));
-                    continue;
-                }
-
-                const password = std.mem.sliceTo(&server.password, 0);
-
-                if (password.len != 0 and !std.ascii.eqlIgnoreCase(
-                    join.tag_and_password[6..],
-                    password,
-                )) {
-                    try rejectJoin(router, bytes, &join.address, "&5119");
-                    continue;
-                }
-
-                if (server.player_limit != 0 and router.clientCount() >= server.player_limit) {
-                    try rejectJoin(router, bytes, &join.address, "&5127");
-                    continue;
-                }
-
-                if (context.level_loaded) _ = try router.join(&join.address, join.name);
-            },
-            0x3ed, 0x3ee => {
-                const now = context.now orelse return error.ServerClockNotSampled;
-                if (server.completion_gate.last +% 10000 >= now) continue;
-                return error.ServerFlagCaptureNotPorted;
-            },
-            0x3ef => {
-                if (!server.completion_gate.accept(
-                    context.now orelse return error.ServerClockNotSampled,
-                )) continue;
-
-                const text = if (context.game_type == .hosting and !router.dropped) "~5122" else "";
-                var buffer: [message.end_level_capacity]u8 = undefined;
-                const everyone = message.endLevel(&buffer, router.own_client, text);
-
-                try post(router, 0, everyone);
-                const own = message.endLevel(&buffer, router.own_client, "");
-                try post(router, (router.own_client & 0xff) << 11, own);
-            },
-            0x3f1 => {
-                if (bytes.len < message.start_request_size) return error.MalformedNetworkMessage;
-
-                const now = context.now orelse return error.ServerClockNotSampled;
-
-                if (server.first_start_request == 0) server.first_start_request = now;
-
-                const sender = message.client(message.get(bytes, message.sender_offset));
-                if (router.clients[sender].player != null and (context.mode == 1 or context.mode == 3)) return error.HolderDropNotPorted;
-
-                const start = if (context.game_type.isSinglePlayer())
-                    server.starts[0]
-                else blk: {
-                    if (context.mode == 1 or context.mode == 4) return error.ServerTeamStartNotPorted;
-                    if (server.start_count == 0) return error.NetworkStartPositionsNotFound;
-
-                    const state = now *% 0x343fd +% 0x269ec3;
-                    const roll = (state >> 16) & 0x7fff;
-
-                    break :blk server.starts[roll % server.start_count];
-                };
-
-                server.started = true;
-
-                var reply = message.start(0x407, router.own_client, start);
-                const reply_address = message.get(bytes, message.reply_offset);
-
-                message.set(&reply, message.reply_offset, reply_address);
-                message.set(&reply, message.sender_offset, ownServer(router));
-                try post(router, reply_address, &reply);
-            },
-            0x3f2 => server.starts[0] = try message.readStart(bytes),
-            0x3f3 => if (server.start_count < server.starts.len) {
-                server.starts[server.start_count] = try message.readStart(bytes);
-                server.start_count += 1;
-            },
-            @backingInt(MessageCode.user) => {
-                if (bytes.len < message.words_size) return error.MalformedNetworkMessage;
-                try context.user_messages.append(
-                    @bitCast(message.get(bytes, message.word_offsets[1])),
-                );
-            },
-            0x3f4 => {
-                if (bytes.len < 0x14) return error.MalformedNetworkMessage;
-
-                if (message.get(bytes, 0x10) == 0) continue;
-
-                const now = context.now orelse return error.ServerClockNotSampled;
-
-                if (server.new_it_gate +% 5000 >= now) continue;
-
-                server.new_it_gate = now;
-                return error.ServerTagNotPorted;
-            },
-            0x3f6 => {
-                if (!context.level_loaded) continue;
-
-                const value = try message.readCorpse(bytes);
-                const level = context.level orelse return error.ServerCorpseNotPorted;
-                if (value.sector >= level.sectors) return error.MalformedNetworkMessage;
-
-                var buffer: [message.corpse_capacity]u8 = undefined;
-                const created = try message.corpse(&buffer, 0x413, router.own_client, value);
-
-                message.set(created, message.sender_offset, ownServer(router));
-                try router.postHereAndEveryone(0, .{ .code = 0x413 }, created);
-            },
-            0x415 => {
-                if (!context.level_loaded) continue;
-
-                const value = try message.readHaveServerCreate(bytes);
-                const level = context.level orelse return error.ServerCreateObjectNotPorted;
-                if (value.sector >= level.sectors) return error.MalformedNetworkMessage;
-
-                try level.create(level.context, value);
-            },
-            0x41f => {
-                if (bytes.len < 0x14) return error.MalformedNetworkMessage;
-
-                const word: ConfigurationWord = @bitCast(message.get(bytes, 0x10));
-                const config = &server.configuration;
-                config.takeOptions(word);
-
-                if (!config.flags.keeps_own) {
-                    config.flags.shared_0 = word.shared_0;
-                    config.flags.shared_4 = word.shared_4;
-                }
-
-                config.flags.shared_9 = word.shared_9;
-            },
-            else => {
-                var name: [16]u8 = undefined;
-                std.log.debug(
-                    "Server_ProcessRequests: Unhandled message {s}",
-                    .{message.name(number, &name)},
-                );
-            },
-        }
+    if (hostOnly(number) and message.client(message.get(bytes, message.sender_offset)) != 1) {
+        std.log.debug("server: request 0x{x} from another machine is ignored", .{number});
+        return;
     }
 
-    if (!server.started or !context.level_loaded) return;
+    switch (number) {
+        0x3eb => {
+            const parameter = server.record.parameter;
 
-    if (context.mode == 1 or context.mode == 3) return error.ServerGameModeNotPorted;
+            if (parameter == 0 and message.client(
+                message.get(bytes, message.sender_offset),
+            ) != 1) return;
 
-    const now = context.now orelse return error.ServerClockNotSampled;
-    if (now <= server.tail_due) return;
+            var buffer: [message.game_info_capacity]u8 = undefined;
+            const reply = try message.gameInfo(
+                &buffer,
+                0x406,
+                router.own_client,
+                &server.record,
+            );
 
-    server.tail_due = now +% 0x9c4;
-    if (context.mode == 2) return error.ServerGameModeNotPorted;
+            if (parameter != server.record.checksum) return error.CorruptedGameRecordChecksum;
+
+            const reply_address = message.get(bytes, message.reply_offset);
+
+            message.set(reply, message.reply_offset, reply_address);
+            message.set(reply, message.sender_offset, ownServer(router));
+            try post(router, reply_address, reply);
+        },
+        0x3ec => {
+            try message.readGameInfo(bytes, &server.record);
+            server.start_count = 0;
+            server.red_start = 0xffffffff;
+            server.blue_start = 0xffffffff;
+        },
+        0x3e9 => {
+            const join = try message.readJoin(bytes);
+
+            if (!std.mem.startsWith(u8, join.tag_and_password, router_module.version_tag)) {
+                var text: [0x3c + 1]u8 = @splat(0);
+                router.game.text(router.game.context, 0x140d, text[0..0x3c]);
+                try rejectJoin(router, bytes, &join.address, std.mem.sliceTo(&text, 0));
+                return;
+            }
+
+            const password = std.mem.sliceTo(&server.password, 0);
+
+            if (password.len != 0 and !std.ascii.eqlIgnoreCase(
+                join.tag_and_password[6..],
+                password,
+            )) {
+                try rejectJoin(router, bytes, &join.address, "&5119");
+                return;
+            }
+
+            if (server.player_limit != 0 and router.clientCount() >= server.player_limit) {
+                try rejectJoin(router, bytes, &join.address, "&5127");
+                return;
+            }
+
+            if (context.level_loaded) _ = try router.join(&join.address, join.name);
+        },
+        0x3ef => {
+            if (!server.completion_gate.accept(
+                context.now orelse return error.ServerClockNotSampled,
+            )) return;
+
+            const text = if (context.game_type == .hosting and !router.dropped) "~5122" else "";
+            var buffer: [message.end_level_capacity]u8 = undefined;
+            const everyone = message.endLevel(&buffer, router.own_client, text);
+
+            try post(router, 0, everyone);
+            const own = message.endLevel(&buffer, router.own_client, "");
+            try post(router, (router.own_client & 0xff) << 11, own);
+        },
+        0x3f1 => {
+            if (bytes.len < message.start_request_size) return error.MalformedNetworkMessage;
+
+            const now = context.now orelse return error.ServerClockNotSampled;
+
+            if (server.first_start_request == 0) server.first_start_request = now;
+
+            const start = if (context.game_type.isSinglePlayer())
+                server.starts[0]
+            else
+                try server.chooseStart(context.mode, bytes[message.header_size], now, context.level);
+
+            server.started = true;
+
+            var reply = message.start(0x407, router.own_client, start);
+            const reply_address = message.get(bytes, message.reply_offset);
+
+            message.set(&reply, message.reply_offset, reply_address);
+            message.set(&reply, message.sender_offset, ownServer(router));
+            try post(router, reply_address, &reply);
+        },
+        0x3f2 => server.starts[0] = try message.readStart(bytes),
+        0x3f3 => if (server.start_count < server.starts.len) {
+            server.starts[server.start_count] = try message.readStart(bytes);
+            server.start_count += 1;
+        },
+        @backingInt(MessageCode.user) => {
+            if (bytes.len < message.words_size) return error.MalformedNetworkMessage;
+            try context.user_messages.append(
+                @bitCast(message.get(bytes, message.word_offsets[1])),
+            );
+        },
+        0x3f6 => {
+            if (!context.level_loaded) return;
+
+            const value = try message.readCorpse(bytes);
+            const level = context.level orelse return error.ServerLevelMissing;
+            if (value.sector >= level.sectors) return error.MalformedNetworkMessage;
+
+            var buffer: [message.corpse_capacity]u8 = undefined;
+            const created = try message.corpse(&buffer, 0x413, router.own_client, value);
+
+            message.set(created, message.sender_offset, ownServer(router));
+            try router.postHereAndEveryone(0, .{ .code = 0x413 }, created);
+        },
+        0x415 => {
+            if (!context.level_loaded) return;
+
+            const value = try message.readHaveServerCreate(bytes);
+            const level = context.level orelse return error.ServerLevelMissing;
+            if (value.sector >= level.sectors) return error.MalformedNetworkMessage;
+
+            try level.create(level.context, value);
+        },
+        0x41f => {
+            if (bytes.len < 0x14) return error.MalformedNetworkMessage;
+
+            const word: ConfigurationWord = @bitCast(message.get(bytes, 0x10));
+            const config = &server.configuration;
+            config.takeOptions(word);
+
+            if (!config.flags.keeps_own) {
+                config.flags.shared_0 = word.shared_0;
+                config.flags.shared_4 = word.shared_4;
+            }
+
+            config.flags.shared_9 = word.shared_9;
+        },
+        else => {
+            var name: [16]u8 = undefined;
+            std.log.debug(
+                "Server_ProcessRequests: Unhandled message {s}",
+                .{message.name(number, &name)},
+            );
+        },
+    }
+}
+
+/// Requests only the host's own game makes. Captures and tags are not on
+/// the list because nobody asks for them: the host sees them itself.
+fn hostOnly(number: u32) bool {
+    return switch (number) {
+        0x3ec, 0x3ef, 0x3f2, 0x3f3, 0x41f, @backingInt(MessageCode.user) => true,
+        else => false,
+    };
 }
 
 pub fn dropRequests(router: *Router) !void {
@@ -439,10 +508,14 @@ test "MakeMeACorpse comes back as CreateCorpse here and for everyone" {
         fn create(_: *anyopaque, _: message.HaveServerCreate) anyerror!void {
             return error.UnexpectedCreate;
         }
+
+        fn occupied(_: *anyopaque, _: message.Start) bool {
+            return false;
+        }
     };
 
     var context: u8 = 0;
-    const level: Level = .{ .context = &context, .sectors = 8, .create = Hooks.create };
+    const level: Level = .{ .context = &context, .sectors = 8, .create = Hooks.create, .occupied = Hooks.occupied };
     const sent: message.Corpse = .{
         .choreography = 0x15,
         .sector = 7,

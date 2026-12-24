@@ -12,6 +12,7 @@ const std = @import("std");
 const MessageCode = @import("../message_code.zig").MessageCode;
 const GameType = @import("../game_type.zig").GameType;
 const message = @import("message.zig");
+const ModeState = @import("mode_state.zig").ModeState;
 const router_module = @import("router.zig");
 const Router = router_module.Router;
 const messages_module = @import("../assets/messages.zig");
@@ -66,7 +67,8 @@ pub const Repeats = struct {
 pub const comment_text_limit = 0x180;
 
 pub const Request = union(enum) {
-    end_level,
+    /// The level is over; the text says why, and is empty for a plain end.
+    end_level: []const u8,
     game_info: message.GameRecord,
     start_here: message.Start,
     link: Link,
@@ -188,7 +190,10 @@ pub const Database = struct {
     player_order: [router_module.client_slots]u8 = @splat(0),
     player_count: usize = 0,
     board: [50]BoardEntry = @splat(.{}),
-    critical: [12]u32 = @splat(0),
+    /// This machine's copy of who carries what and who is "it".
+    modes: ModeState = .{},
+    /// The client whose message `next` handed out last.
+    last_sender: u8 = 0,
     game_over: bool = false,
     score_clock: i32 = 0,
     start_clock: u32 = 0,
@@ -227,7 +232,7 @@ pub const Database = struct {
         router.team_points = @splat(0);
         self.requests = @splat(.{});
         self.board = @splat(.{});
-        self.critical = @splat(0);
+        self.modes = .{};
         self.player_count = 0;
         self.player_order = @splat(0);
         self.game_over = false;
@@ -275,13 +280,13 @@ pub const Database = struct {
         try self.newTable(client);
     }
 
+    /// Forgets a client and everything it numbered. The level removes the
+    /// client's actors first.
     pub fn removeClient(self: *Database, client: u8) !void {
         const table = self.tables[client] orelse {
             std.log.debug("Dbm_AddClient: Client {d} doesn't exist.", .{client});
             return;
         };
-
-        for (table) |entry| if (entry.object() != null) return error.DatabaseClientObjectsNotPorted;
 
         self.giveTable(table);
         self.tables[client] = null;
@@ -449,6 +454,13 @@ pub const Database = struct {
         self.finish(router);
 
         while (try router.read(message.Queue.database)) |bytes| {
+            self.last_sender = message.client(message.get(bytes, message.sender_offset));
+
+            if (fromHostOnly(message.get(bytes, message.number_offset)) and self.last_sender > 1) {
+                router.release(bytes);
+                return error.MalformedNetworkMessage;
+            }
+
             const target = message.get(bytes, message.reply_offset);
 
             if (target != 0 and target & 0x7ff != 0) {
@@ -479,6 +491,14 @@ pub const Database = struct {
                     return self.hold(bytes, .{ .comment = text });
                 },
                 0x423 => return self.hold(bytes, .{ .critical = bytes }),
+                0x404 => {
+                    const text = message.readComment(bytes) catch |err| {
+                        router.release(bytes);
+                        return err;
+                    };
+
+                    return self.hold(bytes, .{ .end_level = text });
+                },
                 0x402 => if (level_loaded) return self.hold(
                     bytes,
                     .{ .object_request = .{ .sender = message.get(bytes, message.sender_offset) } },
@@ -509,11 +529,7 @@ pub const Database = struct {
 
             switch (message.get(bytes, message.number_offset)) {
                 0x41f => return .{ .configuration = try message.readConfiguration(bytes) },
-                0x404 => {
-                    if (bytes.len <= message.header_size) return error.MalformedNetworkMessage;
-                    if (bytes[message.header_size] != 0) return error.EndLevelTextNotPorted;
-                    return .end_level;
-                },
+                0x405 => return .{ .end_level = "" },
                 0x406 => {
                     try message.readGameInfo(bytes, &self.record);
                     return .{ .game_info = self.record };
@@ -529,11 +545,10 @@ pub const Database = struct {
 
                     const start = try message.readStart(bytes);
                     if (start[0] == 0 and start[1] & 0x7fffffff == 0 and start[2] & 0x7fffffff == 0 and start[3] & 0x7fffffff == 0)
-                        return error.InvalidStartPositionNotPorted;
+                        return error.MalformedNetworkMessage;
 
                     return .{ .start_here = start };
                 },
-                0x400, 0x401, 0x405, 0x40b, 0x40d, 0x40e, 0x414, 0x41c, 0x41d, 0x41e, 0x420, 0x421 => return error.DatabaseMessageNotPorted,
                 else => |code| {
                     var name: [16]u8 = undefined;
                     std.log.debug(
@@ -569,7 +584,7 @@ pub const Database = struct {
         now: u32,
     ) !void {
         self.player_count = 0;
-        if (game_type == .joined) try self.countHolderOnce(router, mode, now);
+        if (game_type == .joined) self.countHolderOnce(router, mode, now);
         try self.listPlayers(router, mode);
     }
 
@@ -586,32 +601,17 @@ pub const Database = struct {
         const elapsed = now -% self.holder_clock;
         if (elapsed <= 1000) return;
 
-        var holder: u32 = 0;
-        var mark: u32 = 0;
-
-        if (mode == 3) {
-            mark = 0x80000;
-            holder = self.critical[0];
-        } else if (mode == 2) {
-            mark = 0x100000;
-            holder = self.critical[11];
-        }
-
-        if (holder == 0 and mark != 0) return error.HolderActorSearchNotPorted;
-
+        const holder = self.modes.timed(mode);
         const seconds = elapsed / 1000;
         self.holder_clock +%= seconds * 1000;
 
-        if (holder != 0) {
-            if (holder >= router_module.client_slots) return error.InvalidNetworkClientNumber;
-            router.scores[holder].seconds +%= @bitCast(@as(u16, @truncate(seconds)));
-        }
+        if (holder != 0) router.scores[holder].seconds +%= @bitCast(@as(u16, @truncate(seconds)));
 
         if (!rebuild) return;
 
         self.player_count = 0;
 
-        if (game_type == .joined) try self.countHolderOnce(router, mode, now);
+        if (game_type == .joined) self.countHolderOnce(router, mode, now);
 
         try self.listPlayers(router, mode);
     }
@@ -675,7 +675,7 @@ pub const Database = struct {
         if (over) {
             var end: [message.end_level_capacity]u8 = undefined;
             const ended = message.endLevel(&end, router.own_client, "~5126");
-            try router.postHereAndEveryone(0, .{ .code = 0x404, .buffered = true }, ended);
+            try router.postHereAndEveryone(0, .{ .code = 0x404, .buffered = true, .must_arrive = true }, ended);
             self.game_over = true;
         }
 
@@ -748,7 +748,7 @@ pub const Database = struct {
 
         self.player_count = 0;
 
-        if (context.game_type == .joined) try self.countHolderOnce(
+        if (context.game_type == .joined) self.countHolderOnce(
             router,
             context.mode,
             context.now,
@@ -1133,8 +1133,8 @@ pub const Database = struct {
         const order = self.player_order[0..self.player_count];
 
         switch (mode) {
-            3 => qsort.sort(u8, order, router, byTagTime),
-            2 => qsort.sort(u8, order, router, byChickenTime),
+            3 => qsort.sort(u8, order, router, byMostTime),
+            2 => qsort.sort(u8, order, router, byLeastTime),
             else => qsort.sort(u8, order, router, byPoints),
         }
     }
@@ -1146,7 +1146,7 @@ pub const Database = struct {
         return nameOrder(router, a.*, b.*);
     }
 
-    fn byTagTime(router: *Router, a: *const u8, b: *const u8) i32 {
+    fn byMostTime(router: *Router, a: *const u8, b: *const u8) i32 {
         var order = @as(i32, router.scores[b.*].seconds) - router.scores[a.*].seconds;
         if (order == 0) order = @as(i32, router.scores[b.*].points) - router.scores[a.*].points;
         if (order != 0) return order;
@@ -1154,7 +1154,7 @@ pub const Database = struct {
         return nameOrder(router, a.*, b.*);
     }
 
-    fn byChickenTime(router: *Router, a: *const u8, b: *const u8) i32 {
+    fn byLeastTime(router: *Router, a: *const u8, b: *const u8) i32 {
         var order = @as(i32, router.scores[a.*].seconds) - router.scores[b.*].seconds;
         if (order == 0) order = @as(i32, router.scores[b.*].points) - router.scores[a.*].points;
         if (order != 0) return order;
@@ -1179,25 +1179,28 @@ pub const Database = struct {
         router: *Router,
         mode: u32,
         now: u32,
-    ) error{ HolderActorSearchNotPorted, InvalidNetworkClientNumber }!void {
+    ) void {
         if (router.playerCount() < 2) return;
 
         const elapsed = now -% self.holder_clock;
         if (elapsed <= 1000) return;
 
-        const holder: u32 = if (mode == 3) self.critical[0] else if (mode == 2) self.critical[11] else 0;
-        if (holder == 0 and (mode == 2 or mode == 3)) return error.HolderActorSearchNotPorted;
-
+        const holder = self.modes.timed(mode);
         const seconds = elapsed / 1000;
 
         self.holder_clock +%= seconds * 1000;
 
-        if (holder != 0) {
-            if (holder >= router_module.client_slots) return error.InvalidNetworkClientNumber;
-            router.scores[holder].seconds +%= @bitCast(@as(u16, @truncate(seconds)));
-        }
+        if (holder != 0) router.scores[holder].seconds +%= @bitCast(@as(u16, @truncate(seconds)));
     }
 };
+
+/// Messages only the host sends. From anybody else they are refused.
+fn fromHostOnly(number: u32) bool {
+    return switch (number) {
+        0x404, 0x405, 0x406, 0x407, 0x409, 0x413, 0x41f, 0x423 => true,
+        else => false,
+    };
+}
 
 pub const LevelContext = struct {
     now: u32,
@@ -1229,9 +1232,6 @@ pub fn requestServerCreate(router: *Router, value: message.HaveServerCreate) !vo
 }
 
 pub fn comment(router: *Router, text: []const u8, destination: u32) !void {
-    if (text.len < 4) return error.CommentTooShort;
-    if (std.ascii.eqlIgnoreCase(text[text.len - 4 ..], ".wav")) return error.ChatSoundNotPorted;
-
     var buffer: [message.comment_capacity]u8 = undefined;
     const bytes = try message.comment(&buffer, router.own_client, text);
 
@@ -1489,10 +1489,6 @@ test "a joining client's number table is owned until it leaves" {
     const number = try database.give(3, .{ .actor = 7 });
 
     try std.testing.expectEqual(@as(u32, 3 << 11 | 1), number);
-    try std.testing.expectError(error.DatabaseClientObjectsNotPorted, database.removeClient(3));
-    try std.testing.expect(database.find(number) != null);
-
-    database.free(number, 100);
     try database.removeClient(3);
 
     try std.testing.expect(database.tables[3] == null);

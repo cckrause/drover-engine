@@ -17,6 +17,7 @@ const message = @import("../network/message.zig");
 const shooting = @import("../player/shooting.zig");
 const shot_damage = @import("../player/shot_damage.zig");
 const network_level = @import("network_level.zig");
+const network_modes = @import("network_modes.zig");
 const mode_words = @import("../ui/network_lobby.zig").mode_words;
 const ActorKind = @import("../actor_flags.zig").ActorKind;
 const local_player = shooting.local_player;
@@ -56,6 +57,8 @@ pub fn postDamage(session: anytype, pending: shooting.PendingHit) !bool {
     if (target != 0 and message.client(target) == session.router.own_client) return false;
 
     const input = pending.damageInput();
+    if (target != 0 and sparesTeammate(session, message.client(target), input.kind)) return true;
+
     const position = pending.messagePosition();
     var bytes = message.damage(session.router.own_client, .{
         .kind = input.kind,
@@ -79,6 +82,19 @@ pub fn postDamage(session: anytype, pending: shooting.PendingHit) !bool {
     _ = try session.router.post(target, .of(.damage), &bytes);
 
     return true;
+}
+
+const explosion_kind = 4;
+
+/// Without friendly fire a player's own side is safe from its shots, but
+/// not from its explosions.
+fn sparesTeammate(session: anytype, client: u8, kind: u32) bool {
+    if (kind == explosion_kind or session.friendlyFire()) return false;
+    if (client == session.router.own_client or client >= session.router.clients.len) return false;
+
+    const other = session.router.clients[client].player orelse return false;
+
+    return other.flags.team == session.ownTeam();
 }
 
 pub fn playerMessage(session: anytype, bytes: []const u8) !void {
@@ -183,6 +199,9 @@ pub fn deathReport(
 pub fn killPlayer(session: anytype, now: u32, effects: anytype, shots: anytype) !void {
     const inventory = &session.inventory;
 
+    // The host puts the flag or the chicken on the ground.
+    try network_modes.dropOwn(session);
+
     for ([_]u32{ 0x4655454c, 0x57454150 }) |class| {
         for (1..inventory.slots.len) |slot| if (inventory.slots[slot]) |owned| {
             if (owned.definition.item_class == class) try inventory.remove(slot);
@@ -232,6 +251,7 @@ fn playerShot(session: anytype, bytes: []const u8) !void {
     if (justStarted(session)) return;
 
     const value = try message.readDamage(bytes);
+    if (sparesTeammate(session, message.client(message.get(bytes, message.sender_offset)), value.kind)) return;
 
     try takeShot(
         session,

@@ -314,6 +314,22 @@ pub const Session = struct {
         if (failure) |err| return err;
     }
 
+    /// Host only: lets a player go once everything already sent to it has
+    /// arrived. The game and the other players hear that it left.
+    pub fn disconnect(self: *Session, player: *const Address) void {
+        // With no room to report the leaving, the game asks again next pass.
+        if (!self.hosting or self.inbox.full()) return;
+
+        const id = idOf(player) orelse return;
+
+        for (self.players.items) |found| {
+            if (found.id != id) continue;
+
+            c.enet_peer_disconnect_later(found.peer, 0);
+            return self.dropPeer(found.peer);
+        }
+    }
+
     pub fn receive(
         self: *Session,
         buffer: []u8,
@@ -342,6 +358,7 @@ pub const Session = struct {
             .send = driverSend,
             .get = driverGet,
             .describe = driverDescribe,
+            .disconnect = driverDisconnect,
             .host_address = addressOf(host_id),
         };
     }
@@ -436,6 +453,11 @@ pub const Session = struct {
         return quietAfterEnd(self.send(data, to, @truncate(flags)));
     }
 
+    fn driverDisconnect(context: *anyopaque, player: *const Address) void {
+        const self: *Session = @ptrCast(@alignCast(context));
+        self.disconnect(player);
+    }
+
     fn driverGet(context: *anyopaque, buffer: []u8, sender: *Address) anyerror!usize {
         const self: *Session = @ptrCast(@alignCast(context));
 
@@ -492,19 +514,23 @@ pub const Session = struct {
                 }
             },
             c.ENET_EVENT_TYPE_DISCONNECT, c.ENET_EVENT_TYPE_DISCONNECT_TIMEOUT => {
-                const gone = self.forget(event.peer) orelse return;
-                self.inbox.push(addressOf(gone), contract.player_gone);
-
-                for (self.players.items) |player| self.postOwn(
-                    player.peer,
-                    kind_left,
-                    gone,
-                    "",
-                    true,
-                );
+                self.dropPeer(event.peer);
             },
             else => {},
         }
+    }
+
+    fn dropPeer(self: *Session, peer: *c.ENetPeer) void {
+        const gone = self.forget(peer) orelse return;
+        self.inbox.push(addressOf(gone), contract.player_gone);
+
+        for (self.players.items) |player| self.postOwn(
+            player.peer,
+            kind_left,
+            gone,
+            "",
+            true,
+        );
     }
 
     fn welcome(self: *Session, peer: *c.ENetPeer, asked: u32) void {
@@ -644,6 +670,7 @@ pub const Opener = struct {
             .get = get,
             .close = close,
             .describe = describe,
+            .disconnect = disconnect,
             .host_address = addressOf(host_id),
         };
     }
@@ -657,6 +684,11 @@ pub const Opener = struct {
         const self: *Opener = @ptrCast(@alignCast(context));
 
         return quietAfterEnd(self.session.?.send(data, to, @truncate(flags)));
+    }
+
+    fn disconnect(context: *anyopaque, player: *const Address) void {
+        const self: *Opener = @ptrCast(@alignCast(context));
+        self.session.?.disconnect(player);
     }
 
     fn get(context: *anyopaque, buffer: []u8, sender: *Address) anyerror!usize {

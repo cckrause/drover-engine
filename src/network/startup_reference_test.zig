@@ -29,8 +29,6 @@ fn expectServer(want: std.json.ObjectMap, server: *const server_module.Server) !
     try std.testing.expectEqual(int(want, "gate"), server.completion_gate.last);
     try std.testing.expectEqual(int(want, "first_start_request"), server.first_start_request);
     try std.testing.expectEqual(int(want, "started") != 0, server.started);
-    try std.testing.expectEqual(int(want, "new_it_gate"), server.new_it_gate);
-    try std.testing.expectEqual(int(want, "tail_due"), server.tail_due);
 
     for (server.configuration.options, want.get(
         "configuration",
@@ -159,18 +157,11 @@ test "single-player start-up requests match the reference server" {
                 switch (reached[0].integer) {
                     0x47b8b0, 0x47e4d0 => try result,
                     0x462bd0 => try std.testing.expectError(error.NetworkGamePartNotPorted, result),
-                    0x4640b0 => try std.testing.expectError(error.ServerTagNotPorted, result),
-                    0x4dbf90 => try std.testing.expectError(
-                        error.ServerFlagCaptureNotPorted,
-                        result,
-                    ),
+                    // Passing "it" on and capture claims: the host decides both
+                    // from what it sees, so these requests do nothing.
+                    0x4640b0, 0x4dbf90 => try result,
                     else => return error.MalformedReference,
                 }
-
-                try std.testing.expectEqual(
-                    int(op.get("server").?.object, "new_it_gate"),
-                    server.new_it_gate,
-                );
 
                 continue;
             } else try result;
