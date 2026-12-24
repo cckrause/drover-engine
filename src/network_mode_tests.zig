@@ -186,3 +186,27 @@ test "two games on local UDP: the chicken is picked up and falls when its carrie
         try testing.expectEqual(@as(usize, 0), host.level.remote_players.items.len);
     }
 }
+
+test "two games on local UDP: when \"it\" leaves, Tag picks somebody who is still there" {
+    const games = try start(.{ .mode = mode_state.tag });
+    defer stop(games);
+
+    const host = &games.host;
+    const state = &host.startup.server.modes;
+    const client = games.join.client();
+
+    state.it = client;
+    try games.frames(20);
+    games.join.startup.router.close();
+
+    for (0..200) |_| {
+        games.now += 10;
+        host.driver().service(1);
+        host.startup.router.now = games.now;
+        try host.level.advance(&.{}, games.now -% host.level.animation_time);
+        if (state.it != client) break;
+    }
+
+    try testing.expectEqual(@as(u8, 1), state.it);
+    try testing.expect(host.startup.router.clients[client].player == null);
+}

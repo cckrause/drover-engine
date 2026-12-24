@@ -749,19 +749,32 @@ fn receive(session: anytype) !void {
     while (try router.read(message.Queue.dead_reckoning)) |bytes| {
         defer router.release(bytes);
 
-        switch (message.get(bytes, message.number_offset)) {
-            0x416, 0x417, 0x41a => {},
-            0x418 => try update(session, bytes, now),
-            0x419 => try applyArchitecture(session, bytes),
-            0x41b => return error.DeadReckoningMessage41bNotPorted,
-            else => {
-                var name: [16]u8 = undefined;
-                std.log.debug(
-                    "DeadReck_ProcessRequests: Unhandled message {s}",
-                    .{message.name(message.get(bytes, message.number_offset), &name)},
-                );
-            },
-        }
+        const sender = message.client(message.get(bytes, message.sender_offset));
+
+        receiveOne(session, sender, bytes, now) catch |err| {
+            if (sender == router.own_client or !message.isBadData(err)) return err;
+            router.blame(sender, err);
+        };
+    }
+}
+
+fn receiveOne(session: anytype, sender: u8, bytes: []const u8, now: u32) !void {
+    switch (message.get(bytes, message.number_offset)) {
+        0x416, 0x417, 0x41a => {},
+        0x418 => try update(session, bytes, now),
+        0x419 => {
+            // Only the host moves doors, floors and lights.
+            if (sender != 1) return error.MalformedNetworkMessage;
+            try applyArchitecture(session, bytes);
+        },
+        0x41b => return error.DeadReckoningMessage41bNotPorted,
+        else => |code| {
+            var name: [16]u8 = undefined;
+            std.log.debug(
+                "DeadReck_ProcessRequests: Unhandled message {s}",
+                .{message.name(code, &name)},
+            );
+        },
     }
 }
 

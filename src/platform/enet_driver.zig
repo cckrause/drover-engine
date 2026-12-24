@@ -229,22 +229,16 @@ pub const Session = struct {
     }
 
     pub fn close(self: *Session) void {
-        var saying: usize = 0;
-
         if (self.hosting) {
             // What was sent before the goodbye still arrives.
             for (self.players.items) |player| c.enet_peer_disconnect_later(player.peer, 0);
-            saying = self.players.items.len;
         } else if (self.server) |server| {
-            if (self.own != 0) {
-                c.enet_peer_disconnect_later(server, 0);
-                saying = 1;
-            } else c.enet_peer_reset(server);
+            if (self.own != 0) c.enet_peer_disconnect_later(server, 0) else c.enet_peer_reset(server);
         }
 
         const began = c.enet_time_get();
 
-        while (saying > 0) {
+        while (self.sayingGoodbye()) {
             const passed = c.enet_time_get() -% began;
 
             if (passed >= contract.goodbye_ms) break;
@@ -262,13 +256,23 @@ pub const Session = struct {
 
             switch (event.type) {
                 c.ENET_EVENT_TYPE_RECEIVE => c.enet_packet_destroy(event.packet),
-                c.ENET_EVENT_TYPE_DISCONNECT, c.ENET_EVENT_TYPE_DISCONNECT_TIMEOUT => saying -= 1,
                 c.ENET_EVENT_TYPE_CONNECT => c.enet_peer_disconnect_now(event.peer, 0),
                 else => {},
             }
         }
 
         self.destroy();
+    }
+
+    /// Whether somebody has not confirmed the goodbye yet. That includes a
+    /// player the host sent away just before.
+    fn sayingGoodbye(self: *const Session) bool {
+        for (self.enet.*.peers[0..self.enet.*.peerCount]) |*peer| switch (peer.state) {
+            c.ENET_PEER_STATE_DISCONNECT_LATER, c.ENET_PEER_STATE_DISCONNECTING => return true,
+            else => {},
+        };
+
+        return false;
     }
 
     pub fn send(self: *Session, data: []const u8, to: ?*const Address, flags: u8) SendError!void {
@@ -1295,6 +1299,47 @@ test "a host that closes arrives as SE once and ends the joiner's session" {
     closer.join();
     try testing.expectError(error.SessionEnded, joiner.send("G", null, 0));
     try expectQuiet(&all, &joiner);
+}
+
+test "a host that sends a player away and closes still says goodbye to the others" {
+    var server = try Session.host(testing.allocator, .{ .port = 0 });
+    var sent_away = try joinSoon(&server);
+    defer sent_away.close();
+    var staying = try joinSoon(&server);
+    defer staying.close();
+
+    // The last words to `staying` are still unconfirmed when the host closes.
+    try server.send("Gbye", &staying.ownAddress(), contract.must_arrive);
+    server.disconnect(&sent_away.ownAddress());
+    const closer = try std.Thread.spawn(.{}, Session.close, .{&server});
+
+    // The player who was sent away answers first.
+    for (0..300) |_| {
+        sent_away.service(1);
+        if (sent_away.ended) break;
+    }
+
+    for (0..50) |_| sent_away.service(1);
+
+    var ended = false;
+    var words = false;
+    var buffer: [contract.max_data]u8 = undefined;
+    var sender: Address = undefined;
+
+    for (0..2000) |_| {
+        sent_away.service(0);
+        staying.service(1);
+
+        const length = try staying.receive(&buffer, &sender);
+        if (std.mem.eql(u8, buffer[0..length], "Gbye")) words = true;
+        if (std.mem.eql(u8, buffer[0..length], contract.session_ended)) ended = true;
+        if (ended) break;
+    }
+
+    closer.join();
+    try testing.expect(sent_away.ended);
+    try testing.expect(words);
+    try testing.expect(ended);
 }
 
 test "the host turns away strangers and throws away broken packets" {

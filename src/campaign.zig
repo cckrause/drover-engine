@@ -885,8 +885,10 @@ pub const Startup = struct {
         if (step != .pass) return step;
 
         self.drainDatabase(allocator, data_path, archive) catch |err| {
-            if (network_message.isBadData(err)) {
-                self.router.blame(1, err);
+            const sender = self.database.last_sender;
+
+            if (sender != self.router.own_client and network_message.isBadData(err)) {
+                self.router.blame(sender, err);
                 try self.endLostGame();
             } else if (isMissingLevel(err)) try self.endNetworkGame("&6110") else return err;
         };

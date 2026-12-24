@@ -54,6 +54,8 @@ const TeamLine = struct { team: u4, text: []const u8 };
 
 fn teamLine(text: []const u8) ?TeamLine {
     if (text.len < 2 or text[0] != team_mark) return null;
+    // "#ready" is a word, not a line for the red team.
+    if (text.len > 2 and text[2] != ' ' and text[2] != ':') return null;
 
     const team: u4 = switch (std.ascii.toUpper(text[1])) {
         'R' => 1,
@@ -61,9 +63,9 @@ fn teamLine(text: []const u8) ?TeamLine {
         else => return null,
     };
 
-    const end = std.mem.indexOfAnyPos(u8, text, 2, " :") orelse return .{ .team = team, .text = "" };
+    const rest = if (text.len > 2) text[3..] else "";
 
-    return .{ .team = team, .text = std.mem.trimStart(u8, text[end + 1 ..], " ") };
+    return .{ .team = team, .text = std.mem.trimStart(u8, rest, " ") };
 }
 
 fn toTeam(router: *Router, team: u4, text: []const u8) !void {
@@ -164,6 +166,9 @@ test "a team line names the team" {
     try std.testing.expectEqualStrings("go now", teamLine("#B go now").?.text);
     try std.testing.expectEqual(@as(?TeamLine, null), teamLine("hello"));
     try std.testing.expectEqual(@as(?TeamLine, null), teamLine("#x hello"));
+    try std.testing.expectEqual(@as(?TeamLine, null), teamLine("#ready"));
+    try std.testing.expectEqual(@as(?TeamLine, null), teamLine("#really good"));
+    try std.testing.expectEqualStrings("", teamLine("#B").?.text);
 }
 
 test "only a player who is there can be sent away" {

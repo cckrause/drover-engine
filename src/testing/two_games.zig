@@ -7,6 +7,7 @@
 const std = @import("std");
 
 const campaign = @import("../campaign.zig");
+const message = @import("../network/message.zig");
 const enet_driver = @import("../platform/enet_driver.zig");
 const Archive = @import("../platform/ResourceStore.zig").Archive;
 const player_input = @import("../player/input.zig");
@@ -69,6 +70,11 @@ pub const TwoGames = struct {
     reason: [512]u8 = undefined,
     /// Lets the host claim a level that differs from the joiner's.
     changed_level: bool = false,
+    /// While the joiner waits for the game's description, another player's
+    /// broken message reaches it.
+    broken_neighbour: bool = false,
+    /// How many messages the joiner had refused before that one.
+    refused_before: u32 = 0,
 
     const Window = struct {
         pixels: [loading_display.width * loading_display.height]u8 = @splat(0),
@@ -262,6 +268,7 @@ pub const TwoGames = struct {
                 const end = try self.join.startup.stepJoin(keys) orelse continue;
                 if (end != .joined) return error.JoinRefused;
                 joined = true;
+                if (self.broken_neighbour) try self.neighbourMessage();
             } else switch (try self.join.startup.joinPass(testing.allocator, path, self.join_system, keys)) {
                 .pass => {},
                 .story => return,
@@ -270,6 +277,17 @@ pub const TwoGames = struct {
         }
 
         return error.NoGameRecord;
+    }
+
+    /// Something only the host may send, from a third player.
+    fn neighbourMessage(self: *TwoGames) !void {
+        const router = &self.join.startup.router;
+        var bytes = message.request(0x41f, 4);
+
+        message.set(&bytes, message.sender_offset, 4 << 11);
+        message.set(&bytes, message.destination_offset, message.addressWord(message.Queue.database, self.join.client()));
+        self.refused_before = router.rejected;
+        try router.addToQueues(&bytes);
     }
 
     fn enter(self: *TwoGames, side: *Side, team: u8) !void {

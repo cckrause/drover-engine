@@ -166,6 +166,107 @@ test "two games on local UDP: broken messages cost the sender the game, not the 
     try testing.expectEqualStrings("(still playing)", endText(&games.host));
 }
 
+/// Sends one message from the joiner. The host must throw it out and play on.
+fn expectThrownOut(games: *TwoGames, destination: u32, code: u15, target: u32) !void {
+    const router = &games.join.startup.router;
+    var bytes = message.request(code, router.own_client);
+
+    message.set(&bytes, message.sender_offset, (router.own_client & 0xff) << 11);
+    message.set(&bytes, message.reply_offset, target);
+    _ = try router.post(destination, .{ .code = code, .must_arrive = true }, &bytes);
+    try games.frames(60);
+
+    try testing.expectEqualStrings("You've been ejected!", endText(&games.join));
+    try testing.expectEqualStrings("(still playing)", endText(&games.host));
+}
+
+const host_movement = message.addressWord(message.Queue.dead_reckoning, 1);
+
+test "two games on local UDP: a movement message that is too short costs the sender the game" {
+    const games = try create();
+    defer testing.allocator.destroy(games);
+    try games.open(.{ .mode = death_match });
+    defer games.close();
+
+    try expectThrownOut(games, host_movement, 0x418, games.join.level.player_number);
+}
+
+test "two games on local UDP: a joiner cannot change the host's level" {
+    const games = try create();
+    defer testing.allocator.destroy(games);
+    try games.open(.{ .mode = death_match });
+    defer games.close();
+
+    // A floor change in the right form, from the wrong player.
+    const router = &games.join.startup.router;
+    const before = games.host.level.level.sectors[0].floor.height;
+    var bytes: [0x12 + 7]u8 = @splat(0);
+
+    bytes[0..message.header_size].* = message.request(0x419, router.own_client);
+    message.set(&bytes, message.sender_offset, message.addressWord(message.Queue.dead_reckoning, games.join.client()));
+    bytes[0x10] = 1;
+    bytes[0x12] = 4;
+    std.mem.writeInt(u32, bytes[0x15..0x19], @bitCast(before + 5), .little);
+    _ = try router.post(host_movement, .{ .code = 0x419, .must_arrive = true }, &bytes);
+    try games.frames(60);
+
+    try testing.expectEqual(before, games.host.level.level.sectors[0].floor.height);
+    try testing.expectEqualStrings("You've been ejected!", endText(&games.join));
+    try testing.expectEqualStrings("(still playing)", endText(&games.host));
+}
+
+test "two games on local UDP: a joiner cannot delete the host's player" {
+    const games = try create();
+    defer testing.allocator.destroy(games);
+    try games.open(.{ .mode = death_match });
+    defer games.close();
+
+    try expectThrownOut(games, 0x800, 0x3ff, games.host.level.player_number);
+    try testing.expect(games.host.level.network_player_bound);
+}
+
+test "two games on local UDP: the next player does not pay for the one who was thrown out" {
+    const games = try create();
+    defer testing.allocator.destroy(games);
+    try games.open(.{ .mode = death_match });
+    defer games.close();
+
+    const router = &games.join.startup.router;
+    const client = games.join.client();
+
+    // More broken messages still wait at the host when it lets the player go.
+    for (0..20) |_| {
+        if (games.join.startup.ending != null) break;
+
+        var bytes = message.fragDelta(client, .{ .client = client, .points = 50, .team = 0xffffffff });
+        _ = try router.post(0x800, .{ .code = 0x408, .must_arrive = true }, &bytes);
+        try games.frame();
+    }
+
+    try hostFrames(games, 60);
+
+    const host = &games.host.startup.router;
+    try testing.expect(message.isNone(&host.clients[client].address));
+    try testing.expect(host.clients[client].leaving == null);
+
+    var address: message.Address = @splat(0);
+    address[0] = 77;
+
+    try testing.expectEqual(@as(?u32, client), try host.join(&address, "Next"));
+    try testing.expect(host.clients[client].leaving == null and !host.clients[client].told_to_leave);
+}
+
+test "two games on local UDP: another player's broken message does not stop a join" {
+    const games = try create();
+    defer testing.allocator.destroy(games);
+    games.broken_neighbour = true;
+    try games.openLobby(.{ .mode = death_match });
+    defer games.close();
+
+    try testing.expectEqual(games.refused_before + 1, games.join.startup.router.rejected);
+    try testing.expectEqualStrings("(still playing)", endText(&games.join));
+}
+
 test "two games on local UDP: the kill limit ends the game on both machines" {
     const games = try create();
     defer testing.allocator.destroy(games);

@@ -343,7 +343,11 @@ pub const Router = struct {
         self.rejected += 1;
 
         if (self.own_client == 1) {
-            if (number != 1 and self.clients[number].leaving == null) self.clients[number].leaving = .bad_data;
+            const client = &self.clients[number];
+            // Messages of a player who is already gone can still wait here.
+            // Marking the empty place would throw out the next one to join.
+            if (number == 1 or message.isNone(&client.address)) return;
+            if (client.leaving == null) client.leaving = .bad_data;
         } else if (number == 1 and self.lost == null) self.lost = .bad_data;
     }
 
@@ -367,6 +371,7 @@ pub const Router = struct {
 
         self.client_count -%= 1;
         client.address = message.no_address;
+        client.player = null;
         client.in_level = false;
         client.leaving = null;
         client.told_to_leave = false;
@@ -605,6 +610,8 @@ pub const Router = struct {
 
         client.address = address.*;
         client.last_heard = self.now;
+        client.leaving = null;
+        client.told_to_leave = false;
 
         client.setName(name);
         self.scores[number] = .{};

@@ -278,6 +278,13 @@ pub fn isBadData(err: anyerror) bool {
         error.NetworkBlastSenderNotPorted,
         error.MissingNetworkActor,
         error.UnknownNetworkDeathCode,
+        error.NetworkDeleteOfOwnPlayerNotPorted,
+        error.DatabaseObjectMessageNotPorted,
+        error.ObjectRequestNotPorted,
+        error.ServerCreateKindNotPorted,
+        error.DeadReckoningForNonActor,
+        error.RemoteActorUpdateNotPorted,
+        error.DeadReckoningMessage41bNotPorted,
         => true,
         else => false,
     };
