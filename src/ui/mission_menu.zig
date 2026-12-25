@@ -28,7 +28,9 @@ pub const Mouse = struct { x: i32 = 0, y: i32 = 0, buttons: MouseButtons = .{} }
 
 pub const Key = enum { none, escape, enter, up, down, tab, back_tab };
 
-pub const Kind = enum { mission, quit };
+/// The rows of a hosted and of a joined game leave out what makes no sense
+/// there; `notice` is one text and CONTINUE.
+pub const Kind = enum { mission, hosting, joined, quit, notice };
 
 pub const KeyQueue = struct {
     values: [32]Key = @splat(.none),
@@ -58,7 +60,12 @@ pub const Control = struct {
     presented: bool = false,
 
     pub fn count(self: Control) i32 {
-        return if (self.kind == .mission) 7 else 2;
+        return switch (self.kind) {
+            .mission => 7,
+            .hosting, .joined => 4,
+            .quit => 2,
+            .notice => 1,
+        };
     }
 
     pub fn init(kind: Kind, mouse: Mouse) Control {
@@ -108,7 +115,12 @@ pub const Control = struct {
         if (self.sound_selection == self.selected) return null;
         self.sound_selection = self.selected;
 
-        return if (self.kind == .mission and self.selected == 6) "CHICKEN1.WAV" else "RIFLOUT.WAV";
+        const leaves = switch (self.kind) {
+            .mission, .hosting, .joined => self.selected + 1 == self.count(),
+            .quit, .notice => false,
+        };
+
+        return if (leaves) "CHICKEN1.WAV" else "RIFLOUT.WAV";
     }
 
     pub fn takeResult(self: *const Control, buttons: MouseButtons) ?i32 {
@@ -123,6 +135,10 @@ pub const Popup = struct {
     palette: [256]u32,
     fonts: [2]Font,
     mission_labels: [7][]const u8,
+    leave_label: []const u8,
+    continue_label: []const u8,
+    /// The text of a notice.
+    notice: []const u8 = "",
     quit_labels: [3][]const u8,
     cursor: nwx.Costume,
     cursor_playback: nwx.Playback,
@@ -174,6 +190,8 @@ pub const Popup = struct {
                 try Font.init(try archive.keep("sf3.laf", 0x4e464e54, .run)),
             },
             .mission_labels = labels,
+            .leave_label = try messages.lookup(text, 6057),
+            .continue_label = try messages.lookup(text, 6063),
             .quit_labels = quit_labels,
             .cursor = cursor,
             .cursor_playback = playback,
@@ -194,15 +212,37 @@ pub const Popup = struct {
         return @divTrunc(self.fonts[1].height * 7, 6);
     }
 
+    fn title(self: *const Popup) ?[]const u8 {
+        return switch (self.control.kind) {
+            .quit => self.quit_labels[0],
+            .notice => self.notice,
+            else => null,
+        };
+    }
+
+    fn rows(self: *const Popup, buffer: *[7][]const u8) []const []const u8 {
+        const all = &self.mission_labels;
+
+        switch (self.control.kind) {
+            .mission => buffer.* = all.*,
+            .hosting => buffer[0..4].* = .{ all[0], all[2], all[3], all[6] },
+            .joined => buffer[0..4].* = .{ all[0], self.leave_label, all[3], all[6] },
+            .quit => buffer[0..2].* = self.quit_labels[1..3].*,
+            .notice => buffer[0] = self.continue_label,
+        }
+
+        return buffer[0..@intCast(self.control.count())];
+    }
+
     pub fn top(self: *const Popup) i32 {
         var size = self.fonts[1].height + self.spacing() * (self.control.count() - 1);
-        if (self.control.kind == .quit) size += @divTrunc(self.fonts[0].height * 7, 6);
+        if (self.title() != null) size += @divTrunc(self.fonts[0].height * 7, 6);
 
         return @divTrunc(height - size, 2);
     }
 
     pub fn firstRow(self: *const Popup) i32 {
-        return self.top() + if (self.control.kind == .quit) self.spacing() - self.fonts[1].height + self.fonts[0].height else @as(i32, 0);
+        return self.top() + if (self.title() != null) self.spacing() - self.fonts[1].height + self.fonts[0].height else @as(i32, 0);
     }
 
     pub fn frame(self: *Popup, pixels: []u8, mouse: Mouse, key: Key) !void {
@@ -213,20 +253,20 @@ pub const Popup = struct {
         const normal = translation(0x2d);
         const selected = translation(0x1d);
 
-        if (self.control.kind == .quit)
+        if (self.title()) |text|
             try self.fonts[0].drawCentered(
                 pixels,
                 width,
                 height,
-                self.quit_labels[0],
+                text,
                 width / 2,
                 self.top() + self.fonts[0].baseline,
                 &normal,
             );
 
-        const labels: []const []const u8 = if (self.control.kind == .mission) &self.mission_labels else self.quit_labels[1..];
+        var row_buffer: [7][]const u8 = undefined;
 
-        for (labels, 0..) |label, i| {
+        for (self.rows(&row_buffer), 0..) |label, i| {
             const y = self.firstRow() + @as(
                 i32,
                 @intCast(i),

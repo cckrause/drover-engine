@@ -79,6 +79,8 @@ const model_state = @import("model_state.zig");
 const network_actors = @import("network_actors.zig");
 const network_combat = @import("network_combat.zig");
 const network_level = @import("network_level.zig");
+const Scoreboard = @import("scoreboard.zig").Board;
+const network_modes = @import("network_modes.zig");
 const object_numbers = @import("object_numbers.zig");
 const object_state = @import("object_state.zig");
 const object_render = @import("objects.zig");
@@ -212,6 +214,8 @@ pub const Session = struct {
     player_dead_reckoning: ?network_dead_reckoning.Record = null,
     network_player_bound: bool = false,
     stand_in: bool = false,
+    /// The list of players and scores of a network game.
+    shows_scores: bool = true,
     joined_text_pending: bool = true,
     player_wax: []const u8 = "",
     player_choreographies: player_choreography.Table = .{},
@@ -219,6 +223,7 @@ pub const Session = struct {
     lobby: ?*@import("../ui/dialog.zig").Dialog = null,
     remote_players: session_queues.RemotePlayers,
     start_keys_cleared: bool = false,
+    modes: network_modes.LevelState = .{},
     router: *network_router.Router,
     server: *network_server.Server,
     database: *network_database.Database,
@@ -694,10 +699,23 @@ pub const Session = struct {
 
         try self.hud.browser.draw(&self.hud, &self.inventory, pixels);
         try self.messages.render(pixels, 640, 480, self.animation_time);
+        if (self.game_type.isNetwork() and self.shows_scores) try self.drawScores(pixels);
 
         self.framebuffer_initialized = true;
 
         return self.damage_flash.palette(palette);
+    }
+
+    fn drawScores(self: *Session, pixels: []u8) !void {
+        const board: Scoreboard = .{
+            .font = self.messages.font,
+            .palette = &self.palette,
+            .router = self.router,
+            .players = self.database.player_order[0..self.database.player_count],
+            .mode = self.mode,
+        };
+
+        try board.draw(pixels, 640, 480);
     }
 
     /// Drawing the world allocates nothing.
@@ -972,7 +990,7 @@ pub const Session = struct {
                         enemy_session.syncSchedule(self);
                     } else if (self.actor_slots[source]) |actor| {
                         if (actor.logic_name.len != 0) switch (try cmm.resolve(actor.logic_name)) {
-                            .object, .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .projectile_dispatch, .explosive_projectile_dispatch => {},
+                            .object, .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .projectile_dispatch, .explosive_projectile_dispatch, .ground_red_flag, .ground_blue_flag, .ground_ball, .ground_red_flag_base, .ground_blue_flag_base => {},
                             else => return error.UnsupportedInfNativeImpulse,
                         };
                     }
@@ -1193,6 +1211,8 @@ pub const Session = struct {
         runtime.palette_host = .{ .context = self, .enter = enterPlayerSector };
         bodies.runtime = &runtime;
         bodies.allow_pickups = alive;
+
+        if (packet.get(.frags).flags.pressed) self.shows_scores = !self.shows_scores;
 
         if (alive and packet.get(.drop).flags.pressed) {
             try self.dropSelected(&effects, &shots);
@@ -1438,6 +1458,17 @@ pub const Session = struct {
         }
     }
 
+    pub fn friendlyFire(self: *const Session) bool {
+        return !self.game_type.isNetwork() or self.database.record.flags.friendly_fire;
+    }
+
+    /// The side this player is on, for who it may hurt.
+    pub fn ownTeam(self: *const Session) u4 {
+        if (!self.game_type.isNetwork()) return 0;
+
+        return (network_level.actorEntity(self) catch return 0).team;
+    }
+
     pub fn weaponContext(
         self: *Session,
         effects: *inventory_module.Effects,
@@ -1465,6 +1496,8 @@ pub const Session = struct {
                 .launch = launchProjectile,
             },
             .now = self.animation_time,
+            .player_team_flags = self.ownTeam(),
+            .friendly_fire = self.friendlyFire(),
             .ready = ready,
             .angles = &self.angles,
             .underwater = self.scene.sectors[self.player.sector].flags.underwater,
@@ -1653,7 +1686,7 @@ pub const Session = struct {
                 self.actor_next_update[pending.target] = 0;
             } else if (actor.logic_name.len != 0) {
                 switch (try cmm.resolve(actor.logic_name)) {
-                    .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream => {},
+                    .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .ground_red_flag, .ground_blue_flag, .ground_ball, .ground_red_flag_base, .ground_blue_flag_base => {},
                     .projectile_dispatch, .explosive_projectile_dispatch => {
                         try projectile_session.ignite(
                             self,
@@ -1761,7 +1794,6 @@ pub const Session = struct {
 
     pub fn revive(self: *Session, now: u32) !void {
         if (!self.game_type.isNetwork()) return error.NotANetworkGame;
-        if (self.mode == 2) return error.TagPlayerNotPorted;
         if (self.stand_in or !self.network_player_bound) return error.NoNetworkPlayer;
         if (self.player_wax.len >= 0x20) return error.PlayerWaxTooLong;
         if (self.player.sector >= self.level.sectors.len) return error.InvalidPlayerSector;
@@ -2719,6 +2751,7 @@ pub const Session = struct {
         self.player_dead_reckoning = null;
         self.network_player_bound = false;
         self.stand_in = false;
+        self.shows_scores = true;
         self.joined_text_pending = true;
         self.player_wax = "";
         self.player_choreographies = .{};
@@ -2820,7 +2853,7 @@ pub const Session = struct {
                 self.server.record.parameter = checksum;
                 self.server.record.checksum = checksum;
             } else if (self.database.record.parameter != 0 and checksum != self.database.record.parameter) {
-                return error.LevelChecksumMismatchNotPorted;
+                return error.LevelDiffersFromHost;
             }
         }
 
@@ -3585,6 +3618,30 @@ pub const Session = struct {
         self.releaseSound(filename);
     }
 
+    /// The lobby's CHARACTER page: the waiting player turns into the chosen
+    /// one, and the others see it in their list.
+    pub fn changeCharacter(self: *Session, costume: u32, now: u32) !void {
+        if (!self.stand_in or !self.network_player_bound) return error.NoStandInPlayer;
+
+        self.startup.setCharacter(costume);
+
+        const a = self.arena.allocator();
+        const definition = try item_files.get(
+            &.{self.object_archive},
+            self.startup.player_definition,
+            0x4954454d,
+        );
+
+        self.player_choreographies = player_choreography.Table.fromItem(definition);
+        self.player_wax = try a.dupe(u8, (try definition.stringValue("PLAYER_WAX")) orelse "james.nwx");
+        self.inventory.character = self.startup.character_code;
+        self.inventory.player_definition = try a.dupe(u8, self.startup.player_definition);
+
+        try self.removePlayer(now);
+        self.player_number = try object_numbers.giveActor(self, @import("../player/shooting.zig").local_player);
+        try self.bindStandIn(now);
+    }
+
     fn choosePlayerChoreography(self: *Session) !void {
         const input = self.player.choreography_input orelse return;
 
@@ -3607,15 +3664,51 @@ pub const Session = struct {
     }
 
     fn drainDatabase(self: *Session, effects: *inventory_module.Effects) !void {
-        while (try self.database.next(
+        // A read can also find that a player left, whose body then has to go.
+        self.startup.level = network_level.level(self);
+        defer self.startup.level = null;
+
+        // One pass handles at most what the queue holds.
+        for (0..self.router.store.slots.len) |_| {
+            const more = self.handleMessage(effects) catch |err| more: {
+                const sender = self.database.last_sender;
+                if (sender == self.router.own_client or !network_message.isBadData(err)) return err;
+
+                self.router.blame(sender, err);
+                break :more true;
+            };
+
+            if (!more) break;
+        }
+
+        try self.database.drained(
+            self.router,
+            .{
+                .now = self.animation_time,
+                .game_type = self.game_type,
+                .mode = self.mode,
+                .game_state = self.startup.engine.game_state,
+            },
+            self.startup.holder(),
+        );
+
+        try network_modes.step(self);
+    }
+
+    /// Handles the next message for this level; false when none is left.
+    fn handleMessage(self: *Session, effects: *inventory_module.Effects) !bool {
+        const request = try self.database.next(
             self.router,
             true,
             self.animation_time,
-        )) |request| switch (request) {
-            .end_level => self.campaign_completion_requested = true,
-            .game_info => return error.GameInfoDuringLevelNotPorted,
+        ) orelse return false;
+
+        switch (request) {
+            .end_level => |text| try self.endLevel(text),
+            .game_info => std.log.debug("network: the game is already running; its description is ignored", .{}),
             .start_here => |record| {
-                if (self.network_player_bound) return error.StartHereWhilePlayerBoundNotPorted;
+                // A second answer to one request for a start.
+                if (self.network_player_bound) return true;
 
                 try self.placeAtStart(record, self.animation_time);
                 self.database.start_clock = self.animation_time;
@@ -3637,7 +3730,10 @@ pub const Session = struct {
             .shatter_wall => |value| try network_level.shatterWall(self, value.sector, value.wall),
             .comment => |raw| {
                 var text: [network_database.comment_text_limit]u8 = undefined;
-                const shown = try network_database.commentText(self.startup.messages, raw, &text);
+                const shown = network_database.commentText(self.startup.messages, raw, &text) catch |err| {
+                    std.log.debug("network: a comment cannot be shown ({s})", .{@errorName(err)});
+                    return true;
+                };
 
                 try self.messages.postComment(shown, self.animation_time);
 
@@ -3647,7 +3743,7 @@ pub const Session = struct {
 
                 try effects.append(.{
                     .sound = .{
-                        .basename = "riflout.wav",
+                        .basename = network_modes.commentSound(raw) orelse "riflout.wav",
                         .priority = 0x40,
                         .volume = 0x7f,
                         .flags = .default,
@@ -3655,23 +3751,19 @@ pub const Session = struct {
                 });
             },
             .configuration => |options| self.server.configuration.fromDatabase(options),
-            .critical => if (self.mode >= 1 and self.mode <= 3) return error.ServerCriticalModeNotPorted,
+            .critical => |bytes| try network_modes.receive(self, bytes),
             .object_request => |asked| try network_actors.answerObjectRequest(self, asked.sender),
             .actor_create => |value| try network_actors.receiveActorCreate(self, value),
             .actor => |target| try network_actors.actorMessage(self, target.index, target.bytes),
-            .link, .bits, .generator => return error.DatabaseObjectMessageNotPorted,
-        };
+            .link, .bits, .generator => std.log.debug("network: a message for an object that takes none is ignored", .{}),
+        }
 
-        try self.database.drained(
-            self.router,
-            .{
-                .now = self.animation_time,
-                .game_type = self.game_type,
-                .mode = self.mode,
-                .game_state = self.startup.engine.game_state,
-            },
-            self.startup.holder(),
-        );
+        return true;
+    }
+
+    /// A single player's level is done; a network game is over for good.
+    fn endLevel(self: *Session, text: []const u8) !void {
+        if (self.game_type.isNetwork()) try self.startup.endNetworkGame(text) else self.campaign_completion_requested = true;
     }
 
     fn playInfMovie(context: *anyopaque, name: []const u8, flags: u32) anyerror!u32 {
@@ -3830,7 +3922,7 @@ pub const Session = struct {
         const actor = self.actor_slots[message.target] orelse return error.MissingScriptActor;
         if (message.code == .remove) {
             if (self.targets[message.target] == null and actor.logic_name.len != 0) switch (try cmm.resolve(actor.logic_name)) {
-                .object, .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .projectile_dispatch, .explosive_projectile_dispatch => {},
+                .object, .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .projectile_dispatch, .explosive_projectile_dispatch, .ground_red_flag, .ground_blue_flag, .ground_ball, .ground_red_flag_base, .ground_blue_flag_base => {},
                 else => return error.UnsupportedActorDestructionNative,
             };
 
@@ -3848,7 +3940,7 @@ pub const Session = struct {
             );
         } else if (actor.logic_name.len != 0) switch (try cmm.resolve(actor.logic_name)) {
             .object => try object_logic.receive(self, message.target, message.code),
-            .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .projectile_dispatch, .explosive_projectile_dispatch => {},
+            .ground_object, .instant_ground_object, .ground_sheriff_star, .ground_vanishing_cream, .projectile_dispatch, .explosive_projectile_dispatch, .ground_red_flag, .ground_blue_flag, .ground_ball, .ground_red_flag_base, .ground_blue_flag_base => {},
             else => return error.UnsupportedActorActivationNative,
         };
 
@@ -3942,8 +4034,6 @@ pub const Session = struct {
         allocator: std.mem.Allocator,
         startup: *const campaign.Startup,
     ) !void {
-        if (startup.mode != 6) return error.MultiplayerModeNotPorted;
-
         const starts = try self.objects.multiplayerStarts(
             allocator,
             &self.level,

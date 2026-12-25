@@ -22,7 +22,25 @@ const bits = @import("../util/bits.zig");
 pub const ActorFlags = actor_flags.ActorFlags;
 pub const ActorKind = actor_flags.ActorKind;
 
+/// The colour tables a player can be drawn with.
+pub const Tint = enum(u2) { none, red, blue, level };
+
+/// Each colour's shades follow the level's own ones in the same file.
+fn tinted(lighting: walls.Lighting, tint: Tint) walls.Lighting {
+    const table_size = 32 * 256;
+    const map = lighting.color_map orelse return lighting;
+    const start = table_size * @as(usize, @backingInt(tint));
+
+    if (map.len < start + table_size) return lighting;
+
+    var result = lighting;
+    result.color_map = map[start..][0..table_size];
+
+    return result;
+}
+
 pub const Actor = struct {
+    tint: Tint = .none,
     logic_id: u32 = 0,
     birth_order: u64 = 0,
     object_id: u32 = 0,
@@ -523,10 +541,10 @@ pub const Objects = struct {
             right = @min(right, clip_right);
             var table: ?*const [256]u8 = if (lighting.color_map) |map| if (map.len >= 256) map[0..256] else return error.InvalidColorMap else null;
 
-            if (actor.flags.shaded) table = try lighting.wallTable(point.z, 0);
+            if (actor.flags.shaded) table = try tinted(lighting, actor.tint).wallTable(point.z, 0);
 
-            if (actor.secondary_flags.team & 3 != 0 and table == null) {
-                if (lighting.color_map) |map| table = map[0..256];
+            if ((actor.secondary_flags.team & 3 != 0 or actor.tint != .none) and table == null) {
+                if (tinted(lighting, actor.tint).color_map) |map| table = map[0..256];
             }
 
             const blend: Blend = if (self.context.blend_table == null) .none else if (actor.secondary_flags.shadow) if (lighting.ambient < 25) .shadow5 else .shadow1 else if (cell.flags.translucent) .colors else .none;

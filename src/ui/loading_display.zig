@@ -83,13 +83,14 @@ pub const LoadingDisplay = struct {
         }
 
         const font = try Font.init(try archive.keep("sf3.laf", 0x4e464e54, .run));
-        const image = archive.parsed("mm220.pcx", 0x50424d50, pcx.decode, .{a}) catch |err| switch (err) {
+        // Taken before the file is read: the display lives in the game's
+        // memory, which cannot take more while the file is borrowed.
+        const pixels = try a.alloc(u8, width * height);
+        errdefer a.free(pixels);
+        const image = archive.parsed("mm220.pcx", 0x50424d50, decodePicture, .{pixels}) catch |err| switch (err) {
             error.ResourceNotFound => return error.LoadScreenNotFound,
             else => return err,
         };
-
-        errdefer image.deinit(a);
-        if (image.width != width or image.height != height) return error.UnsupportedLoadScreen;
 
         @memset(screen.palette, 0);
         try clearBuffers(screen);
@@ -324,6 +325,13 @@ const TestScreen = struct {
         @memcpy(&self.last, pixels);
     }
 };
+
+fn decodePicture(pixels: []u8, data: []const u8) !pcx.Image {
+    const size = try pcx.imageSize(data);
+    if (size.width != width or size.height != height) return error.UnsupportedLoadScreen;
+
+    return pcx.decodeInto(pixels, data);
+}
 
 fn picture_of(image: *const pcx.Image) draw.Image {
     return .{

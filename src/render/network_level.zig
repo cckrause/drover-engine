@@ -10,6 +10,7 @@ const std = @import("std");
 const GameType = @import("../game_type.zig").GameType;
 const campaign = @import("../campaign.zig");
 const dead_reckoning = @import("../network/dead_reckoning.zig");
+const network_actors = @import("network_actors.zig");
 const message = @import("../network/message.zig");
 const Router = @import("../network/router.zig").Router;
 const level_asset = @import("../assets/level.zig");
@@ -56,6 +57,21 @@ fn Hooks(comptime Session: type) type {
 
         fn create(context: *anyopaque, value: message.HaveServerCreate) anyerror!void {
             try @import("network_actors.zig").createRequested(of(context), value);
+        }
+
+        fn removeClient(context: *anyopaque, client: u8) anyerror!void {
+            const session = of(context);
+
+            for (session.actor_numbers, 0..) |number, index| {
+                if (number == 0 or message.client(number) != client) continue;
+                if (session.removed_actors[index] or session.actor_slots[index] == null) continue;
+
+                try network_actors.deleteActor(session, index);
+            }
+        }
+
+        fn occupied(context: *anyopaque, start: message.Start) bool {
+            return @import("network_modes.zig").startOccupied(of(context), start);
         }
 
         fn mark(context: *anyopaque, value: inf_geometry.Mark) anyerror!void {
@@ -190,34 +206,33 @@ pub fn level(session: anytype) campaign.Startup.NetworkLevel {
     return .{
         .context = session,
         .dead_reckoning = H.deadReckoning,
+        .remove_client = H.removeClient,
         .player = H.player,
         .architecture = H.architecture,
         .loaded = true,
-        .server = .{ .context = session, .sectors = session.level.sectors.len, .create = H.create },
+        .server = .{ .context = session, .sectors = session.level.sectors.len, .create = H.create, .occupied = H.occupied },
     };
 }
 
-pub fn playerEntity(mode: u32, team: u8) !ActorKind {
-    var entity = player_entity;
+/// What this machine's player is: its team, what it carries and whether it
+/// is "it".
+pub fn actorEntity(session: anytype) !ActorKind {
+    const own = message.client((session.router.own_client & 0xff) << 11);
+    if (own == 0) return error.InvalidNetworkClientNumber;
 
-    switch (mode) {
-        1, 4, 5 => entity.team = if (team == 1) 1 else if (team == 2) 2 else 0,
-        2 => return error.TagPlayerNotPorted,
-        3 => entity.team = 2,
-        else => {},
+    if (session.stand_in) {
+        var entity = player_entity;
+        entity.waiting_for_start = true;
+
+        return entity;
     }
 
-    return entity;
-}
+    const team: u4 = switch (session.mode) {
+        1, 4, 5 => if (session.startup.team == 1) 1 else if (session.startup.team == 2) 2 else 0,
+        else => 0,
+    };
 
-pub fn actorEntity(session: anytype) !ActorKind {
-    if (!session.stand_in) return playerEntity(session.mode, session.startup.team);
-    if (session.mode == 2) return error.TagPlayerNotPorted;
-
-    var entity = player_entity;
-    entity.waiting_for_start = true;
-
-    return entity;
+    return session.database.modes.kind(session.mode, own, team, player_entity);
 }
 
 pub fn actorFlags(session: anytype) ActorFlags {
@@ -560,7 +575,6 @@ pub fn requestObjects(router: anytype) !void {
 pub fn bindPlayer(session: anytype, now: u32) !void {
     const router = session.router;
     if (session.player_wax.len == 0) return error.MissingPlayerWax;
-    if (!session.stand_in and (session.mode == 1 or session.mode == 4 or session.mode == 5)) return error.TeamStartTextNotPorted;
 
     const entity = try actorEntity(session);
     const code = std.ascii.toUpper(session.player_wax[0]);
@@ -580,24 +594,36 @@ pub fn bindPlayer(session: anytype, now: u32) !void {
     try router.announce();
     try announcePlayer(session, 0);
 
-    if (joined) {
-        var template: [0x50]u8 = @splat(0);
-        router.game.text(router.game.context, 0x13fc, &template);
+    if (joined) try sayJoined(session, 0x13fc);
 
-        var text: [0x50]u8 = undefined;
-        const shown = try campaign.printName(
-            std.mem.sliceTo(&template, 0),
-            std.mem.sliceTo(&router.player_name, 0),
-            &text,
-        );
-
-        try @import("../network/database.zig").comment(router, shown, 0);
-    }
+    if (!session.stand_in and entity.team != 0 and !session.modes.team_text_shown) switch (session.mode) {
+        1, 4, 5 => {
+            session.modes.team_text_shown = true;
+            try sayJoined(session, if (entity.team == 1) 0x13fd else 0x13fe);
+        },
+        else => {},
+    };
 
     playerRecord(session, now).send_soon = true;
 
     try session.database.rebuildPlayers(router, session.mode, session.game_type, now);
     router.setQueueClosed(message.Queue.dead_reckoning, false);
+}
+
+/// Tells the others that this player joined the game or a team.
+fn sayJoined(session: anytype, id: u32) !void {
+    const router = session.router;
+    var template: [0x50]u8 = @splat(0);
+    router.game.text(router.game.context, id, &template);
+
+    var text: [0x100]u8 = undefined;
+    const shown = try campaign.printName(
+        std.mem.sliceTo(&template, 0),
+        std.mem.sliceTo(&router.player_name, 0),
+        &text,
+    );
+
+    try @import("../network/database.zig").comment(router, shown, 0);
 }
 
 pub fn announcePlayer(session: anytype, destination: u32) !void {
@@ -723,19 +749,32 @@ fn receive(session: anytype) !void {
     while (try router.read(message.Queue.dead_reckoning)) |bytes| {
         defer router.release(bytes);
 
-        switch (message.get(bytes, message.number_offset)) {
-            0x416, 0x417, 0x41a => {},
-            0x418 => try update(session, bytes, now),
-            0x419 => try applyArchitecture(session, bytes),
-            0x41b => return error.DeadReckoningMessage41bNotPorted,
-            else => {
-                var name: [16]u8 = undefined;
-                std.log.debug(
-                    "DeadReck_ProcessRequests: Unhandled message {s}",
-                    .{message.name(message.get(bytes, message.number_offset), &name)},
-                );
-            },
-        }
+        const sender = message.client(message.get(bytes, message.sender_offset));
+
+        receiveOne(session, sender, bytes, now) catch |err| {
+            if (sender == router.own_client or !message.isBadData(err)) return err;
+            router.blame(sender, err);
+        };
+    }
+}
+
+fn receiveOne(session: anytype, sender: u8, bytes: []const u8, now: u32) !void {
+    switch (message.get(bytes, message.number_offset)) {
+        0x416, 0x417, 0x41a => {},
+        0x418 => try update(session, bytes, now),
+        0x419 => {
+            // Only the host moves doors, floors and lights.
+            if (sender != 1) return error.MalformedNetworkMessage;
+            try applyArchitecture(session, bytes);
+        },
+        0x41b => return error.DeadReckoningMessage41bNotPorted,
+        else => |code| {
+            var name: [16]u8 = undefined;
+            std.log.debug(
+                "DeadReck_ProcessRequests: Unhandled message {s}",
+                .{message.name(code, &name)},
+            );
+        },
     }
 }
 

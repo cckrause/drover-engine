@@ -29,6 +29,8 @@ pub const Kind = enum {
     inventory_object,
     ground,
     instant,
+    /// A flag, a flag base or the chicken of a network game.
+    mode_object,
     node,
     generator,
 };
@@ -71,7 +73,7 @@ pub const State = struct {
             .choreography = 0,
             .frame = 0,
             .angle_offset = 0,
-            .playback = if (kind == .decoration or kind == .ground or kind == .instant or kind == .inventory_object) .{} else null,
+            .playback = if (kind == .decoration or kind == .ground or kind == .instant or kind == .mode_object or kind == .inventory_object) .{} else null,
         };
 
         switch (kind) {
@@ -123,7 +125,7 @@ pub const State = struct {
                 result.flags.physics = true;
                 result.secondary_flags = .{ .item = true };
             },
-            .instant => {
+            .instant, .mode_object => {
                 result.flags.physics = true;
                 result.secondary_flags = .{ .item = true };
             },
@@ -195,6 +197,11 @@ pub fn classify(item: ?*const item_module.Item) !Kind {
         .{ "Inv_GSheriffStar", Kind.ground },
         .{ "Inv_GVanishingCream", Kind.ground },
         .{ "Inv_InstantGroundObject", Kind.instant },
+        .{ "Inv_GRFlagObject", Kind.mode_object },
+        .{ "Inv_GBFlagObject", Kind.mode_object },
+        .{ "Inv_GBallObject", Kind.mode_object },
+        .{ "Inv_GRFlagBaseObject", Kind.mode_object },
+        .{ "Inv_GBFlagBaseObject", Kind.mode_object },
         .{ "Node_New", Kind.node },
         .{ "Gen_New", Kind.generator },
     };

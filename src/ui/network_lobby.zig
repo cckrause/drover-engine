@@ -5,8 +5,8 @@
 //! The host opens it as part of its level entry and refills the player list
 //! every frame; a joiner reaches the same screen after its objects arrive.
 //! The mode words decide whether it is a team game and which background is
-//! used. CHARACTER is disabled - nothing enables it. Sending a typed chat
-//! line is not implemented; Escape asks for the in-level menu instead.
+//! used. The page only notes what was asked for - a chat line, the character
+//! page, the in-level menu - and the window side does it.
 
 const std = @import("std");
 
@@ -104,6 +104,7 @@ pub const Lobby = struct {
     character_locked: bool = false,
     menu_requested: bool = false,
     character_requested: bool = false,
+    chat_requested: bool = false,
 
     pub fn page(self: *Lobby) dialog.Page {
         return .{ .context = self, .call = call };
@@ -127,18 +128,29 @@ pub const Lobby = struct {
                     d.running = false;
                     d.result = 0;
                 },
-                3 => if (value == 0) return error.LobbyChatNotPorted,
-                4 => return error.LobbyChatNotPorted,
+                3 => if (value == 0) {
+                    self.chat_requested = true;
+                },
+                4 => self.chat_requested = true,
                 5, 6, 7 => {
                     d.running = false;
                     d.result = @intCast(id - 4);
                 },
                 8 => self.character_requested = true,
-                dialog.cancel_id => return error.LobbyEscapeMenuNotPorted,
+                dialog.cancel_id => self.menu_requested = true,
                 else => {},
             },
             .changed, .close => {},
         }
+    }
+
+    pub fn typed(self: *const Lobby) []const u8 {
+        return std.mem.trim(u8, std.mem.sliceTo(&self.chat, 0), " ");
+    }
+
+    pub fn clearChat(self: *Lobby, d: *dialog.Dialog) !void {
+        self.chat = @splat(0);
+        try d.setValue(3, .field(&self.chat), 0x50);
     }
 
     fn open(self: *Lobby, d: *dialog.Dialog) !void {
@@ -253,11 +265,11 @@ pub fn refreshPlayers(
 
 pub fn addChat(d: *dialog.Dialog, text: []const u8) !void {
     var line: [0x101]u8 = undefined;
-    if (text.len + 1 > line.len) return error.LobbyChatTooLong;
+    const length = @min(text.len, line.len - 1);
 
     line[0] = 'W';
-    @memcpy(line[1..][0..text.len], text);
-    try d.prependLine(1, line[0 .. text.len + 1]);
+    @memcpy(line[1..][0..length], text[0..length]);
+    try d.prependLine(1, line[0 .. length + 1]);
 }
 
 fn box(top: i32, left: i32, height: i32, width: i32) Box {

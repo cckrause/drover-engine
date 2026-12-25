@@ -164,7 +164,6 @@ pub const Game = struct {
             .leave = leave,
             .local = local,
             .text = text,
-            .forget = forget,
         };
     }
 
@@ -296,8 +295,6 @@ pub const Game = struct {
         self.note("local", .{});
         self.router.?.reset();
     }
-
-    fn forget(_: *anyopaque, _: u32) anyerror!void {}
 
     fn text(context: *anyopaque, id: u32, buffer: []u8) void {
         from(context).note("text {d}", .{id});

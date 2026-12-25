@@ -23,7 +23,9 @@ pub const waiting_messages = 0x80 - 1;
 
 pub const max_players = 0x40;
 
-pub const silence_ms = 150000;
+/// A player nobody heard from for this long is gone. Long enough for a slow
+/// level load, short enough that nobody plays against a statue.
+pub const silence_ms = 30000;
 
 pub const goodbye_ms = 5000;
 

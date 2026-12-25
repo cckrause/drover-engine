@@ -86,6 +86,7 @@ pub const Shell = struct {
     }
 
     pub fn endGame(self: *Shell, archive: Archive, now: u32, mouse: MouseState) !void {
+        self.multiplayer_requested = false;
         try self.open(archive, .main, self.main_selection, now, mouse);
 
         if (self.startup) |*startup| {

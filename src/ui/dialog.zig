@@ -53,6 +53,9 @@ const shifted_keys = keyTable(
     "000021402324255e262a28295f2b080951574552545955494f507b7d0a004153444647484a4b4c3a2260005c5a584356424e4d3c3e3f002a0020000000000000000000000000000000002d0800002b00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
 );
 
+/// A long chat drops its oldest lines.
+const max_kept_lines = 64;
+
 pub const Kind = enum(u32) {
     list = 1,
     text = 3,
@@ -430,6 +433,8 @@ pub const Dialog = struct {
 
         const copy = try self.allocator.dupe(u8, line);
         errdefer self.allocator.free(copy);
+
+        if (data.items.items.len >= max_kept_lines) self.allocator.free(data.items.pop().?);
 
         try data.items.insert(self.allocator, 0, copy);
         data.bottom_up = true;

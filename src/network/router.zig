@@ -45,6 +45,8 @@ const unknown_name = "???";
 
 const no_answer_text = "&5128\x00";
 
+const reject_join = 0x3fb;
+const end_level = 0x404;
 const set_client_address = 0x3f7;
 
 pub const Client = struct {
@@ -53,6 +55,10 @@ pub const Client = struct {
     name: [message.client_name_limit + 1]u8 = @splat(0),
     player: ?Player = null,
     in_level: bool = false,
+    /// Why the host is about to remove this player from the game.
+    leaving: ?Removal = null,
+    /// Whether that player has been told.
+    told_to_leave: bool = false,
 
     pub fn playerName(self: *const Client) []const u8 {
         return std.mem.sliceTo(&self.name, 0);
@@ -64,6 +70,9 @@ pub const Client = struct {
         @memset(self.name[length..message.client_name_limit], 0);
     }
 };
+
+/// Why the host removes a player.
+pub const Removal = enum { kicked, bad_data };
 
 pub const Player = struct { code: u8, flags: ActorKind };
 
@@ -83,7 +92,6 @@ pub const Game = struct {
     leave: *const fn (context: *anyopaque) anyerror!void = noPart,
     local: *const fn (context: *anyopaque) anyerror!void = noPart,
     text: *const fn (context: *anyopaque, id: u32, buffer: []u8) void = noText,
-    forget: *const fn (context: *anyopaque, client: u32) anyerror!void = noClientPart,
 
     fn noPart(_: *anyopaque) anyerror!void {
         return error.NetworkGamePartNotPorted;
@@ -111,6 +119,8 @@ pub const Multiplex = struct {
 pub const Lost = enum {
     server,
     network,
+    /// The host sent something that makes no sense.
+    bad_data,
 };
 
 pub const JoinEnd = union(enum) {
@@ -145,6 +155,9 @@ pub const Router = struct {
     player_name: [message.client_name_limit + 1]u8 = ("Player" ++ @as([message.client_name_limit + 1 - 6]u8, @splat(0))).*,
     join_password: [0x40]u8 = @splat(0),
     reject_text: [message.reject_text_limit + 1]u8 = @splat(0),
+    /// Why the host ended the game, kept because a lost connection throws the
+    /// waiting messages away.
+    farewell: [message.reject_text_limit + 1]u8 = @splat(0),
     join_done: bool = false,
     joining: bool = false,
     join_deadline: u32 = 0,
@@ -322,6 +335,22 @@ pub const Router = struct {
         return .{ .failed = .{ .shown = shown } };
     }
 
+    /// Notes that a message from `number` made no sense. The host removes
+    /// that player at the end of the pass; a joined game gives up on a host
+    /// that does this and only ignores the other players.
+    pub fn blame(self: *Router, number: u8, err: anyerror) void {
+        std.log.info("network: client {d} sent something that makes no sense ({s})", .{ number, @errorName(err) });
+        self.rejected += 1;
+
+        if (self.own_client == 1) {
+            const client = &self.clients[number];
+            // Messages of a player who is already gone can still wait here.
+            // Marking the empty place would throw out the next one to join.
+            if (number == 1 or message.isNone(&client.address)) return;
+            if (client.leaving == null) client.leaving = .bad_data;
+        } else if (number == 1 and self.lost == null) self.lost = .bad_data;
+    }
+
     pub fn clearClient(self: *Router, number: u8) !void {
         const client = &self.clients[number];
         if (message.isNone(&client.address)) {
@@ -342,14 +371,15 @@ pub const Router = struct {
 
         self.client_count -%= 1;
         client.address = message.no_address;
+        client.player = null;
         client.in_level = false;
+        client.leaving = null;
+        client.told_to_leave = false;
 
         if (self.own_client == 1) try self.game.describe(self.game.context);
 
         try self.game.removeClient(self.game.context, number);
         try self.game.players(self.game.context);
-
-        if (self.game_type == .hosting) try self.game.forget(self.game.context, number);
     }
 
     pub fn post(self: *Router, destination: u32, number: message.Number, bytes: []u8) !Posted {
@@ -580,6 +610,8 @@ pub const Router = struct {
 
         client.address = address.*;
         client.last_heard = self.now;
+        client.leaving = null;
+        client.told_to_leave = false;
 
         client.setName(name);
         self.scores[number] = .{};
@@ -645,7 +677,7 @@ pub const Router = struct {
                     else => return err,
                 },
                 0x3f9 => {},
-                0x3fb => {
+                reject_join => {
                     const text = message.readRejectJoin(bytes) catch {
                         self.rejected += 1;
                         continue;
@@ -779,8 +811,24 @@ pub const Router = struct {
 
                 return true;
             },
+            reject_join => return self.fromHostWhileJoining(sender),
             else => return std.mem.eql(u8, on_file, sender),
         }
+    }
+
+    fn keepFarewell(self: *Router, bytes: []const u8) void {
+        const text = message.readComment(bytes) catch return;
+        const length = @min(text.len, self.farewell.len - 1);
+
+        self.farewell = @splat(0);
+        @memcpy(self.farewell[0..length], text[0..length]);
+    }
+
+    /// A joining game knows no player yet, but it knows its host.
+    fn fromHostWhileJoining(self: *const Router, sender: *const message.Address) bool {
+        const driver = self.network.session orelse return false;
+
+        return self.sender_check and self.joining and self.own_client == 0xffffffff and std.mem.eql(u8, &driver.host_address, sender);
     }
 
     fn flushMultiplex(self: *Router) !void {
@@ -861,10 +909,12 @@ pub const Router = struct {
                 if (message.get(bytes, message.number_offset) != set_client_address) {
                     if (queue_index == message.Queue.server) {
                         if (self.own_client != 1) continue;
-                    } else if (message.isNone(&self.clients[from].address)) continue;
+                    } else if (message.isNone(&self.clients[from].address) and
+                        !(message.get(bytes, message.number_offset) == reject_join and self.fromHostWhileJoining(&sender))) continue;
                 }
 
                 self.clients[from].last_heard = self.now;
+                if (from == 1 and message.get(bytes, message.number_offset) == end_level) self.keepFarewell(bytes);
                 try self.addToQueues(bytes);
                 continue;
             }

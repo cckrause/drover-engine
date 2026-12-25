@@ -12,6 +12,7 @@ const lab = @import("../assets/lab.zig");
 const nwx = @import("../assets/nwx.zig");
 const dialog = @import("../ui/dialog.zig");
 const options = @import("../ui/options.zig");
+const network_play = @import("network_play.zig");
 const sdl = @import("sdl.zig");
 const settings_file = @import("settings.zig");
 const Runtime = @import("../audio/runtime.zig").Runtime;
@@ -33,6 +34,7 @@ pub fn run(
     device: *Device,
     frames: *usize,
     frame_limit: ?usize,
+    running: ?network_play.Running,
 ) !Result {
     _ = c.SDL_ShowCursor(c.SDL_DISABLE);
     defer _ = c.SDL_ShowCursor(c.SDL_ENABLE);
@@ -92,7 +94,7 @@ pub fn run(
 
         try screen.frame(input, c.SDL_GetTicks(), palette);
 
-        if (try screen.render(pixels, palette)) try window.present(palette);
+        if (try screen.render(pixels, palette) or window.cameBack()) try window.present(palette);
 
         for (played..shared.sounds) |_|
             _ = try audio.play(
@@ -110,6 +112,11 @@ pub fn run(
         frames.* += 1;
 
         if (frame_limit) |limit| if (frames.* >= limit) return .frame_limit;
+
+        if (running) |game| if (!try game.step()) {
+            @memset(pixels, 0);
+            break;
+        };
 
         sdl.waitForNextFrame();
     }

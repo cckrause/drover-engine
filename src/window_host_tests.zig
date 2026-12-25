@@ -42,6 +42,9 @@ test "the window starts and shows frames within the small heap" {
         try std.testing.expect(window.output == .surface);
 
         for (0..3) |_| try window.present(&palette);
+
+        // A window that is on no screen does not count as covered.
+        try std.testing.expect(!window.cameBack());
     }
 
     try budget.check();

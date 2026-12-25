@@ -73,7 +73,7 @@ pub const Definition = struct {
         const native = try cmm.inventoryFunction(item.function);
         const weapon = switch (native) {
             .weapon_fist_handler, .weapon_pistol_handler, .weapon_rifle_handler, .weapon_shotgun_handler, .weapon_db_shotgun_handler, .weapon_sawed_shotgun_handler, .weapon_gatling_handler, .weapon_tnt_handler, .weapon_knife_handler => true,
-            .generic_object, .health_object => false,
+            .generic_object, .health_object, .inventory_red_flag, .inventory_blue_flag, .inventory_ball => false,
             else => return error.UnsupportedInventoryConstructor,
         };
 
@@ -732,7 +732,7 @@ pub const Inventory = struct {
         const object_id: u32 = @bitCast(owned.definition.use_id);
 
         switch (owned.definition.function) {
-            .generic_object => {},
+            .generic_object, .inventory_red_flag, .inventory_blue_flag, .inventory_ball => {},
             .health_object => {
                 const accepted = @as(i32, @bitCast(self.health)) < 0x41200000;
 
