@@ -2,14 +2,16 @@
 //! moving offset.
 //!
 //! Source and destination both use the renderer's rotated texture layout.
-//! The offset arithmetic is allowed to overflow - that wrap is what makes
-//! the ripple repeat.
+//! Written from the rules in docs/render.md, *Ripple*, odd habits included.
 
 const std = @import("std");
 
 const camera = @import("camera.zig");
 const m = @import("math.zig");
 
+/// Makes this frame's water texture: every column moves up or down and every
+/// row moves sideways by a whole number of texels, -4 to 4, following one
+/// sine wave that runs once across the texture and moves with time.
 pub fn warp64(
     angles: *const camera.Angles,
     source: []const u8,
@@ -18,24 +20,28 @@ pub fn warp64(
 ) !void {
     if (source.len < 4096) return error.UnsupportedRippleTexture;
 
-    const phase: i16 = @truncate(m.integer(m.mul(m.towardZero(@floatFromInt(ticks)), 4)));
-    var row_offset: [64]i32 = undefined;
-    var column_offset: [64]i32 = undefined;
+    const time = m.towardZero(@floatFromInt(ticks));
+    // Too big for a 32-bit whole number gives -2^31, whose low 16 bits are 0.
+    const phase: u16 = @truncate(@as(u32, @bitCast(m.integer(m.mul(time, 4)))));
 
-    for (0..64) |index| {
-        const angle = @as(i16, @intCast(index << 8)) +% phase;
-        const value = angles.sinCos(angle);
-        row_offset[index] = m.integer(m.mul(value.sin, 4));
-        column_offset[index] = m.integer(m.mul(value.cos, 4));
+    var row_shift: [64]i32 = undefined;
+    var column_shift: [64]i32 = undefined;
+
+    for (0..64) |i| {
+        const angle: u16 = @as(u16, @intCast(i)) * 256 +% phase;
+        const wave = angles.sinCos(@bitCast(angle));
+
+        row_shift[i] = @intFromFloat(wave.sin * 4);
+        column_shift[i] = @intFromFloat(wave.cos * 4);
     }
 
-    for (0..64) |x| {
-        for (0..64) |y| {
-            const sx: u32 = @bitCast(column_offset[y] +% @as(i32, @intCast(x)));
-            const sy: u32 = @bitCast(@as(i32, @intCast(y)) +% row_offset[x]);
-            output[x * 64 + y] = source[((sx & 63) << 6) | (sy & 63)];
-        }
-    }
+    // Columns are stored one after another, each column's rows bottom to top.
+    for (0..64) |column| for (0..64) |row| {
+        const from_column: usize = @intCast((@as(i32, @intCast(column)) + column_shift[row]) & 63);
+        const from_row: usize = @intCast((@as(i32, @intCast(row)) + row_shift[column]) & 63);
+
+        output[column * 64 + row] = source[from_column * 64 + from_row];
+    };
 }
 
 test "ripple pixels match the reference across timer phase and integer overflow" {

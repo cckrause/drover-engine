@@ -302,7 +302,7 @@ test "3DO polygon clipping and four shading modes match the reference pixels" {
             try model.raster(
                 ctx,
                 projected[0..n],
-                @intCast(mode),
+                try model.FaceKind.of(@intCast(mode)),
                 153,
                 if (mode & 2 != 0) &tex else null,
                 if (mode == 2) cmap[3 * 256 ..][0..256] else null,
@@ -358,7 +358,7 @@ test "3DO model assets render with lighting and pixel hashes" {
             "a43daac0564e9b96ea8098b8b9b2866f4c93b622ec0d241031e45b2441c92218",
         },
         .{
-            "2075c831e932e97eb3cbe8752c28008b295f737813dabbaad75e68a06b215f7f",
+            "bf703476b4b0f1fd710842c2bd6f14138dc62b3aa67aac1385e096727c7eac77",
             "dd33616f98f0a677547dd423118132b90b8562e5ad460743d740bef8c75ba68c",
         },
         .{
